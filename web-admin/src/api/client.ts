@@ -1,0 +1,222 @@
+import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse } from '@/types';
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+
+// 存储 token
+let authToken: string | null = localStorage.getItem('auth_token');
+
+// 设置 token
+export const setAuthToken = (token: string | null) => {
+  authToken = token;
+  if (token) {
+    localStorage.setItem('auth_token', token);
+  } else {
+    localStorage.removeItem('auth_token');
+  }
+};
+
+// 获取 token
+export const getAuthToken = () => authToken;
+
+// 构建查询字符串
+const buildQueryString = (params: Record<string, any>): string => {
+  const searchParams = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      searchParams.append(key, String(value));
+    }
+  });
+  const query = searchParams.toString();
+  return query ? `?${query}` : '';
+};
+
+// 通用请求函数
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<ApiResponse<T>> {
+  const url = `${API_BASE_URL}${endpoint}`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string>),
+  };
+
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    // 处理 401 未授权
+    if (response.status === 401) {
+      setAuthToken(null);
+      window.dispatchEvent(new CustomEvent('auth:logout'));
+    }
+
+    const data = await response.json();
+    return data as ApiResponse<T>;
+  } catch (error) {
+    console.error('API Request Error:', error);
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : 'Network error',
+    };
+  }
+}
+
+// GET 请求
+export function get<T>(endpoint: string, params?: Record<string, any>): Promise<ApiResponse<T>> {
+  const url = params ? `${endpoint}${buildQueryString(params)}` : endpoint;
+  return request<T>(url, { method: 'GET' });
+}
+
+// POST 请求
+export function post<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+  return request<T>(endpoint, {
+    method: 'POST',
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+// PUT 请求
+export function put<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+  return request<T>(endpoint, {
+    method: 'PUT',
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+// DELETE 请求
+export function del<T>(endpoint: string): Promise<ApiResponse<T>> {
+  return request<T>(endpoint, { method: 'DELETE' });
+}
+
+// ==================== 认证 API ====================
+
+export interface LoginData {
+  username: string;
+  password: string;
+}
+
+export const authAPI = {
+  login: (data: LoginData) => post<LoginResponse>('/api/v1/auth/login', data),
+  logout: () => post<void>('/api/v1/auth/logout'),
+  refreshToken: () => post<{ token: string; expires_at: number }>('/api/v1/auth/refresh'),
+};
+
+// ==================== 用户 API ====================
+
+export interface ListResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  size: number;
+}
+
+export interface CreateUserData {
+  username: string;
+  password: string;
+  traffic_total: number;
+  expire_days: number;
+}
+
+export interface UpdateUserData {
+  traffic_total?: number;
+  enabled?: boolean;
+  expire_days?: number;
+}
+
+export const userAPI = {
+  list: (page = 1, pageSize = 20) => get<ListResponse<User>>('/api/v1/users', { page, page_size: pageSize }),
+  get: (id: number) => get<User>(`/api/v1/users/${id}`),
+  create: (data: CreateUserData) => post<User>('/api/v1/users/', data),
+  update: (id: number, data: UpdateUserData) => put<User>(`/api/v1/users/${id}`, data),
+  delete: (id: number) => del<void>(`/api/v1/users/${id}`),
+  getProfile: () => get<User>('/api/v1/user/profile'),
+  changePassword: (oldPassword: string, newPassword: string) => post<void>('/api/v1/user/password', {
+    old_password: oldPassword,
+    new_password: newPassword,
+  }),
+  kickUser: (username: string, reason: string) => post<{ kicked_connections: number }>('/api/v1/user/kick', { username, reason }),
+};
+
+// ==================== 节点 API ====================
+
+export const nodeAPI = {
+  list: (page = 1, pageSize = 20) => get<ListResponse<Node>>('/api/v1/nodes', { page, page_size: pageSize }),
+  get: (id: string) => get<Node>(`/api/v1/nodes/${id}`),
+  delete: (id: string) => del<void>(`/api/v1/nodes/${id}`),
+  getOnline: () => get<Node[]>('/api/v1/nodes/online'),
+};
+
+// ==================== 日志 API ====================
+
+export const logAPI = {
+  getErrorLogs: (params?: { level?: string; username?: string; node_id?: string; page?: number; page_size?: number }) =>
+    get<ListResponse<any>>('/api/v1/logs/errors', params),
+  getAuditLogs: (params?: { username?: string; action?: string; resource?: string; start_time?: string; end_time?: string; page?: number; page_size?: number }) =>
+    get<ListResponse<AuditLog>>('/api/v1/logs/audit', params),
+  getRecentErrors: (limit = 20) => get<any[]>('/api/v1/logs/recent', { limit }),
+};
+
+// ==================== 仪表盘 API ====================
+
+export const dashboardAPI = {
+  getStats: () => get<DashboardStats>('/api/v1/dashboard/stats'),
+};
+
+// ==================== 限流 API ====================
+
+export interface RateLimitConfig {
+  GlobalEnabled: boolean;
+  GlobalRate: number;
+  GlobalBurst: number;
+  IPEnabled: boolean;
+  IPRate: number;
+  IPBurst: number;
+  UserEnabled: boolean;
+  UserRate: number;
+  UserBurst: number;
+  AuthEnabled: boolean;
+  AuthRate: number;
+  AuthBurst: number;
+  WhitelistIPs: string[];
+  WhitelistUsers: string[];
+}
+
+export interface RateLimitStatus {
+  ip_count: number;
+  user_count: number;
+  auth_count: number;
+  config: RateLimitConfig;
+}
+
+export const rateLimitAPI = {
+  getStatus: () => get<RateLimitStatus>('/api/v1/admin/rate-limit/status'),
+  getConfig: () => get<RateLimitConfig>('/api/v1/admin/rate-limit/config'),
+  updateConfig: (config: RateLimitConfig) => post<void>('/api/v1/admin/rate-limit/config', config),
+  reset: (type: 'all' | 'ip' | 'user', ip?: string, username?: string) =>
+    post<void>('/api/v1/admin/rate-limit/reset', { type, ip, username }),
+};
+
+// ==================== 安全配置 API ====================
+
+export interface SecurityConfig {
+  jwt_expire_hours: number;
+  max_login_attempts: number;
+  lockout_minutes: number;
+  session_timeout_minutes: number;
+  require_strong_password: boolean;
+  ip_whitelist_enabled: boolean;
+  ip_whitelist: string[];
+}
+
+export const securityAPI = {
+  getConfig: () => get<SecurityConfig>('/api/v1/admin/security/config'),
+  updateConfig: (config: SecurityConfig) => post<void>('/api/v1/admin/security/config', config),
+};

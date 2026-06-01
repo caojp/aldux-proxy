@@ -1,0 +1,17 @@
+# Client 客户端配置示例
+manager:
+  address: "http://localhost:8080"
+  username: "your_username"
+  password: "your_password"
+
+proxy:
+  socks_address: ":1080"
+  http_address: ":8080"
+
+tls:
+  skip_verify: false
+  ca_cert_file: "/path/to/ca.crt"
+
+connection:
+  selected_node_id: ""
+  auto_reconnect: true

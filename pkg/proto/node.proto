@@ -1,0 +1,221 @@
+syntax = "proto3";
+
+package aldux.proto;
+
+option go_package = "aldux-proxy/pkg/proto";
+
+// NodeService - Manager与Node之间的通信服务
+service NodeService {
+  // 节点注册
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  
+  // 心跳检测
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  
+  // 流量上报
+  rpc ReportTraffic(TrafficReport) returns (ReportResponse);
+  
+  // 日志上报
+  rpc ReportLogs(LogReport) returns (ReportResponse);
+  
+  // 获取配置
+  rpc GetConfig(ConfigRequest) returns (ConfigResponse);
+  
+  // 踢出用户 (Manager -> Node)
+  rpc KickUser(KickUserRequest) returns (KickUserResponse);
+  
+  // 配置推送 (服务端流)
+  rpc PushConfig(PushConfigRequest) returns (stream ConfigUpdate);
+}
+
+// 节点注册请求
+message RegisterRequest {
+  string node_id = 1;
+  string node_name = 2;
+  string address = 3;
+  int32 port = 4;
+  string location = 5;
+  int64 max_connections = 6;
+  int64 max_bandwidth = 7;
+  map<string, string> metadata = 8;
+}
+
+message RegisterResponse {
+  bool success = 1;
+  string message = 2;
+  string node_secret = 3;
+  Config config = 4;
+}
+
+// 心跳请求
+message HeartbeatRequest {
+  string node_id = 1;
+  int64 timestamp = 2;
+  int64 active_connections = 3;
+  int64 cpu_usage = 4;
+  int64 memory_usage = 5;
+  int64 network_rx = 6;
+  int64 network_tx = 7;
+  double load_average = 8;
+}
+
+message HeartbeatResponse {
+  bool success = 1;
+  string message = 2;
+  int64 server_timestamp = 3;
+  bool config_updated = 4;
+}
+
+// 用户连接信息
+message UserConnection {
+  string username = 1;
+  string connection_id = 2;
+  string remote_addr = 3;
+  int64 bytes_upload = 4;
+  int64 bytes_download = 5;
+  int64 connect_time = 6;
+  int64 last_active = 7;
+}
+
+// 流量上报
+message TrafficReport {
+  string node_id = 1;
+  int64 report_time = 2;
+  repeated UserConnection connections = 3;
+  int64 total_upload = 4;
+  int64 total_download = 5;
+  int64 period_start = 6;
+  int64 period_end = 7;
+}
+
+// 日志条目
+message LogEntry {
+  enum Level {
+    DEBUG = 0;
+    INFO = 1;
+    WARN = 2;
+    ERROR = 3;
+    FATAL = 4;
+  }
+  
+  Level level = 1;
+  string message = 2;
+  string username = 3;
+  string connection_id = 4;
+  int64 timestamp = 5;
+  string module = 6;
+  map<string, string> metadata = 7;
+}
+
+// 日志上报
+message LogReport {
+  string node_id = 1;
+  int64 report_time = 2;
+  repeated LogEntry logs = 3;
+}
+
+// 通用响应
+message ReportResponse {
+  bool success = 1;
+  string message = 2;
+  int64 processed_count = 3;
+}
+
+// 配置请求
+message ConfigRequest {
+  string node_id = 1;
+  string node_secret = 2;
+  int64 current_version = 3;
+}
+
+// 节点配置
+message Config {
+  int64 version = 1;
+  int64 heartbeat_interval = 2;
+  int64 traffic_report_interval = 3;
+  int64 log_report_interval = 4;
+  int64 max_connections_per_user = 5;
+  int64 session_timeout = 6;
+  bool enable_encryption = 7;
+  bool enable_obfuscation = 8;
+  repeated string allowed_ciphers = 9;
+  map<string, string> settings = 10;
+}
+
+message ConfigResponse {
+  bool success = 1;
+  string message = 2;
+  Config config = 3;
+  bool has_update = 4;
+}
+
+// 踢出用户请求 (Manager -> Node)
+message KickUserRequest {
+  string node_id = 1;
+  string username = 2;
+  string reason = 3;
+  bool kick_all = 4;
+  repeated string connection_ids = 5;
+}
+
+message KickUserResponse {
+  bool success = 1;
+  string message = 2;
+  int64 kicked_connections = 3;
+}
+
+// 配置推送
+message PushConfigRequest {
+  string node_id = 1;
+  string node_secret = 2;
+}
+
+message ConfigUpdate {
+  enum UpdateType {
+    FULL = 0;
+    PARTIAL = 1;
+    USER_ADD = 2;
+    USER_REMOVE = 3;
+    USER_UPDATE = 4;
+  }
+  
+  UpdateType type = 1;
+  Config config = 2;
+  int64 timestamp = 3;
+  map<string, string> data = 4;
+}
+
+// 用户认证服务 (Node -> Manager 验证用户Token)
+service AuthService {
+  rpc VerifyToken(VerifyTokenRequest) returns (VerifyTokenResponse);
+  rpc CheckUserStatus(CheckUserStatusRequest) returns (CheckUserStatusResponse);
+}
+
+message VerifyTokenRequest {
+  string node_id = 1;
+  string token = 2;
+  string client_ip = 3;
+}
+
+message VerifyTokenResponse {
+  bool valid = 1;
+  string username = 2;
+  int64 user_id = 3;
+  int64 expires_at = 4;
+  map<string, string> user_metadata = 5;
+  string error = 6;
+}
+
+message CheckUserStatusRequest {
+  string username = 1;
+}
+
+message CheckUserStatusResponse {
+  bool enabled = 1;
+  bool expired = 2;
+  bool traffic_exceeded = 3;
+  int64 traffic_used = 4;
+  int64 traffic_limit = 5;
+  int64 expires_at = 6;
+  string message = 7;
+}

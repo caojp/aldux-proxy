@@ -1,0 +1,52 @@
+# Binaries
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+aldux-proxy-server
+aldux-proxy-client
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+*.out
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+
+# Desktop client
+desktop/node_modules/
+desktop/dist/
+desktop/release/
+desktop/out/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Certificates (keep private keys out of git)
+certs/*.key
+certs/*.pem
+!certs/jwt_secret

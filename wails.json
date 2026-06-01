@@ -1,0 +1,18 @@
+{
+  "name": "Aldux Proxy",
+  "outputfilename": "aldux-proxy-gui",
+  "frontend": {
+    "dir": "./frontend",
+    "install": "npm install",
+    "build": "npm run build"
+  },
+  "bindings": {
+    "dir": "./internal/gui"
+  },
+  "version": "1.0.0",
+  "author": {
+    "name": "Aldux Team",
+    "email": "dev@aldux.io"
+  },
+  "wailsVersion": "2.0.0"
+}

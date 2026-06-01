@@ -1,0 +1,598 @@
+import { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Server,
+  Power,
+  Shield,
+  Clock,
+  Database,
+  Globe,
+  Settings,
+  LogOut,
+  Info,
+  ChevronDown,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  Trash2,
+  Copy,
+  Check,
+  AlertCircle,
+} from 'lucide-react';
+import { useAppStore } from '../store';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs } from '../utils/api';
+import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
+import { ServerInfo } from '../types';
+
+export default function Dashboard() {
+  const navigate = useNavigate();
+  const {
+    user,
+    servers,
+    connection,
+    config,
+    token,
+    updateConfig,
+    startConnecting,
+    connectionSuccess,
+    connectionFailed,
+    startDisconnecting,
+    disconnectionSuccess,
+    addLog,
+    clearLogs,
+    logs,
+    logout,
+    updateUser,
+  } = useAppStore();
+
+  const [selectedServer, setSelectedServer] = useState<ServerInfo | null>(null);
+  const [serverDropdownOpen, setServerDropdownOpen] = useState(false);
+  const [localLogs, setLocalLogs] = useState<string[]>([]);
+  const [copied, setCopied] = useState(false);
+  const [activeTab, setActiveTab] = useState<'overview' | 'logs'>('overview');
+  const [connectionDuration, setConnectionDuration] = useState(0);
+  const logsEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // 初始化选择第一个服务器
+    if (servers.length > 0 && !selectedServer) {
+      const server = config.selectedServer
+        ? servers.find((s) => s.id === config.selectedServer)
+        : servers[0];
+      setSelectedServer(server || servers[0]);
+    }
+  }, [servers, config.selectedServer]);
+
+  useEffect(() => {
+    // 连接状态变化时更新托盘
+    if (connection.connected && connection.currentServer) {
+      if (window.electronAPI?.updateConnectionStatus) {
+        window.electronAPI.updateConnectionStatus(true, connection.currentServer.name);
+      }
+    } else if (!connection.connected) {
+      if (window.electronAPI?.updateConnectionStatus) {
+        window.electronAPI.updateConnectionStatus(false, '');
+      }
+    }
+  }, [connection.connected, connection.currentServer]);
+
+  useEffect(() => {
+    // 轮询获取连接状态和日志
+    const interval = setInterval(async () => {
+      const status = await getConnectionStatus();
+      const logData = await getLogs();
+      
+      setLocalLogs(logData.logs);
+      
+      if (status.connected && !connection.connected) {
+        connectionSuccess();
+      } else if (!status.connected && connection.connected) {
+        disconnectionSuccess();
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [connection.connected, connectionSuccess, disconnectionSuccess]);
+
+  useEffect(() => {
+    // 更新连接时长
+    let durationInterval: NodeJS.Timeout;
+    if (connection.connected && connection.startTime) {
+      durationInterval = setInterval(() => {
+        setConnectionDuration(Date.now() - connection.startTime!);
+      }, 1000);
+    } else {
+      setConnectionDuration(0);
+    }
+
+    return () => {
+      if (durationInterval) clearInterval(durationInterval);
+    };
+  }, [connection.connected, connection.startTime]);
+
+  useEffect(() => {
+    // 自动滚动到日志底部
+    if (logsEndRef.current) {
+      logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [localLogs, logs]);
+
+  const handleConnect = async () => {
+    if (!selectedServer || !user) return;
+
+    startConnecting(selectedServer);
+    addLog('info', `正在连接到服务器: ${selectedServer.name}...`);
+
+    try {
+      const result = await connectProxy({
+        serverId: selectedServer.id,
+        username: user.username,
+        password: config.password || '',
+        socksPort: config.socksPort,
+        httpPort: config.httpPort,
+        token: token,
+      });
+
+      if (result.success) {
+        addLog('info', `成功连接到: ${selectedServer.name}`);
+        updateConfig({ selectedServer: selectedServer.id });
+      } else {
+        addLog('error', `连接失败: ${result.message}`);
+        connectionFailed();
+      }
+    } catch (err: any) {
+      addLog('error', `连接异常: ${err.message}`);
+      connectionFailed();
+    }
+  };
+
+  const handleDisconnect = async () => {
+    startDisconnecting();
+    addLog('info', '正在断开连接...');
+
+    try {
+      const result = await disconnectProxy();
+      if (result.success) {
+        addLog('info', '已断开连接');
+        disconnectionSuccess();
+      } else {
+        addLog('error', `断开失败: ${result.message}`);
+      }
+    } catch (err: any) {
+      addLog('error', `断开异常: ${err.message}`);
+    }
+  };
+
+  const handleLogout = () => {
+    if (connection.connected) {
+      handleDisconnect();
+    }
+    logout();
+    navigate('/login');
+  };
+
+  const handleCopyLogs = async () => {
+    const allLogs = [...localLogs, ...logs.map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.message}`)].join('\n');
+    await navigator.clipboard.writeText(allLogs);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const getLogLevel = (log: string): string => {
+    if (log.includes('[ERROR]') || log.includes('error')) return 'error';
+    if (log.includes('[WARN]') || log.includes('warn')) return 'warn';
+    if (log.includes('[DEBUG]') || log.includes('debug')) return 'debug';
+    return 'info';
+  };
+
+  const trafficPercentage = user ? calculatePercentage(user.trafficUsed, user.trafficTotal) : 0;
+
+  return (
+    <div className="h-screen flex flex-col">
+      {/* 顶部导航栏 */}
+      <header className="glass border-b border-white/10 px-6 py-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+              <Shield size={20} className="text-white" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-white">Aldux Proxy</h1>
+              <p className="text-xs text-gray-400">安全代理客户端</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => navigate('/settings')}
+              className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
+              title="设置"
+            >
+              <Settings size={20} />
+            </button>
+            <button
+              onClick={() => navigate('/about')}
+              className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
+              title="关于"
+            >
+              <Info size={20} />
+            </button>
+            <button
+              onClick={handleLogout}
+              className="p-2 rounded-lg hover:bg-red-500/20 text-gray-400 hover:text-red-400 transition-all"
+              title="退出登录"
+            >
+              <LogOut size={20} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* 主内容区 */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* 左侧面板 */}
+        <aside className="w-80 glass border-r border-white/10 p-6 flex flex-col">
+          {/* 用户信息 */}
+          <div className="mb-6">
+            <h3 className="text-sm font-medium text-gray-400 mb-3">账户信息</h3>
+            <div className="glass rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-lg">
+                  {user?.username?.charAt(0).toUpperCase()}
+                </div>
+                <div>
+                  <p className="font-semibold text-white">{user?.username}</p>
+                  <p className="text-xs text-gray-400">
+                    到期: {user ? formatDate(user.expiresAt) : '-'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 流量统计 */}
+          <div className="mb-6">
+            <h3 className="text-sm font-medium text-gray-400 mb-3">流量统计</h3>
+            <div className="glass rounded-xl p-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-sm text-gray-400">已用流量</span>
+                <span className="text-sm font-medium text-white">
+                  {user ? formatBytes(user.trafficUsed) : '-'} / {user ? formatBytes(user.trafficTotal) : '-'}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    trafficPercentage > 80 ? 'bg-gradient-to-r from-red-500 to-orange-500' : 'bg-gradient-to-r from-blue-500 to-purple-600'
+                  }`}
+                  style={{ width: `${trafficPercentage}%` }}
+                />
+              </div>
+              <div className="flex justify-between mt-2 text-xs">
+                <span className="text-gray-500">剩余: {user ? formatBytes(user.trafficTotal - user.trafficUsed) : '-'}</span>
+                <span className="text-gray-500">{trafficPercentage.toFixed(1)}%</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 服务器选择 */}
+          <div className="mb-6">
+            <h3 className="text-sm font-medium text-gray-400 mb-3">选择节点</h3>
+            <div className="relative">
+              <button
+                onClick={() => setServerDropdownOpen(!serverDropdownOpen)}
+                disabled={connection.connected || connection.connecting}
+                className="w-full glass rounded-xl p-4 flex items-center justify-between hover:bg-white/5 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <div className="flex items-center gap-3">
+                  <Globe size={20} className="text-blue-400" />
+                  <div className="text-left">
+                    <p className="font-medium text-white">{selectedServer?.name || '选择服务器'}</p>
+                    <p className="text-xs text-gray-400">{selectedServer?.location}</p>
+                  </div>
+                </div>
+                <ChevronDown size={18} className={`text-gray-400 transition-transform ${serverDropdownOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              {serverDropdownOpen && (
+                <div className="absolute top-full left-0 right-0 mt-2 glass rounded-xl overflow-hidden z-50 max-h-60 overflow-y-auto">
+                  {servers.map((server) => (
+                    <button
+                      key={server.id}
+                      onClick={() => {
+                        setSelectedServer(server);
+                        setServerDropdownOpen(false);
+                      }}
+                      className={`w-full p-3 flex items-center justify-between hover:bg-white/10 transition-all ${
+                        selectedServer?.id === server.id ? 'bg-white/10' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`w-2 h-2 rounded-full ${
+                            server.status === 'online' ? 'bg-green-400' : 'bg-red-400'
+                          }`}
+                        />
+                        <div className="text-left">
+                          <p className="font-medium text-white text-sm">{server.name}</p>
+                          <p className="text-xs text-gray-400">{server.location}</p>
+                        </div>
+                      </div>
+                      <span className="text-xs text-gray-500">
+                        {server.address}:{server.port}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 连接控制 */}
+          <div className="mt-auto">
+            <div className={`rounded-xl p-4 mb-4 ${
+              connection.connected ? 'bg-green-500/10 border border-green-500/30' :
+              connection.connecting ? 'bg-yellow-500/10 border border-yellow-500/30' :
+              'bg-gray-500/10 border border-gray-500/30'
+            }`}>
+              <div className="flex items-center gap-3">
+                {connection.connected ? (
+                  <Wifi className="text-green-400 animate-pulse" size={20} />
+                ) : connection.connecting ? (
+                  <RefreshCw className="text-yellow-400 animate-spin" size={20} />
+                ) : (
+                  <WifiOff className="text-gray-400" size={20} />
+                )}
+                <div>
+                  <p className={`font-medium text-sm ${
+                    connection.connected ? 'text-green-400' :
+                    connection.connecting ? 'text-yellow-400' :
+                    'text-gray-400'
+                  }`}>
+                    {connection.connected ? '已连接' :
+                     connection.connecting ? '连接中...' :
+                     connection.disconnecting ? '断开中...' :
+                     '未连接'}
+                  </p>
+                  {connection.connected && connection.startTime && (
+                    <p className="text-xs text-gray-400">
+                      时长: {formatDuration(connectionDuration)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={connection.connected ? handleDisconnect : handleConnect}
+              disabled={connection.connecting || connection.disconnecting || !selectedServer}
+              className={`w-full py-4 rounded-xl font-semibold transition-all duration-300 flex items-center justify-center gap-2 ${
+                connection.connected
+                  ? 'bg-gradient-to-r from-red-500 to-pink-600 hover:from-red-600 hover:to-pink-700'
+                  : 'bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700'
+              } text-white disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-[1.02] active:scale-[0.98]`}
+            >
+              {connection.connecting ? (
+                <RefreshCw size={20} className="animate-spin" />
+              ) : connection.disconnecting ? (
+                <RefreshCw size={20} className="animate-spin" />
+              ) : connection.connected ? (
+                <Power size={20} />
+              ) : (
+                <Power size={20} />
+              )}
+              {connection.connecting ? '连接中...' :
+               connection.disconnecting ? '断开中...' :
+               connection.connected ? '断开连接' :
+               '连接代理'}
+            </button>
+          </div>
+        </aside>
+
+        {/* 右侧内容 */}
+        <main className="flex-1 flex flex-col overflow-hidden">
+          {/* 标签页 */}
+          <div className="px-6 py-4 border-b border-white/10">
+            <div className="flex gap-4">
+              <button
+                onClick={() => setActiveTab('overview')}
+                className={`px-4 py-2 rounded-lg font-medium transition-all ${
+                  activeTab === 'overview'
+                    ? 'bg-white/10 text-white'
+                    : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                概览
+              </button>
+              <button
+                onClick={() => setActiveTab('logs')}
+                className={`px-4 py-2 rounded-lg font-medium transition-all ${
+                  activeTab === 'logs'
+                    ? 'bg-white/10 text-white'
+                    : 'text-gray-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                日志
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-hidden p-6">
+            {activeTab === 'overview' ? (
+              <div className="h-full overflow-y-auto">
+                {/* 连接信息卡片 */}
+                <div className="grid grid-cols-2 gap-6 mb-6">
+                  <div className="glass rounded-xl p-6">
+                    <div className="flex items-center gap-3 mb-4">
+                      <div className="w-10 h-10 rounded-lg bg-blue-500/20 flex items-center justify-center">
+                        <Server size={20} className="text-blue-400" />
+                      </div>
+                      <h3 className="font-semibold text-white">服务器信息</h3>
+                    </div>
+                    {connection.connected && connection.currentServer ? (
+                      <div className="space-y-2">
+                        <div className="flex justify-between">
+                          <span className="text-gray-400 text-sm">节点名称</span>
+                          <span className="text-white text-sm">{connection.currentServer.name}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-gray-400 text-sm">服务器地址</span>
+                          <span className="text-white text-sm">{connection.currentServer.address}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-gray-400 text-sm">端口</span>
+                          <span className="text-white text-sm">{connection.currentServer.port}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-gray-400 text-sm">位置</span>
+                          <span className="text-white text-sm">{connection.currentServer.location}</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 text-gray-500">
+                        <AlertCircle size={16} />
+                        <span className="text-sm">未连接到服务器</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="glass rounded-xl p-6">
+                    <div className="flex items-center gap-3 mb-4">
+                      <div className="w-10 h-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
+                        <Database size={20} className="text-purple-400" />
+                      </div>
+                      <h3 className="font-semibold text-white">代理配置</h3>
+                    </div>
+                    <div className="space-y-2">
+                      <div className="flex justify-between">
+                        <span className="text-gray-400 text-sm">SOCKS5 端口</span>
+                        <span className="text-white text-sm">{config.socksPort}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-gray-400 text-sm">HTTP 端口</span>
+                        <span className="text-white text-sm">{config.httpPort}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-gray-400 text-sm">代理类型</span>
+                        <span className="text-white text-sm">SOCKS5 / HTTP</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-gray-400 text-sm">加密协议</span>
+                        <span className="text-white text-sm">AES-256-GCM</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 连接时长和流量卡片 */}
+                <div className="grid grid-cols-3 gap-6 mb-6">
+                  <div className="glass rounded-xl p-6 text-center">
+                    <Clock size={32} className="mx-auto mb-3 text-blue-400" />
+                    <p className="text-2xl font-bold text-white">
+                      {connection.connected ? formatDuration(connectionDuration) : '--:--:--'}
+                    </p>
+                    <p className="text-sm text-gray-400 mt-1">连接时长</p>
+                  </div>
+                  <div className="glass rounded-xl p-6 text-center">
+                    <Database size={32} className="mx-auto mb-3 text-green-400" />
+                    <p className="text-2xl font-bold text-white">
+                      {user ? formatBytes(user.trafficUsed) : '-'}
+                    </p>
+                    <p className="text-sm text-gray-400 mt-1">已用流量</p>
+                  </div>
+                  <div className="glass rounded-xl p-6 text-center">
+                    <Globe size={32} className="mx-auto mb-3 text-purple-400" />
+                    <p className="text-2xl font-bold text-white">
+                      {user ? formatBytes(user.trafficTotal - user.trafficUsed) : '-'}
+                    </p>
+                    <p className="text-sm text-gray-400 mt-1">剩余流量</p>
+                  </div>
+                </div>
+
+                {/* 使用提示 */}
+                <div className="glass rounded-xl p-6">
+                  <h3 className="font-semibold text-white mb-4">使用说明</h3>
+                  <div className="space-y-3 text-sm text-gray-400">
+                    <div className="flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <span className="text-blue-400 text-xs font-bold">1</span>
+                      </div>
+                      <p>选择左侧的服务器节点，点击"连接代理"按钮建立连接</p>
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <span className="text-blue-400 text-xs font-bold">2</span>
+                      </div>
+                      <p>配置浏览器或系统代理：SOCKS5 代理地址为 127.0.0.1:{config.socksPort}</p>
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <span className="text-blue-400 text-xs font-bold">3</span>
+                      </div>
+                      <p>HTTP 代理地址为 127.0.0.1:{config.httpPort}，也可用于浏览器代理配置</p>
+                    </div>
+                    <div className="flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <span className="text-blue-400 text-xs font-bold">4</span>
+                      </div>
+                      <p>连接成功后，所有通过代理的流量都会加密传输，保护您的隐私安全</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="h-full flex flex-col">
+                {/* 日志工具栏 */}
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="font-semibold text-white">连接日志</h3>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleCopyLogs}
+                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-sm flex items-center gap-2 transition-all"
+                    >
+                      {copied ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+                      {copied ? '已复制' : '复制'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        clearLogs();
+                        setLocalLogs([]);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 text-sm flex items-center gap-2 transition-all"
+                    >
+                      <Trash2 size={14} />
+                      清空
+                    </button>
+                  </div>
+                </div>
+
+                {/* 日志内容 */}
+                <div className="flex-1 glass rounded-xl p-4 overflow-y-auto font-mono text-sm">
+                  {localLogs.length === 0 && logs.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-gray-500">
+                      <p>暂无日志</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {localLogs.map((log, index) => (
+                        <div key={`local-${index}`} className={`log-${getLogLevel(log)}`}>
+                          {log}
+                        </div>
+                      ))}
+                      {logs.map((log, index) => (
+                        <div key={`store-${index}`} className={`log-${log.level}`}>
+                          [{log.timestamp}] [{log.level.toUpperCase()}] {log.message}
+                        </div>
+                      ))}
+                      <div ref={logsEndRef} />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

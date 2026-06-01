@@ -1,0 +1,269 @@
+package connection
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// ConnectionManager 连接管理器
+type ConnectionManager struct {
+	token         string
+	currentNode   *NodeInfo
+	conn          *websocket.Conn
+	mu            sync.RWMutex
+	tlsSkipVerify bool
+	caCertFile    string
+
+	isConnected bool
+
+	totalUpload   int64
+	totalDownload int64
+
+	connectTime time.Time
+}
+
+// NodeInfo 节点信息
+type NodeInfo struct {
+	ID       string
+	Name     string
+	Address  string
+	Port     int
+	Location string
+	WSPath   string
+}
+
+// NewConnectionManager 创建连接管理器
+func NewConnectionManager(token string, tlsSkipVerify bool, caCertFile string) *ConnectionManager {
+	return &ConnectionManager{
+		token:         token,
+		tlsSkipVerify: tlsSkipVerify,
+		caCertFile:    caCertFile,
+	}
+}
+
+// createTLSConfig 创建TLS配置
+func (cm *ConnectionManager) createTLSConfig() (*tls.Config, error) {
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: cm.tlsSkipVerify,
+		MinVersion:         tls.VersionTLS12,
+		CipherSuites: []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+		},
+	}
+
+	// 如果提供了 CA 证书，加载它
+	if cm.caCertFile != "" {
+		caCert, err := os.ReadFile(cm.caCertFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, fmt.Errorf("failed to parse CA certificate")
+		}
+
+		tlsConfig.RootCAs = caCertPool
+	}
+
+	return tlsConfig, nil
+}
+
+// Connect 连接到节点
+func (cm *ConnectionManager) Connect(node *NodeInfo) error {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
+	if cm.isConnected {
+		cm.conn.Close()
+		cm.isConnected = false
+	}
+
+	cm.currentNode = node
+
+	// 构建WebSocket URL
+	scheme := "wss"
+	if node.Port == 80 || node.Port == 8080 {
+		scheme = "ws"
+	}
+
+	// 处理地址格式
+	address := node.Address
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		address = host
+	}
+
+	wsPath := node.WSPath
+	if wsPath == "" {
+		wsPath = "/ws"
+	}
+
+	wsURL := fmt.Sprintf("%s://%s:%d%s?token=%s",
+		scheme,
+		address,
+		node.Port,
+		wsPath,
+		cm.token,
+	)
+
+	fmt.Printf("Connecting to %s...\n", wsURL)
+
+	// 创建TLS配置
+	tlsConfig, err := cm.createTLSConfig()
+	if err != nil {
+		return fmt.Errorf("failed to create TLS config: %w", err)
+	}
+
+	// 创建WebSocket dialer
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 10 * time.Second,
+		TLSClientConfig:  tlsConfig,
+	}
+
+	// 自定义HTTP头
+	headers := http.Header{}
+	headers.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+
+	conn, _, err := dialer.Dial(wsURL, headers)
+	if err != nil {
+		return fmt.Errorf("failed to connect to node: %w", err)
+	}
+
+	cm.conn = conn
+	cm.isConnected = true
+	cm.connectTime = time.Now()
+
+	fmt.Printf("Connected to node: %s (%s)\n", node.Name, node.Location)
+
+	return nil
+}
+
+// Disconnect 断开连接
+func (cm *ConnectionManager) Disconnect() {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
+	if cm.conn != nil {
+		cm.conn.Close()
+		cm.conn = nil
+	}
+	cm.isConnected = false
+}
+
+// IsConnected 检查是否已连接
+func (cm *ConnectionManager) IsConnected() bool {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.isConnected
+}
+
+// GetConnection 获取WebSocket连接
+func (cm *ConnectionManager) GetConnection() *websocket.Conn {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.conn
+}
+
+// GetCurrentNode 获取当前节点
+func (cm *ConnectionManager) GetCurrentNode() *NodeInfo {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.currentNode
+}
+
+// UpdateTraffic 更新流量统计
+func (cm *ConnectionManager) UpdateTraffic(upload, download int64) {
+	atomic.AddInt64(&cm.totalUpload, upload)
+	atomic.AddInt64(&cm.totalDownload, download)
+}
+
+// GetTraffic 获取流量统计
+func (cm *ConnectionManager) GetTraffic() (int64, int64) {
+	return atomic.LoadInt64(&cm.totalUpload), atomic.LoadInt64(&cm.totalDownload)
+}
+
+// GetConnectTime 获取连接时间
+func (cm *ConnectionManager) GetConnectTime() time.Time {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	return cm.connectTime
+}
+
+// GetDuration 获取连接时长
+func (cm *ConnectionManager) GetDuration() time.Duration {
+	if !cm.IsConnected() {
+		return 0
+	}
+	return time.Since(cm.GetConnectTime())
+}
+
+// SendMessage 发送消息
+func (cm *ConnectionManager) SendMessage(messageType int, data []byte) error {
+	cm.mu.RLock()
+	conn := cm.conn
+	cm.mu.RUnlock()
+
+	if conn == nil {
+		return fmt.Errorf("not connected")
+	}
+
+	return conn.WriteMessage(messageType, data)
+}
+
+// ReadMessage 读取消息
+func (cm *ConnectionManager) ReadMessage() (int, []byte, error) {
+	cm.mu.RLock()
+	conn := cm.conn
+	cm.mu.RUnlock()
+
+	if conn == nil {
+		return 0, nil, fmt.Errorf("not connected")
+	}
+
+	return conn.ReadMessage()
+}
+
+// SetPingHandler 设置ping处理器
+func (cm *ConnectionManager) SetPingHandler(handler func(string) error) {
+	cm.mu.RLock()
+	conn := cm.conn
+	cm.mu.RUnlock()
+
+	if conn != nil {
+		conn.SetPingHandler(handler)
+	}
+}
+
+// SetPongHandler 设置pong处理器
+func (cm *ConnectionManager) SetPongHandler(handler func(string) error) {
+	cm.mu.RLock()
+	conn := cm.conn
+	cm.mu.RUnlock()
+
+	if conn != nil {
+		conn.SetPongHandler(handler)
+	}
+}
+
+// SetCloseHandler 设置关闭处理器
+func (cm *ConnectionManager) SetCloseHandler(handler func(code int, text string) error) {
+	cm.mu.RLock()
+	conn := cm.conn
+	cm.mu.RUnlock()
+
+	if conn != nil {
+		conn.SetCloseHandler(handler)
+	}
+}

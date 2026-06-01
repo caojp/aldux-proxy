@@ -1,0 +1,45 @@
+version: '3.8'
+
+services:
+  aldux-proxy-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aldux-proxy:latest
+    container_name: aldux-proxy-server
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./data:/app/data
+      - ./certs:/app/certs
+      - ./configs:/app/configs:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - LOG_LEVEL=info
+    networks:
+      - aldux-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  aldux-proxy-db:
+    image: sqlite:latest
+    container_name: aldux-proxy-db
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    networks:
+      - aldux-network
+
+networks:
+  aldux-network:
+    driver: bridge
+
+volumes:
+  data:
+  certs:

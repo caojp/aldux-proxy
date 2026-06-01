@@ -1,0 +1,23 @@
+@echo off
+echo Starting Aldux Proxy Node Server...
+
+set NODE_ID=node-001
+set NODE_NAME=Default Node
+set MANAGER_ADDRESS=127.0.0.1:50051
+set LISTEN_ADDRESS=:8443
+set WEB_SOCKET_PATH=/ws
+set LOCATION=Local
+set MAX_CONNECTIONS=1000
+set MAX_BANDWIDTH=0
+set HEARTBEAT_INTERVAL=30
+set TRAFFIC_REPORT_INTERVAL=30
+set LOG_REPORT_INTERVAL=10
+set MAX_CONNECTIONS_PER_USER=10
+set SESSION_TIMEOUT=86400
+set ENABLE_ENCRYPTION=true
+set ENABLE_OBFUSCATION=true
+
+cd /d "%~dp0.."
+go run ./node/cmd/main.go
+
+pause

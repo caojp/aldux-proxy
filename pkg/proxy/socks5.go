@@ -1,0 +1,211 @@
+package proxy
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+)
+
+const (
+	Version            = 5
+	NoAuth            = 0
+	MethodNoAcceptable = 0xFF
+	Connect           = 1
+	Bind              = 2
+	UDPAssociate      = 3
+	IPv4              = 1
+	DomainName        = 3
+	IPv6              = 4
+	Succeeded         = 0
+	GeneralFailure    = 1
+	NotAllowed        = 2
+	NetworkUnreachable = 3
+	HostUnreachable   = 4
+	ConnectionRefused = 5
+	TTLExpired        = 6
+	CommandNotSupported = 7
+	AddressNotSupported = 8
+)
+
+type Request struct {
+	Version  byte
+	Command  byte
+	DstAddr  string
+	DstPort  uint16
+}
+
+type Response struct {
+	Version  byte
+	Reply    byte
+	BndAddr  string
+	BndPort  uint16
+}
+
+func ReadRequest(conn net.Conn) (*Request, error) {
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return nil, err
+	}
+
+	if header[0] != Version {
+		return nil, fmt.Errorf("unsupported socks version: %d", header[0])
+	}
+
+	req := &Request{
+		Version: header[0],
+		Command: header[1],
+	}
+
+	var addr string
+	switch header[3] {
+	case IPv4:
+		ip := make([]byte, 4)
+		if _, err := io.ReadFull(conn, ip); err != nil {
+			return nil, err
+		}
+		addr = net.IP(ip).String()
+	case DomainName:
+		lenByte := make([]byte, 1)
+		if _, err := io.ReadFull(conn, lenByte); err != nil {
+			return nil, err
+		}
+		domain := make([]byte, lenByte[0])
+		if _, err := io.ReadFull(conn, domain); err != nil {
+			return nil, err
+		}
+		addr = string(domain)
+	case IPv6:
+		ip := make([]byte, 16)
+		if _, err := io.ReadFull(conn, ip); err != nil {
+			return nil, err
+		}
+		addr = net.IP(ip).String()
+	default:
+		return nil, fmt.Errorf("unsupported address type: %d", header[3])
+	}
+
+	port := make([]byte, 2)
+	if _, err := io.ReadFull(conn, port); err != nil {
+		return nil, err
+	}
+
+	req.DstAddr = addr
+	req.DstPort = binary.BigEndian.Uint16(port)
+
+	return req, nil
+}
+
+func WriteResponse(conn net.Conn, resp *Response) error {
+	buf := make([]byte, 0, 10)
+	buf = append(buf, resp.Version)
+	buf = append(buf, resp.Reply)
+	buf = append(buf, 0x00)
+
+	ip := net.ParseIP(resp.BndAddr)
+	if ip == nil {
+		buf = append(buf, DomainName)
+		buf = append(buf, byte(len(resp.BndAddr)))
+		buf = append(buf, []byte(resp.BndAddr)...)
+	} else if ip4 := ip.To4(); ip4 != nil {
+		buf = append(buf, IPv4)
+		buf = append(buf, ip4...)
+	} else {
+		buf = append(buf, IPv6)
+		buf = append(buf, ip...)
+	}
+
+	port := make([]byte, 2)
+	binary.BigEndian.PutUint16(port, resp.BndPort)
+	buf = append(buf, port...)
+
+	_, err := conn.Write(buf)
+	return err
+}
+
+func ReadResponse(conn net.Conn) (*Response, error) {
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return nil, err
+	}
+
+	if header[0] != Version {
+		return nil, fmt.Errorf("unsupported socks version: %d", header[0])
+	}
+
+	resp := &Response{
+		Version: header[0],
+		Reply:   header[1],
+	}
+
+	var addr string
+	switch header[3] {
+	case IPv4:
+		ip := make([]byte, 4)
+		if _, err := io.ReadFull(conn, ip); err != nil {
+			return nil, err
+		}
+		addr = net.IP(ip).String()
+	case DomainName:
+		lenByte := make([]byte, 1)
+		if _, err := io.ReadFull(conn, lenByte); err != nil {
+			return nil, err
+		}
+		domain := make([]byte, lenByte[0])
+		if _, err := io.ReadFull(conn, domain); err != nil {
+			return nil, err
+		}
+		addr = string(domain)
+	case IPv6:
+		ip := make([]byte, 16)
+		if _, err := io.ReadFull(conn, ip); err != nil {
+			return nil, err
+		}
+		addr = net.IP(ip).String()
+	default:
+		return nil, fmt.Errorf("unsupported address type: %d", header[3])
+	}
+
+	port := make([]byte, 2)
+	if _, err := io.ReadFull(conn, port); err != nil {
+		return nil, err
+	}
+
+	resp.BndAddr = addr
+	resp.BndPort = binary.BigEndian.Uint16(port)
+
+	return resp, nil
+}
+
+func Handshake(conn net.Conn) error {
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return err
+	}
+
+	if header[0] != Version {
+		return fmt.Errorf("unsupported socks version: %d", header[0])
+	}
+
+	nMethods := int(header[1])
+	methods := make([]byte, nMethods)
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return err
+	}
+
+	hasNoAuth := false
+	for _, m := range methods {
+		if m == NoAuth {
+			hasNoAuth = true
+			break
+		}
+	}
+
+	if !hasNoAuth {
+		conn.Write([]byte{Version, MethodNoAcceptable})
+		return fmt.Errorf("no acceptable auth method")
+	}
+
+	_, err := conn.Write([]byte{Version, NoAuth})
+	return err
+}

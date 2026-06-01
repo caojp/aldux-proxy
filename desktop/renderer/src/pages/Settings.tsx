@@ -1,0 +1,407 @@
+import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Settings as SettingsIcon,
+  Shield,
+  Network,
+  Bell,
+  Lock,
+  Eye,
+  EyeOff,
+  Check,
+  AlertCircle,
+  Globe,
+} from 'lucide-react';
+import { useAppStore } from '../store';
+import { changePassword } from '../utils/api';
+
+export default function Settings() {
+  const navigate = useNavigate();
+  const { user, config, updateConfig, addLog } = useAppStore();
+
+  const [socksPort, setSocksPort] = useState(config.socksPort);
+  const [httpPort, setHttpPort] = useState(config.httpPort);
+  const [autoConnect, setAutoConnect] = useState(config.autoConnect);
+  const [adminApiUrl, setAdminApiUrl] = useState(config.managerApiUrl);
+  const [autoSetSystemProxy, setAutoSetSystemProxy] = useState(false);
+  const [systemProxySupported, setSystemProxySupported] = useState(true);
+  const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
+  const [systemProxyLoading, setSystemProxyLoading] = useState(false);
+
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordSuccess, setPasswordSuccess] = useState('');
+
+  useEffect(() => {
+    // 获取系统代理状态
+    const checkSystemProxy = async () => {
+      if (window.electronAPI?.getSystemProxyStatus) {
+        const status = await window.electronAPI.getSystemProxyStatus();
+        setSystemProxySupported(status.supported);
+        setSystemProxyEnabled(status.enabled);
+      } else {
+        setSystemProxySupported(false);
+      }
+    };
+    checkSystemProxy();
+  }, []);
+
+  const handleSaveNetwork = () => {
+    updateConfig({
+      socksPort,
+      httpPort,
+      autoConnect,
+      adminApiUrl,
+    });
+    addLog('info', '网络设置已保存');
+  };
+
+  const handleToggleSystemProxy = async (enabled: boolean) => {
+    if (window.electronAPI?.setSystemProxy) {
+      try {
+        setSystemProxyLoading(true);
+        const success = await window.electronAPI.setSystemProxy(enabled, httpPort, socksPort);
+        if (success) {
+          setSystemProxyEnabled(enabled);
+          addLog('info', `系统代理已${enabled ? '启用' : '禁用'}`);
+        } else {
+          addLog('error', '设置系统代理失败');
+        }
+      } catch (error) {
+        addLog('error', '设置系统代理失败');
+      } finally {
+        setSystemProxyLoading(false);
+      }
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!oldPassword || !newPassword || !confirmPassword) {
+      setPasswordError('请填写所有密码字段');
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setPasswordError('两次输入的新密码不一致');
+      return;
+    }
+
+    if (newPassword.length < 6) {
+      setPasswordError('新密码长度至少为6位');
+      return;
+    }
+
+    setPasswordLoading(true);
+    setPasswordError('');
+    setPasswordSuccess('');
+
+    try {
+      const result = await changePassword(
+        user?.username || '',
+        oldPassword,
+        newPassword,
+        adminApiUrl
+      );
+
+      if (result.success) {
+        setPasswordSuccess('密码修改成功');
+        setOldPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        addLog('info', '用户密码修改成功');
+      } else {
+        setPasswordError(result.message || '密码修改失败');
+      }
+    } catch (err: any) {
+      setPasswordError(err.message || '密码修改失败');
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
+
+  return (
+    <div className="h-screen flex flex-col">
+      {/* 顶部导航栏 */}
+      <header className="glass border-b border-white/10 px-6 py-4">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => navigate('/dashboard')}
+            className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
+              <SettingsIcon size={20} className="text-white" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-white">设置</h1>
+              <p className="text-xs text-gray-400">配置客户端参数</p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* 主内容区 */}
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="max-w-2xl mx-auto space-y-6">
+          {/* 网络设置 */}
+          <div className="glass rounded-xl p-6">
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-10 h-10 rounded-lg bg-blue-500/20 flex items-center justify-center">
+                <Network size={20} className="text-blue-400" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">网络设置</h2>
+            </div>
+
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">
+                    SOCKS5 端口
+                  </label>
+                  <input
+                    type="number"
+                    value={socksPort}
+                    onChange={(e) => setSocksPort(parseInt(e.target.value) || 1080)}
+                    min={1024}
+                    max={65535}
+                    className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">
+                    HTTP 端口
+                  </label>
+                  <input
+                    type="number"
+                    value={httpPort}
+                    onChange={(e) => setHttpPort(parseInt(e.target.value) || 8080)}
+                    min={1024}
+                    max={65535}
+                    className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  管理面板 API 地址
+                </label>
+                <input
+                  type="text"
+                  value={adminApiUrl}
+                  onChange={(e) => setAdminApiUrl(e.target.value)}
+                  placeholder="https://your-server:9090/api"
+                  className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                />
+              </div>
+
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoConnect}
+                  onChange={(e) => setAutoConnect(e.target.checked)}
+                  className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                />
+                <span className="text-gray-300">启动后自动连接代理</span>
+              </label>
+
+              {systemProxySupported && (
+                <>
+                  <div className="pt-4 border-t border-white/10">
+                    <div className="flex items-center gap-3 mb-2">
+                      <div className="w-8 h-8 rounded-lg bg-cyan-500/20 flex items-center justify-center">
+                        <Globe size={16} className="text-cyan-400" />
+                      </div>
+                      <span className="text-white font-medium">系统代理设置</span>
+                    </div>
+                    <p className="text-sm text-gray-400 mb-4 ml-11">
+                      自动配置 Windows 系统代理，让所有应用程序自动使用代理
+                    </p>
+                  </div>
+
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={systemProxyEnabled}
+                      onChange={(e) => handleToggleSystemProxy(e.target.checked)}
+                      disabled={systemProxyLoading}
+                      className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0 disabled:opacity-50"
+                    />
+                    <span className="text-gray-300">
+                      {systemProxyEnabled ? '系统代理已启用' : '启用系统代理'}
+                    </span>
+                  </label>
+                </>
+              )}
+
+              <button
+                onClick={handleSaveNetwork}
+                className="w-full py-3 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98]"
+              >
+                保存网络设置
+              </button>
+            </div>
+          </div>
+
+          {/* 安全设置 - 修改密码 */}
+          <div className="glass rounded-xl p-6">
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-10 h-10 rounded-lg bg-green-500/20 flex items-center justify-center">
+                <Shield size={20} className="text-green-400" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">安全设置</h2>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-5">
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  当前密码
+                </label>
+                <div className="relative">
+                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type={showOldPassword ? 'text' : 'password'}
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    placeholder="请输入当前密码"
+                    className="w-full pl-10 pr-10 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldPassword(!showOldPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors"
+                  >
+                    {showOldPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  新密码
+                </label>
+                <div className="relative">
+                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="请输入新密码（至少6位）"
+                    className="w-full pl-10 pr-10 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword(!showNewPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors"
+                  >
+                    {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  确认新密码
+                </label>
+                <div className="relative">
+                  <Lock size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="请再次输入新密码"
+                    className="w-full pl-10 pr-10 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors"
+                  >
+                    {showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              {passwordError && (
+                <div className="flex items-center gap-2 p-3 bg-red-500/20 border border-red-500/30 rounded-xl text-red-400 text-sm">
+                  <AlertCircle size={16} />
+                  {passwordError}
+                </div>
+              )}
+
+              {passwordSuccess && (
+                <div className="flex items-center gap-2 p-3 bg-green-500/20 border border-green-500/30 rounded-xl text-green-400 text-sm">
+                  <Check size={16} />
+                  {passwordSuccess}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={passwordLoading}
+                className="w-full py-3 px-4 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-semibold rounded-xl transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-[1.02] active:scale-[0.98]"
+              >
+                {passwordLoading ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    修改中...
+                  </span>
+                ) : (
+                  '修改密码'
+                )}
+              </button>
+            </form>
+          </div>
+
+          {/* 通知设置 */}
+          <div className="glass rounded-xl p-6">
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-10 h-10 rounded-lg bg-yellow-500/20 flex items-center justify-center">
+                <Bell size={20} className="text-yellow-400" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">通知设置</h2>
+            </div>
+
+            <div className="space-y-4">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-gray-300">连接成功通知</span>
+                <input
+                  type="checkbox"
+                  defaultChecked
+                  className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-gray-300">断开连接通知</span>
+                <input
+                  type="checkbox"
+                  defaultChecked
+                  className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-gray-300">流量预警通知</span>
+                <input
+                  type="checkbox"
+                  defaultChecked
+                  className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

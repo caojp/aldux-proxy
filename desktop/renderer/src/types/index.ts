@@ -1,0 +1,74 @@
+export interface UserInfo {
+  id?: number;
+  username: string;
+  email?: string;
+  trafficTotal: number;
+  trafficUsed: number;
+  expiresAt: string | number;
+  enabled: boolean;
+}
+
+export interface ServerInfo {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  wsPath: string;
+  location: string;
+  status: 'online' | 'offline';
+}
+
+export interface ConnectionStatus {
+  connected: boolean;
+  connecting: boolean;
+  disconnecting: boolean;
+  currentServer: ServerInfo | null;
+  startTime: number | null;
+}
+
+export interface LogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error' | 'debug';
+  message: string;
+}
+
+export interface AppConfig {
+  username: string;
+  password: string;
+  rememberPassword: boolean;
+  autoLogin: boolean;
+  socksPort: number;
+  httpPort: number;
+  selectedServer: string;
+  autoConnect: boolean;
+  managerApiUrl: string;
+  token?: string;
+}
+
+export interface TrafficStats {
+  total: number;
+  used: number;
+  remaining: number;
+  percentage: number;
+}
+
+export interface LoginResponse {
+  success: boolean;
+  user: UserInfo;
+  servers: ServerInfo[];
+  token?: string;
+  message?: string;
+}
+
+export interface ConnectRequest {
+  serverId: string;
+  username: string;
+  password: string;
+  socksPort: number;
+  httpPort: number;
+}
+
+export interface ConnectResponse {
+  success: boolean;
+  message: string;
+}

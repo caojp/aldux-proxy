@@ -1,0 +1,28 @@
+# Node 节点配置示例
+node:
+  id: "node-001"
+  name: "Default Node"
+  manager_address: "localhost:50051"
+  secret: ""
+  listen_address: ":8443"
+  websocket_path: "/ws"
+  location: "CN"
+  max_connections: 1000
+  max_bandwidth: 1000000000
+  allowed_origins:
+    - "https://yourdomain.com"
+    - "http://localhost:8080"
+
+grpc:
+  cert_file: "/path/to/client.crt"
+  key_file: "/path/to/client.key"
+  ca_file: "/path/to/ca.crt"
+  skip_verify: false
+
+tls:
+  cert_file: "/path/to/server.crt"
+  key_file: "/path/to/server.key"
+
+logging:
+  level: "info"
+  file: "/var/log/aldux-proxy/node.log"

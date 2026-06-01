@@ -1,0 +1,29 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  showNotification: (title: string, body: string) => ipcRenderer.invoke('show-notification', title, body),
+  minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
+  maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
+  closeWindow: () => ipcRenderer.invoke('close-window'),
+  updateConnectionStatus: (connected: boolean, serverName: string) => 
+    ipcRenderer.invoke('update-connection-status', connected, serverName),
+  setSystemProxy: (enabled: boolean, httpPort: number, socksPort: number) => 
+    ipcRenderer.invoke('set-system-proxy', enabled, httpPort, socksPort),
+  getSystemProxyStatus: () => ipcRenderer.invoke('get-system-proxy-status'),
+});
+
+declare global {
+  interface Window {
+    electronAPI: {
+      getAppVersion: () => Promise<string>;
+      showNotification: (title: string, body: string) => Promise<void>;
+      minimizeWindow: () => Promise<void>;
+      maximizeWindow: () => Promise<void>;
+      closeWindow: () => Promise<void>;
+      updateConnectionStatus: (connected: boolean, serverName: string) => Promise<void>;
+      setSystemProxy: (enabled: boolean, httpPort: number, socksPort: number) => Promise<boolean>;
+      getSystemProxyStatus: () => Promise<{ enabled: boolean; supported: boolean }>;
+    };
+  }
+}

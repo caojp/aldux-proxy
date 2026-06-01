@@ -1,0 +1,26 @@
+# Manager 服务配置示例
+server:
+  http_addr: ":8080"
+  grpc_addr: ":50051"
+
+database:
+  dsn: "root:password@tcp(127.0.0.1:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+
+jwt:
+  secret: "your-very-long-secure-secret-key-at-least-32-characters"
+  expire_hours: 24
+
+grpc:
+  cert_file: "/path/to/server.crt"
+  key_file: "/path/to/server.key"
+  ca_file: "/path/to/ca.crt"
+
+security:
+  login_attempts:
+    max_attempts: 5
+    lockout_minutes: 15
+  token_blacklist_cleanup_minutes: 60
+
+logging:
+  level: "info"
+  format: "text"

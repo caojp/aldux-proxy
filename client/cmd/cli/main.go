@@ -1,0 +1,125 @@
+package main
+
+import (
+	"aldux-proxy/client/internal/config"
+	"aldux-proxy/client/internal/connection"
+	"aldux-proxy/client/internal/manager"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func main() {
+	configPath := flag.String("config", "", "Path to configuration file")
+	managerAddr := flag.String("manager", "http://localhost:8080", "Manager server address")
+	socksAddr := flag.String("socks", ":1080", "SOCKS5 proxy address")
+	httpAddr := flag.String("http", ":8080", "HTTP proxy address")
+	username := flag.String("username", "", "Username")
+	password := flag.String("password", "", "Password")
+	nodeID := flag.String("node", "", "Node ID to connect")
+	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "Skip TLS certificate verification (INSECURE - for testing only)")
+	caCertFile := flag.String("ca-cert", "", "Path to CA certificate file for self-signed certificates")
+
+	flag.Parse()
+
+	var cfg *config.Config
+	var err error
+
+	if *configPath != "" {
+		cfg, err = config.LoadConfigFromFile(*configPath)
+		if err != nil {
+			fmt.Printf("Failed to load config: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Loaded config from %s\n", *configPath)
+	} else {
+		// 默认配置 + 命令行参数覆盖
+		cfg = config.DefaultConfig()
+		cfg.ManagerAddress = *managerAddr
+		cfg.SocksAddress = *socksAddr
+		cfg.HTTPAddress = *httpAddr
+		cfg.TLSSkipVerify = *tlsSkipVerify
+		cfg.CACertFile = *caCertFile
+	}
+
+	// 命令行参数优先
+	if *username != "" {
+		cfg.Username = *username
+	}
+	if *password != "" {
+		cfg.Password = *password
+	}
+	if *nodeID != "" {
+		cfg.SelectedNodeID = *nodeID
+	}
+
+	apiClient := manager.NewAPIClient(cfg)
+
+	if cfg.Username == "" || cfg.Password == "" {
+		fmt.Println("Please provide username and password")
+		os.Exit(1)
+	}
+
+	fmt.Println("Logging in...")
+	if err := apiClient.Login(cfg.Username, cfg.Password); err != nil {
+		fmt.Printf("Login failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Login successful!")
+
+	fmt.Printf("\nWelcome, %s!\n", cfg.UserInfo.Username)
+	fmt.Printf("Traffic: %d / %d bytes\n", cfg.UserInfo.TrafficUsed, cfg.UserInfo.TrafficTotal)
+
+	fmt.Println("\nAvailable nodes:")
+	for i, node := range cfg.Nodes {
+		fmt.Printf("  %d. [%s] %s (%s)\n", i+1, node.ID, node.Name, node.Location)
+	}
+
+	selectedNodeIndex := 0
+	if *nodeID != "" {
+		for i, node := range cfg.Nodes {
+			if node.ID == *nodeID {
+				selectedNodeIndex = i
+				break
+			}
+		}
+	}
+
+	selectedNode := cfg.Nodes[selectedNodeIndex]
+	fmt.Printf("\nSelected node: %s\n", selectedNode.Name)
+
+	connManager := connection.NewConnectionManager(cfg.Token, cfg.TLSSkipVerify, cfg.CACertFile)
+
+	nodeInfo := &connection.NodeInfo{
+		ID:       selectedNode.ID,
+		Name:     selectedNode.Name,
+		Address:  selectedNode.Address,
+		Port:     selectedNode.Port,
+		Location: selectedNode.Location,
+		WSPath:   "/ws",
+	}
+
+	if err := connManager.Connect(nodeInfo); err != nil {
+		fmt.Printf("Failed to connect to node: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 启动Token自动刷新
+	tokenRefreshStop := apiClient.StartTokenRefresh()
+
+	fmt.Println("\nConnected successfully!")
+	fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+	fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
+	fmt.Println("\nPress Ctrl+C to exit")
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	<-sigChan
+
+	fmt.Println("\nDisconnecting...")
+	close(tokenRefreshStop)
+	connManager.Disconnect()
+	fmt.Println("Goodbye!")
+}

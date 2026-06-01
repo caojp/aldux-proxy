@@ -1,0 +1,70 @@
+package repository
+
+import (
+	"aldux-proxy/manager/internal/model"
+	"time"
+)
+
+// UserRepositoryInterface 用户仓库接口
+type UserRepositoryInterface interface {
+	Create(user *model.User) error
+	Update(user *model.User) error
+	Delete(id uint) error
+	GetByUsername(username string) (*model.User, error)
+	GetByID(id uint) (*model.User, error)
+	List(page, pageSize int) ([]*model.User, int64, error)
+}
+
+// ConnectionRepositoryInterface 连接仓库接口
+type ConnectionRepositoryInterface interface {
+	Create(conn *model.UserConnection) error
+	Update(conn *model.UserConnection) error
+	Delete(id uint) error
+	DeleteByUser(userID uint) error
+	GetByUser(userID uint) ([]*model.UserConnection, error)
+	GetActiveByUsername(username string) ([]*model.UserConnection, error)
+	GetCountByUser(userID uint) (int64, error)
+	GetOnlineUsernames() ([]string, error)
+	List(page, pageSize int) ([]*model.UserConnection, int64, error)
+	UpdateTraffic(connectionID string, upload, download int64) error
+	CloseConnection(connectionID string) error
+}
+
+// NodeRepositoryInterface 节点仓库接口
+type NodeRepositoryInterface interface {
+	Create(node *model.Node) error
+	Update(node *model.Node) error
+	Delete(id string) error
+	GetByID(id string) (*model.Node, error)
+	GetByName(name string) (*model.Node, error)
+	List(page, pageSize int) ([]*model.Node, int64, error)
+	GetOnlineCount() (int64, error)
+	UpdateHeartbeat(nodeID string, cpuUsage, memoryUsage, networkRX, networkTX int64, loadAverage float64, activeConnections int64) error
+	UpdateStatus(nodeID string, status string) error
+	UpdateTraffic(nodeID string, upload, download int64) error
+	GetAll() ([]*model.Node, error)
+	GetOnlineNodes() ([]*model.Node, error)
+	SetNodeStatus(nodeID string, status string) error
+}
+
+// SystemConfigRepositoryInterface 系统配置仓库接口
+type SystemConfigRepositoryInterface interface {
+	Get(key string) (string, error)
+	Set(key, value string) error
+	GetAll() (map[string]string, error)
+}
+
+// ErrorLogRepositoryInterface 错误日志仓库接口
+type ErrorLogRepositoryInterface interface {
+	Create(log *model.ErrorLog) error
+	BatchCreate(logs []*model.ErrorLog) error
+	List(page, pageSize int, level, username, nodeID string) ([]*model.ErrorLog, int64, error)
+	GetRecentErrors(limit int) ([]*model.ErrorLog, error)
+}
+
+// TrafficLogRepositoryInterface 流量日志仓库接口
+type TrafficLogRepositoryInterface interface {
+	Create(log *model.TrafficLog) error
+	GetUserTraffic(userID uint, startTime, endTime time.Time) (int64, int64, error)
+	GetNodeTraffic(nodeID string, startTime, endTime time.Time) (int64, int64, error)
+}
