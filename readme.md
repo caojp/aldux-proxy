@@ -777,8 +777,8 @@ RUN go mod download
 COPY . .
 
 # 构建管理节点
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o manager ./manager/cmd
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o initdb ./manager/cmd/initdb
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/manager ./manager/cmd
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/initdb ./manager/cmd/initdb
 
 # 最终镜像
 FROM alpine:latest
@@ -788,8 +788,8 @@ RUN apk add --no-cache ca-certificates tzdata curl
 WORKDIR /app
 
 # 复制二进制文件
-COPY --from=builder /app/manager /usr/local/bin/
-COPY --from=builder /app/initdb /usr/local/bin/
+COPY --from=builder /tmp/manager /usr/local/bin/
+COPY --from=builder /tmp/initdb /usr/local/bin/
 
 # 复制配置和证书
 COPY config/manager.example.yaml /app/configs/manager.yaml
@@ -877,7 +877,7 @@ docker-compose down
 docker-compose down -v
 ```
 
-#### 6. 验证部署
+#### 7. 验证部署
 
 ```bash
 # 检查容器状态

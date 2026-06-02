@@ -9,8 +9,8 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o manager ./manager/cmd
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o initdb ./manager/cmd/initdb
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/manager ./manager/cmd
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/initdb ./manager/cmd/initdb
 
 FROM alpine:latest
 
@@ -18,8 +18,8 @@ RUN apk add --no-cache ca-certificates tzdata curl
 
 WORKDIR /app
 
-COPY --from=builder /app/manager /usr/local/bin/
-COPY --from=builder /app/initdb /usr/local/bin/
+COPY --from=builder /tmp/manager /usr/local/bin/
+COPY --from=builder /tmp/initdb /usr/local/bin/
 
 COPY config/manager.example.yaml /app/configs/manager.yaml
 
