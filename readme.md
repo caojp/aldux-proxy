@@ -546,36 +546,351 @@ sudo firewall-cmd --list-ports
 
 ### Docker 部署
 
-#### 1. 使用 Docker Compose
+#### 1. 环境准备
 
 ```bash
-# 启动服务
-docker-compose up -d
+# 安装 Docker
+curl -fsSL https://get.docker.com | bash
 
-# 查看日志
-docker-compose logs -f
+# 安装 Docker Compose
+sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
+sudo chmod +x /usr/local/bin/docker-compose
 
-# 停止服务
-docker-compose down
+# 验证安装
+docker --version
+docker-compose --version
 ```
 
-#### 2. 自定义 Docker 镜像
+#### 2. 方案 A：使用外部 MySQL 和 Redis（推荐）
+
+如果您的服务器上已经安装了 MySQL 和 Redis，可以使用此方案：
+
+```yaml
+version: '3.8'
+
+services:
+  manager:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.manager
+    container_name: aldux-manager
+    restart: unless-stopped
+    environment:
+      - DB_DSN=aldux:<DB_PASSWORD>@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      - REDIS_HOST=host.docker.internal
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=<REDIS_PASSWORD>
+      - REDIS_DB=0
+      - JWT_SECRET=your-very-long-secure-secret-key-at-least-32-characters
+    volumes:
+      - ./configs:/app/configs
+      - ./certs:/app/certs
+      - ./logs:/app/logs
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    networks:
+      - aldux-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  node:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.node
+    container_name: aldux-node
+    restart: unless-stopped
+    depends_on:
+      manager:
+        condition: service_healthy
+    environment:
+      - NODE_ID=node-001
+      - NODE_NAME=Default Node
+      - MANAGER_ADDRESS=manager:50051
+    volumes:
+      - ./configs:/app/configs
+      - ./certs:/app/certs
+      - ./logs:/app/logs
+    ports:
+      - "8443:8443"
+    networks:
+      - aldux-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+networks:
+  aldux-network:
+    driver: bridge
+```
+
+**注意**: 
+- `host.docker.internal` 是 Docker 提供的访问宿主机的特殊域名
+- Linux 系统需要 `extra_hosts` 配置，Windows/macOS Docker Desktop 自动支持
+- 确保宿主机 MySQL 和 Redis 允许外部连接（绑定 0.0.0.0 或 172.17.0.1）
+
+#### 3. 方案 B：Docker 内置 MySQL 和 Redis
+
+如果希望全部使用 Docker 容器运行：
+
+```yaml
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: aldux-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: 'root_password'
+      MYSQL_DATABASE: 'aldux_proxy'
+      MYSQL_USER: 'aldux'
+      MYSQL_PASSWORD: '<DB_PASSWORD>'
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "3306:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=1000
+      - --innodb-buffer-pool-size=512M
+    networks:
+      - aldux-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "aldux", "-p<DB_PASSWORD>"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: aldux-redis
+    restart: unless-stopped
+    command: redis-server --requirepass '<REDIS_PASSWORD>' --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - aldux-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "<REDIS_PASSWORD>", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  manager:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.manager
+    container_name: aldux-manager
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - DB_DSN=aldux:<DB_PASSWORD>@tcp(mysql:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=<REDIS_PASSWORD>
+      - REDIS_DB=0
+      - JWT_SECRET=your-very-long-secure-secret-key-at-least-32-characters
+    volumes:
+      - ./configs:/app/configs
+      - ./certs:/app/certs
+      - ./logs:/app/logs
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    networks:
+      - aldux-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  node:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.node
+    container_name: aldux-node
+    restart: unless-stopped
+    depends_on:
+      manager:
+        condition: service_healthy
+    environment:
+      - NODE_ID=node-001
+      - NODE_NAME=Default Node
+      - MANAGER_ADDRESS=manager:50051
+    volumes:
+      - ./configs:/app/configs
+      - ./certs:/app/certs
+      - ./logs:/app/logs
+    ports:
+      - "8443:8443"
+    networks:
+      - aldux-network
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+
+volumes:
+  mysql-data:
+  redis-data:
+
+networks:
+  aldux-network:
+    driver: bridge
+```
+
+#### 3. 创建 Dockerfile
+
+创建 `docker/Dockerfile.manager`:
 
 ```dockerfile
 FROM golang:1.25-alpine AS builder
+
 WORKDIR /app
+
+# 安装依赖
+RUN apk add --no-cache git ca-certificates tzdata
+
+# 复制 go mod 文件
 COPY go.mod go.sum ./
 RUN go mod download
+
+# 复制源代码
 COPY . .
-RUN go build -o manager ./manager/cmd
-RUN go build -o node ./node/cmd
+
+# 构建管理节点
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o manager ./manager/cmd
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o initdb ./manager/cmd/initdb
+
+# 最终镜像
+FROM alpine:latest
+
+RUN apk add --no-cache ca-certificates tzdata curl
+
+WORKDIR /app
+
+# 复制二进制文件
+COPY --from=builder /app/manager /usr/local/bin/
+COPY --from=builder /app/initdb /usr/local/bin/
+
+# 复制配置和证书
+COPY config/manager.example.yaml /app/configs/manager.yaml
+
+# 创建目录
+RUN mkdir -p /app/logs /app/certs
+
+EXPOSE 8080 50051
+
+CMD ["manager", "--config", "/app/configs/manager.yaml"]
+```
+
+创建 `docker/Dockerfile.node`:
+
+```dockerfile
+FROM golang:1.25-alpine AS builder
+
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates tzdata
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# 构建代理节点
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o node ./node/cmd
 
 FROM alpine:latest
+
 RUN apk add --no-cache ca-certificates tzdata
-COPY --from=builder /app/manager /usr/local/bin/
+
+WORKDIR /app
+
 COPY --from=builder /app/node /usr/local/bin/
-EXPOSE 443 9090 50051
-CMD ["manager"]
+COPY config/node.example.yaml /app/configs/node.yaml
+
+RUN mkdir -p /app/logs /app/certs
+
+EXPOSE 8443
+
+CMD ["node", "--config", "/app/configs/node.yaml"]
+```
+
+#### 4. 创建 MySQL 初始化脚本
+
+创建 `docker/mysql/init.sql`:
+
+```sql
+-- 创建数据库
+CREATE DATABASE IF NOT EXISTS aldux_proxy CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- 授权
+GRANT ALL PRIVILEGES ON aldux_proxy.* TO 'aldux'@'%';
+FLUSH PRIVILEGES;
+```
+
+#### 5. 启动服务
+
+```bash
+# 创建目录结构
+mkdir -p docker/mysql configs certs logs
+
+# 启动服务
+docker-compose up -d
+
+# 查看服务状态
+docker-compose ps
+
+# 查看日志
+docker-compose logs -f manager
+docker-compose logs -f node
+
+# 初始化数据库（首次启动）
+docker-compose exec manager initdb
+
+# 停止服务
+docker-compose stop
+
+# 停止并删除容器
+docker-compose down
+
+# 停止并删除容器和数据卷（谨慎使用）
+docker-compose down -v
+```
+
+#### 6. 验证部署
+
+```bash
+# 检查容器状态
+docker ps --filter name=aldux
+
+# 检查 MySQL 连接
+docker exec -it aldux-mysql mysql -u aldux -p'<DB_PASSWORD>' -e "SELECT 1;"
+
+# 检查 Redis 连接
+docker exec -it aldux-redis redis-cli -a '<REDIS_PASSWORD>' ping
+
+# 测试管理节点 API
+curl http://localhost:8080/api/health
 ```
 
 ### systemd 部署
