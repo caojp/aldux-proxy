@@ -221,15 +221,15 @@ export default function About() {
 
             <div className="space-y-4">
               <a
-                href="https://github.com"
+                href="https://gitee.com/caojp/aldux-proxy"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-3 p-4 bg-white/5 rounded-xl hover:bg-white/10 transition-all group"
               >
                 <Github size={20} className="text-gray-400 group-hover:text-white transition-colors" />
                 <div>
-                  <p className="font-medium text-white">GitHub</p>
-                  <p className="text-sm text-gray-400">github.com/aldux-proxy</p>
+                  <p className="font-medium text-white">Gitee</p>
+                  <p className="text-sm text-gray-400">gitee.com/caojp/aldux-proxy</p>
                 </div>
               </a>
               <a

@@ -2021,5 +2021,5 @@ MIT License
 
 ### C. 联系方式
 
-- GitHub Issues: https://github.com/yourrepo/aldux-proxy/issues
+- Gitee Issues: https://gitee.com/caojp/aldux-proxy/issues
 - Email: support@example.com

@@ -187,7 +187,7 @@ Aldux Proxy 是一个企业级的代理服务器解决方案，采用分布式�
 ### 克隆项目
 
 ```bash
-git clone https://github.com/your-org/aldux-proxy.git
+git clone https://gitee.com/caojp/aldux-proxy.git
 cd aldux-proxy
 ```
 
