@@ -399,7 +399,7 @@ vim configs/manager.yaml
 
 ```yaml
 server:
-  http_addr: ":8080"
+  http_addr: ":8090"
   grpc_addr: ":50051"
 
 database:
@@ -817,7 +817,7 @@ RUN go mod download
 COPY . .
 
 # 构建代理节点
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o node ./node/cmd
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/node ./node/cmd
 
 FROM alpine:latest
 
@@ -825,7 +825,7 @@ RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 
-COPY --from=builder /app/node /usr/local/bin/
+COPY --from=builder /tmp/node /usr/local/bin/
 COPY config/node.example.yaml /app/configs/node.yaml
 
 RUN mkdir -p /app/logs /app/certs

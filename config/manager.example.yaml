@@ -1,6 +1,6 @@
 # Manager 服务配置示例
 server:
-  http_addr: ":8080"
+  http_addr: ":8090"
   grpc_addr: ":50051"
 
 database:

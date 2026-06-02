@@ -76,7 +76,7 @@ func NewDefaultManagerConfig() *ManagerConfig {
 
 func setManagerDefaults(cfg *ManagerConfig) {
 	if cfg.Server.HTTPAddr == "" {
-		cfg.Server.HTTPAddr = ":8080"
+		cfg.Server.HTTPAddr = ":8090"
 	}
 	if cfg.Server.GRPCAddr == "" {
 		cfg.Server.GRPCAddr = ":50051"

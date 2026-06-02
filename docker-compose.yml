@@ -19,14 +19,14 @@ services:
       - ./certs:/app/certs
       - ./logs:/app/logs
     ports:
-      - "8080:8080"
+      - "8090:8090"
       - "50051:50051"
     networks:
       - aldux-network
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8090/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
