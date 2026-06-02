@@ -72,6 +72,9 @@ type LoginResponse struct {
 
 // Register 注册路由
 func (h *APIHandler) Register(mux *http.ServeMux) {
+	// 健康检查接口（无需认证）
+	mux.HandleFunc("/api/health", h.HealthCheck)
+
 	// Prometheus metrics 指标端点
 	if h.metricsService != nil {
 		mux.Handle("/metrics", h.metricsService.HTTPHandler())
@@ -109,6 +112,24 @@ func (h *APIHandler) Register(mux *http.ServeMux) {
 
 	// 仪表盘接口
 	mux.HandleFunc("/api/v1/dashboard/stats", h.AuthMiddleware(h.RateLimitMiddleware(h.GetDashboardStats, false)))
+}
+
+// HealthCheck 健康检查
+func (h *APIHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	status := map[string]interface{}{
+		"status":    "healthy",
+		"timestamp": time.Now().Unix(),
+		"service":   "aldux-proxy-manager",
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(status)
 }
 
 // Login 用户登录
