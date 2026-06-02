@@ -566,8 +566,6 @@ docker-compose --version
 如果您的服务器上已经安装了 MySQL 和 Redis，可以使用此方案：
 
 ```yaml
-version: '3.8'
-
 services:
   manager:
     build:
@@ -642,8 +640,6 @@ networks:
 如果希望全部使用 Docker 容器运行：
 
 ```yaml
-version: '3.8'
-
 services:
   mysql:
     image: mysql:8.0
@@ -890,7 +886,7 @@ docker exec -it aldux-mysql mysql -u aldux -p'<DB_PASSWORD>' -e "SELECT 1;"
 docker exec -it aldux-redis redis-cli -a '<REDIS_PASSWORD>' ping
 
 # 测试管理节点 API
-curl http://localhost:8080/api/health
+curl http://localhost:8090/api/health
 ```
 
 ### systemd 部署
