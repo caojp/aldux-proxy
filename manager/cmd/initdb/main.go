@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	dsn := "root:password@tcp(127.0.0.1:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+	dsn := "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
 	if envDSN := os.Getenv("DB_DSN"); envDSN != "" {
 		dsn = envDSN
 	}

@@ -228,65 +228,320 @@ npm run electron:build
 
 ### 二进制部署
 
-#### 1. 准备环境
+#### 1. 环境准备
+
+##### 1.1 系统要求
+
+| 资源 | 最低配置 | 推荐配置 |
+|------|---------|---------|
+| **操作系统** | Linux (Kernel 4.0+) | Ubuntu 20.04+, CentOS 7+ |
+| **CPU** | 1 核 | 4 核及以上 |
+| **内存** | 2GB | 8GB 及以上 |
+| **磁盘** | 10GB | 50GB SSD 及以上 |
+| **网络** | 1Mbps | 100Mbps 及以上 |
+
+##### 1.2 安装系统依赖
 
 ```bash
-# 创建目录
-mkdir -p /opt/aldux-proxy/{bin,certs,data,configs,logs}
+# Ubuntu/Debian 系统
+sudo apt update && sudo apt install -y wget tar openssl net-tools mysql-client redis-tools
 
-# 上传二进制文件
-cp dist/manager /opt/aldux-proxy/bin/
-cp dist/node /opt/aldux-proxy/bin/
+# CentOS/RHEL 系统
+sudo yum install -y wget tar openssl net-tools mysql redis
+```
+
+##### 1.3 准备 MySQL 数据库
+
+确保已安装 MySQL 5.7+ 或 MariaDB 10.3+：
+
+```sql
+-- 登录数据库服务器
+mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>'
+
+-- 创建数据库
+CREATE DATABASE IF NOT EXISTS aldux_proxy 
+  CHARACTER SET utf8mb4 
+  COLLATE utf8mb4_unicode_ci;
+
+-- 验证数据库创建
+SHOW DATABASES LIKE 'aldux_proxy';
+
+-- 退出
+EXIT;
+```
+
+测试数据库连接：
+
+```bash
+mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "SELECT VERSION();"
+```
+
+##### 1.4 准备 Redis 缓存
+
+确保已安装 Redis 5.0+：
+
+```bash
+# 测试 Redis 连接
+redis-cli -h <DB_HOST> -p 6379 -a '<REDIS_PASSWORD>' ping
+# 应返回: PONG
+
+# 查看 Redis 信息
+redis-cli -h <DB_HOST> -p 6379 -a '<REDIS_PASSWORD>' info server
+```
+
+##### 1.5 创建目录结构
+
+```bash
+# 创建应用目录
+sudo mkdir -p /opt/aldux-proxy/{bin,certs,data,configs,logs}
+
+# 设置目录权限
+sudo chown -R root:root /opt/aldux-proxy
+sudo chmod 755 /opt/aldux-proxy
+sudo chmod 700 /opt/aldux-proxy/certs
+```
+
+#### 2. 安装二进制文件
+
+```bash
+cd /opt/aldux-proxy
+
+# 方式一：从 Release 下载（推荐）
+# 访问 https://gitee.com/caojp/aldux-proxy/releases 下载最新版本
+wget https://gitee.com/caojp/aldux-proxy/releases/download/v1.0.0/aldux-proxy-linux-amd64.tar.gz
+
+# 方式二：本地编译上传（开发环境）
+# scp dist/manager root@your-server:/opt/aldux-proxy/bin/
+# scp dist/node root@your-server:/opt/aldux-proxy/bin/
+# scp dist/initdb root@your-server:/opt/aldux-proxy/bin/
+
+# 解压文件
+tar -xzf aldux-proxy-linux-amd64.tar.gz -C bin/
 
 # 赋予执行权限
-chmod +x /opt/aldux-proxy/bin/*
+chmod +x bin/*
+
+# 验证安装
+./bin/manager --version
+./bin/node --version
+./bin/initdb --version
 ```
 
-#### 2. 生成证书
+#### 3. 生成 TLS 证书
 
 ```bash
-# 生成自签名证书（测试环境）
 cd /opt/aldux-proxy/certs
-openssl req -x509 -newkey ec:<(openssl ecparam -name prime256v1) \
-    -keyout server.key \
-    -out server.crt \
-    -days 3650 \
-    -nodes \
-    -subj "/C=CN/ST=Beijing/L=Beijing/O=AlduxProxy/OU=Security/CN=your-domain.com"
 
-# 设置权限
-chmod 600 server.key
-chmod 644 server.crt
+# ============================================
+# 方案一：生成自签名证书（测试/内部环境）
+# ============================================
+
+# 生成 CA 根证书
+openssl genrsa -out ca.key 4096
+openssl req -new -x509 -days 3650 -key ca.key -out ca.crt \
+  -subj "/C=CN/ST=Beijing/L=Beijing/O=AlduxProxy/OU=CA/CN=AlduxProxy Root CA"
+
+# 生成管理节点 gRPC 证书
+openssl genrsa -out manager.key 4096
+openssl req -new -key manager.key -out manager.csr \
+  -subj "/C=CN/ST=Beijing/L=Beijing/O=AlduxProxy/OU=Manager/CN=manager.aldux-proxy.com"
+openssl x509 -req -in manager.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out manager.crt -days 3650
+
+# 生成代理节点 gRPC 证书
+openssl genrsa -out node.key 4096
+openssl req -new -key node.key -out node.csr \
+  -subj "/C=CN/ST=Beijing/L=Beijing/O=AlduxProxy/OU=Node/CN=node.aldux-proxy.com"
+openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out node.crt -days 3650
+
+# 生成 WebSocket TLS 证书（用于代理连接）
+openssl ecparam -genkey -name prime256v1 -out ws.key
+openssl req -new -key ws.key -out ws.csr \
+  -subj "/C=CN/ST=Beijing/L=Beijing/O=AlduxProxy/OU=Proxy/CN=your-domain.com"
+openssl x509 -req -in ws.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out ws.crt -days 3650
+
+# ============================================
+# 方案二：使用 Let's Encrypt 证书（生产环境）
+# ============================================
+
+# 安装 certbot
+# sudo apt install -y certbot
+# sudo certbot certonly --standalone -d your-domain.com
+# 
+# 复制证书
+# cp /etc/letsencrypt/live/your-domain.com/fullchain.pem ws.crt
+# cp /etc/letsencrypt/live/your-domain.com/privkey.pem ws.key
+
+# 设置证书权限
+chmod 600 *.key
+chmod 644 *.crt
+
+# 验证证书
+openssl x509 -in ca.crt -text -noout | head -20
 ```
 
-#### 3. 配置文件
+#### 4. 配置文件
 
 ```bash
+cd /opt/aldux-proxy
+
 # 复制示例配置
-cp config/manager.example.yaml /opt/aldux-proxy/configs/manager.yaml
-cp config/node.example.yaml /opt/aldux-proxy/configs/node.yaml
+cp /path/to/aldux-proxy/config/manager.example.yaml configs/manager.yaml
+cp /path/to/aldux-proxy/config/node.example.yaml configs/node.yaml
 
-# 修改配置
-vim /opt/aldux-proxy/configs/manager.yaml
-vim /opt/aldux-proxy/configs/node.yaml
+# 编辑管理节点配置
+vim configs/manager.yaml
 ```
 
-#### 4. 初始化数据库
+**管理节点配置 (manager.yaml)**:
+
+```yaml
+server:
+  http_addr: ":8080"
+  grpc_addr: ":50051"
+
+database:
+  dsn: "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+
+redis:
+  host: "<DB_HOST>"
+  port: 6379
+  password: "<REDIS_PASSWORD>"
+  db: 0
+
+jwt:
+  secret: "change-this-to-your-own-secret-key-at-least-32-chars"
+  expire_hours: 24
+
+grpc:
+  cert_file: "/opt/aldux-proxy/certs/manager.crt"
+  key_file: "/opt/aldux-proxy/certs/manager.key"
+  ca_file: "/opt/aldux-proxy/certs/ca.crt"
+
+security:
+  login_attempts:
+    max_attempts: 5
+    lockout_minutes: 15
+  token_blacklist_cleanup_minutes: 60
+
+logging:
+  level: "info"
+  format: "json"
+  file: "/opt/aldux-proxy/logs/manager.log"
+```
+
+继续编辑代理节点配置：
+
+```bash
+vim configs/node.yaml
+```
+
+**代理节点配置 (node.yaml)**:
+
+```yaml
+node:
+  id: "node-001"
+  name: "Default Node"
+  manager_address: "127.0.0.1:50051"
+  secret: "node-secret-001-change-me"
+  listen_address: ":8443"
+  websocket_path: "/ws"
+  location: "CN"
+  max_connections: 1000
+  max_bandwidth: 1000000000
+  allowed_origins:
+    - "https://yourdomain.com"
+    - "http://localhost:8080"
+
+grpc:
+  cert_file: "/opt/aldux-proxy/certs/node.crt"
+  key_file: "/opt/aldux-proxy/certs/node.key"
+  ca_file: "/opt/aldux-proxy/certs/ca.crt"
+  skip_verify: false
+
+tls:
+  cert_file: "/opt/aldux-proxy/certs/ws.crt"
+  key_file: "/opt/aldux-proxy/certs/ws.key"
+
+logging:
+  level: "info"
+  file: "/opt/aldux-proxy/logs/node.log"
+```
+
+#### 5. 初始化数据库
 
 ```bash
 cd /opt/aldux-proxy
-./bin/manager --init-db
+
+# 执行数据库迁移和初始化
+./bin/initdb
+
+# 预期输出:
+# Connecting to database...
+# Database connected successfully!
+# Migrating database tables...
+# Database migration completed!
+# Inserting default data...
+# ✅ Database initialization completed successfully!
+
+# 验证数据库表
+mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "USE aldux_proxy; SHOW TABLES;"
+
+# 验证默认用户
+mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "USE aldux_proxy; SELECT id, username, email FROM users;"
 ```
 
-#### 5. 启动服务
+初始化后创建的默认账号：
+- **管理员**: `admin` / `admin123`（10年有效期，无限流量）
+- **测试用户**: `test` / `test123`（30天有效期，10GB流量）
+
+#### 6. 启动服务（测试运行）
 
 ```bash
-# 启动管理节点
 cd /opt/aldux-proxy
+
+# 终端 1：启动管理节点（前台运行）
 ./bin/manager --config configs/manager.yaml
 
-# 启动代理节点
+# 终端 2：启动代理节点（前台运行）
 ./bin/node --config configs/node.yaml
+
+# 终端 3：验证服务
+# 检查端口监听
+netstat -tlnp | grep -E '8080|50051|8443'
+
+# 测试健康检查接口
+curl http://localhost:8080/api/health
+
+# 测试登录
+curl -X POST http://localhost:8080/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}'
+
+# 查看日志
+tail -f logs/manager.log
+tail -f logs/node.log
+```
+
+#### 7. 配置防火墙
+
+```bash
+# Ubuntu/Debian (ufw)
+sudo ufw allow 8080/tcp    # Web 管理面板
+sudo ufw allow 50051/tcp   # gRPC 管理通信
+sudo ufw allow 8443/tcp    # WebSocket 代理端口
+sudo ufw reload
+
+# CentOS/RHEL (firewalld)
+sudo firewall-cmd --permanent --add-port=8080/tcp
+sudo firewall-cmd --permanent --add-port=50051/tcp
+sudo firewall-cmd --permanent --add-port=8443/tcp
+sudo firewall-cmd --reload
+
+# 验证端口
+sudo firewall-cmd --list-ports
 ```
 
 ### Docker 部署

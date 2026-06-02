@@ -4,7 +4,13 @@ server:
   grpc_addr: ":50051"
 
 database:
-  dsn: "root:password@tcp(127.0.0.1:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+  dsn: "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+
+redis:
+  host: "<DB_HOST>"
+  port: 6379
+  password: "<REDIS_PASSWORD>"
+  db: 0
 
 jwt:
   secret: "your-very-long-secure-secret-key-at-least-32-characters"

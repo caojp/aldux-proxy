@@ -17,6 +17,13 @@ type ManagerConfig struct {
 		DSN string `yaml:"dsn"`
 	} `yaml:"database"`
 
+	Redis struct {
+		Host     string `yaml:"host"`
+		Port     int    `yaml:"port"`
+		Password string `yaml:"password"`
+		DB       int    `yaml:"db"`
+	} `yaml:"redis"`
+
 	JWT struct {
 		Secret      string `yaml:"secret"`
 		ExpireHours int    `yaml:"expire_hours"`
@@ -75,7 +82,19 @@ func setManagerDefaults(cfg *ManagerConfig) {
 		cfg.Server.GRPCAddr = ":50051"
 	}
 	if cfg.Database.DSN == "" {
-		cfg.Database.DSN = "root:password@tcp(127.0.0.1:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+		cfg.Database.DSN = "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+	}
+	if cfg.Redis.Host == "" {
+		cfg.Redis.Host = "<DB_HOST>"
+	}
+	if cfg.Redis.Port == 0 {
+		cfg.Redis.Port = 6379
+	}
+	if cfg.Redis.Password == "" {
+		cfg.Redis.Password = "<REDIS_PASSWORD>"
+	}
+	if cfg.Redis.DB == 0 {
+		cfg.Redis.DB = 0
 	}
 	if cfg.JWT.ExpireHours == 0 {
 		cfg.JWT.ExpireHours = 24
@@ -106,6 +125,22 @@ func applyEnvOverrides(cfg *ManagerConfig) {
 	}
 	if v := os.Getenv("DB_DSN"); v != "" {
 		cfg.Database.DSN = v
+	}
+	if v := os.Getenv("REDIS_HOST"); v != "" {
+		cfg.Redis.Host = v
+	}
+	if v := os.Getenv("REDIS_PORT"); v != "" {
+		if port, err := parseInt(v); err == nil && port > 0 {
+			cfg.Redis.Port = port
+		}
+	}
+	if v := os.Getenv("REDIS_PASSWORD"); v != "" {
+		cfg.Redis.Password = v
+	}
+	if v := os.Getenv("REDIS_DB"); v != "" {
+		if db, err := parseInt(v); err == nil && db >= 0 {
+			cfg.Redis.DB = db
+		}
 	}
 	if v := os.Getenv("JWT_SECRET"); v != "" {
 		cfg.JWT.Secret = v

@@ -1,0 +1,31 @@
+server:
+  http_addr: ":8080"
+  grpc_addr: ":50051"
+
+database:
+  dsn: "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+
+redis:
+  host: "<DB_HOST>"
+  port: 6379
+  password: "<REDIS_PASSWORD>"
+  db: 0
+
+jwt:
+  secret: "change-this-secret-in-production-please"
+  expire_hours: 24
+
+grpc:
+  cert_file: "/etc/aldux-proxy/grpc/server.crt"
+  key_file: "/etc/aldux-proxy/grpc/server.key"
+  ca_file: "/etc/aldux-proxy/grpc/ca.crt"
+
+security:
+  login_attempts:
+    max_attempts: 5
+    lockout_minutes: 15
+  token_blacklist_cleanup_minutes: 60
+
+logging:
+  level: "info"
+  format: "json"
