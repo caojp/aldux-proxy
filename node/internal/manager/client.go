@@ -175,6 +175,10 @@ func (c *ManagerClient) getContext(ctx context.Context) context.Context {
 
 // Register 注册节点
 func (c *ManagerClient) Register() (*proto.Config, error) {
+	if c.nodeClient == nil {
+		return nil, fmt.Errorf("node client is not connected")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -213,6 +217,10 @@ func (c *ManagerClient) Register() (*proto.Config, error) {
 
 // SendHeartbeat 发送心跳
 func (c *ManagerClient) SendHeartbeat(stats *config.NodeStats) error {
+	if c.nodeClient == nil {
+		return fmt.Errorf("node client is not connected")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -242,6 +250,10 @@ func (c *ManagerClient) SendHeartbeat(stats *config.NodeStats) error {
 
 // ReportTraffic 上报流量
 func (c *ManagerClient) ReportTraffic(connections []*config.UserSession, totalUpload, totalDownload int64, periodStart, periodEnd time.Time) error {
+	if c.nodeClient == nil {
+		return fmt.Errorf("node client is not connected")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -284,6 +296,10 @@ func (c *ManagerClient) ReportTraffic(connections []*config.UserSession, totalUp
 func (c *ManagerClient) ReportLogs(logs []*LogEntry) error {
 	if len(logs) == 0 {
 		return nil
+	}
+
+	if c.nodeClient == nil {
+		return fmt.Errorf("node client is not connected")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -334,6 +350,10 @@ func (c *ManagerClient) ReportLogs(logs []*LogEntry) error {
 
 // VerifyToken 验证用户Token
 func (c *ManagerClient) VerifyToken(token, clientIP string) (bool, string, int64, error) {
+	if c.authClient == nil {
+		return false, "", 0, fmt.Errorf("auth client is not connected")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -357,6 +377,10 @@ func (c *ManagerClient) VerifyToken(token, clientIP string) (bool, string, int64
 
 // CheckUserStatus 检查用户状态
 func (c *ManagerClient) CheckUserStatus(username string) (bool, bool, bool, int64, int64, int64, string) {
+	if c.authClient == nil {
+		return false, true, true, 0, 0, 0, "auth client is not connected"
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -374,6 +398,10 @@ func (c *ManagerClient) CheckUserStatus(username string) (bool, bool, bool, int6
 
 // GetConfig 获取配置
 func (c *ManagerClient) GetConfig() (*proto.Config, error) {
+	if c.nodeClient == nil {
+		return nil, fmt.Errorf("node client is not connected")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
