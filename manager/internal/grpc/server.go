@@ -420,8 +420,8 @@ func (s *NodeGRPCServer) KickUser(ctx context.Context, req *proto.KickUserReques
 	}, nil
 }
 
-// PushConfig 配置推送
-func (s *NodeGRPCServer) PushConfig(ctx context.Context, req *proto.PushConfigRequest) (*proto.ConfigUpdate, error) {
+// PushConfig 配置推送 (服务端流)
+func (s *NodeGRPCServer) PushConfig(req *proto.PushConfigRequest, stream proto.NodeService_PushConfigServer) error {
 	nodeID := req.NodeId
 
 	// 记录节点连接
@@ -435,14 +435,15 @@ func (s *NodeGRPCServer) PushConfig(ctx context.Context, req *proto.PushConfigRe
 	// 获取配置
 	_, config, err := s.nodeService.GetNodeConfig(nodeID)
 	if err != nil {
-		return &proto.ConfigUpdate{
+		return stream.Send(&proto.ConfigUpdate{
 			Type:      proto.ConfigUpdate_FULL,
 			Timestamp: time.Now().Unix(),
 			Data:      map[string]string{"error": err.Error()},
-		}, nil
+		})
 	}
 
-	return &proto.ConfigUpdate{
+	// 发送完整配置
+	return stream.Send(&proto.ConfigUpdate{
 		Type:      proto.ConfigUpdate_FULL,
 		Timestamp: time.Now().Unix(),
 		Config: &proto.Config{
@@ -458,7 +459,7 @@ func (s *NodeGRPCServer) PushConfig(ctx context.Context, req *proto.PushConfigRe
 			Settings:              config,
 		},
 		Data: map[string]string{"status": "ok"},
-	}, nil
+	})
 }
 
 // VerifyToken 验证用户Token
