@@ -22,12 +22,28 @@ import (
 	"gorm.io/gorm"
 )
 
-// spaHandler 处理 SPA 单页应用路由，将所有非 API 请求返回 index.html
-func spaHandler(fs http.Handler, webDir string) http.Handler {
+// corsMiddleware 处理 CORS 跨域请求
+func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// API 请求直接转发
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// spaHandler 处理 SPA 单页应用路由，将所有非 API 请求返回 index.html
+func spaHandler(apiHandler http.Handler, fs http.Handler, webDir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// API 请求直接转发给 API handler
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/metrics") {
-			fs.ServeHTTP(w, r)
+			apiHandler.ServeHTTP(w, r)
 			return
 		}
 
@@ -141,19 +157,29 @@ func main() {
 	// 启动HTTP API服务
 	httpAddr := cfg.Server.HTTPAddr
 
-	mux := http.NewServeMux()
-	apiHandler.Register(mux)
+	// 创建 API mux
+	apiMux := http.NewServeMux()
+	apiHandler.Register(apiMux)
+
+	// 创建根 mux
+	rootMux := http.NewServeMux()
 
 	// 静态文件服务（管理面板）
 	webDir := "./web-admin/dist"
 	if _, err := os.Stat(webDir); err == nil {
 		fs := http.FileServer(http.Dir(webDir))
-		mux.Handle("/", spaHandler(fs, webDir))
+		rootMux.Handle("/", spaHandler(apiMux, fs, webDir))
+	} else {
+		// 没有前端文件，只提供 API
+		rootMux.Handle("/", apiMux)
 	}
+
+	// 用 CORS 中间件包装
+	handler := corsMiddleware(rootMux)
 
 	fmt.Printf("Manager Server starting on %s...\n", httpAddr)
 	go func() {
-		if err := http.ListenAndServe(httpAddr, mux); err != nil {
+		if err := http.ListenAndServe(httpAddr, handler); err != nil {
 			fmt.Printf("HTTP server error: %v\n", err)
 		}
 	}()
