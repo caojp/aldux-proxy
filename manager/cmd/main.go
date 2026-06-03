@@ -15,9 +15,34 @@ import (
 	"os/signal"
 	"syscall"
 
+	"path/filepath"
+	"strings"
+
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
+
+// spaHandler 处理 SPA 单页应用路由，将所有非 API 请求返回 index.html
+func spaHandler(fs http.Handler, webDir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// API 请求直接转发
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/metrics") {
+			fs.ServeHTTP(w, r)
+			return
+		}
+
+		// 检查文件是否存在
+		path := filepath.Join(webDir, r.URL.Path)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			// 文件不存在，返回 index.html
+			http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
+			return
+		}
+
+		// 文件存在，正常提供
+		fs.ServeHTTP(w, r)
+	})
+}
 
 func main() {
 	configPath := flag.String("config", "", "Path to configuration file")
@@ -120,7 +145,11 @@ func main() {
 	apiHandler.Register(mux)
 
 	// 静态文件服务（管理面板）
-	// mux.Handle("/", http.FileServer(http.Dir("./web/dist")))
+	webDir := "./web-admin/dist"
+	if _, err := os.Stat(webDir); err == nil {
+		fs := http.FileServer(http.Dir(webDir))
+		mux.Handle("/", spaHandler(fs, webDir))
+	}
 
 	fmt.Printf("Manager Server starting on %s...\n", httpAddr)
 	go func() {
