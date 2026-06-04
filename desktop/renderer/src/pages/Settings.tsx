@@ -18,13 +18,12 @@ import { changePassword } from '../utils/api';
 
 export default function Settings() {
   const navigate = useNavigate();
-  const { user, config, updateConfig, addLog } = useAppStore();
+  const { config, updateConfig, addLog, token } = useAppStore();
 
   const [socksPort, setSocksPort] = useState(config.socksPort);
   const [httpPort, setHttpPort] = useState(config.httpPort);
   const [autoConnect, setAutoConnect] = useState(config.autoConnect);
-  const [adminApiUrl, setAdminApiUrl] = useState(config.managerApiUrl);
-  const [autoSetSystemProxy, setAutoSetSystemProxy] = useState(false);
+  const [managerApiUrl, setManagerApiUrl] = useState(config.managerApiUrl);
   const [systemProxySupported, setSystemProxySupported] = useState(true);
   const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
   const [systemProxyLoading, setSystemProxyLoading] = useState(false);
@@ -58,7 +57,7 @@ export default function Settings() {
       socksPort,
       httpPort,
       autoConnect,
-      adminApiUrl,
+      managerApiUrl,
     });
     addLog('info', '网络设置已保存');
   };
@@ -106,10 +105,9 @@ export default function Settings() {
 
     try {
       const result = await changePassword(
-        user?.username || '',
         oldPassword,
         newPassword,
-        adminApiUrl
+        token
       );
 
       if (result.success) {
@@ -199,8 +197,8 @@ export default function Settings() {
                 </label>
                 <input
                   type="text"
-                  value={adminApiUrl}
-                  onChange={(e) => setAdminApiUrl(e.target.value)}
+                  value={managerApiUrl}
+                  onChange={(e) => setManagerApiUrl(e.target.value)}
                   placeholder="https://your-server:9090/api"
                   className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
                 />

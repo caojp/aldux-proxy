@@ -42,7 +42,6 @@ export default function Dashboard() {
     clearLogs,
     logs,
     logout,
-    updateUser,
   } = useAppStore();
 
   const [selectedServer, setSelectedServer] = useState<ServerInfo | null>(null);

@@ -8,23 +8,36 @@ import (
 	"sync"
 	"time"
 
+	"aldux-proxy/manager/internal/repository"
+
 	"github.com/golang-jwt/jwt/v4"
 )
 
 const (
-	MinJWTSecretLength = 32
-	MaxLoginAttempts   = 5
-	LockoutDuration    = 15 * time.Minute
-	BlacklistCleanupInterval = 1 * time.Hour
+	MinJWTSecretLength         = 32
+	DefaultMaxLoginAttempts    = 5
+	DefaultMaxPermanentLock    = 10
+	DefaultLockoutMinutes      = 15
+	DefaultBlacklistCleanupMin = 60
 )
+
+// SecuritySettings 安全设置（可配置）
+type SecuritySettings struct {
+	MaxLoginAttempts      int
+	MaxPermanentLock      int
+	LockoutDuration       time.Duration
+	BlacklistCleanupTime  time.Duration
+}
 
 // AuthService 认证服务
 type AuthService struct {
 	jwtSecret     []byte
 	jwtExpireTime time.Duration
 	auditService  *AuditService
+	userRepo      repository.UserRepositoryInterface
+	settings      SecuritySettings
 
-	tokenBlacklist   map[string]time.Time
+	blacklistRepo    repository.BlacklistRepositoryInterface
 	blacklistMutex   sync.RWMutex
 
 	loginAttempts   map[string]*LoginAttempt
@@ -39,18 +52,35 @@ type LoginAttempt struct {
 }
 
 // NewAuthService 创建认证服务
-func NewAuthService(jwtSecret string, jwtExpireHours int, auditService *AuditService) (*AuthService, error) {
+func NewAuthService(jwtSecret string, jwtExpireHours int, auditService *AuditService, userRepo repository.UserRepositoryInterface) (*AuthService, error) {
+	// 默认使用内存黑名单存储
+	return NewAuthServiceWithBlacklist(jwtSecret, jwtExpireHours, auditService, userRepo, repository.NewMemoryBlacklistRepository())
+}
+
+// NewAuthServiceWithBlacklist 创建认证服务（可指定黑名单存储）
+func NewAuthServiceWithBlacklist(jwtSecret string, jwtExpireHours int, auditService *AuditService, userRepo repository.UserRepositoryInterface, blacklistRepo repository.BlacklistRepositoryInterface) (*AuthService, error) {
 	// 验证密钥长度
 	if len(jwtSecret) < MinJWTSecretLength {
 		return nil, fmt.Errorf("JWT secret must be at least %d characters long", MinJWTSecretLength)
+	}
+
+	if blacklistRepo == nil {
+		blacklistRepo = repository.NewMemoryBlacklistRepository()
 	}
 
 	as := &AuthService{
 		jwtSecret:      []byte(jwtSecret),
 		jwtExpireTime:  time.Duration(jwtExpireHours) * time.Hour,
 		auditService:   auditService,
-		tokenBlacklist: make(map[string]time.Time),
-		loginAttempts:  make(map[string]*LoginAttempt),
+		userRepo:       userRepo,
+		blacklistRepo:  blacklistRepo,
+		settings: SecuritySettings{
+			MaxLoginAttempts:     DefaultMaxLoginAttempts,
+			MaxPermanentLock:     DefaultMaxPermanentLock,
+			LockoutDuration:      time.Duration(DefaultLockoutMinutes) * time.Minute,
+			BlacklistCleanupTime: time.Duration(DefaultBlacklistCleanupMin) * time.Minute,
+		},
+		loginAttempts: make(map[string]*LoginAttempt),
 	}
 
 	// 启动黑名单清理goroutine
@@ -61,11 +91,24 @@ func NewAuthService(jwtSecret string, jwtExpireHours int, auditService *AuditSer
 
 // startBlacklistCleanup 定期清理过期的黑名单Token
 func (s *AuthService) startBlacklistCleanup() {
-	ticker := time.NewTicker(BlacklistCleanupInterval)
+	ticker := time.NewTicker(s.settings.BlacklistCleanupTime)
 	defer ticker.Stop()
 
 	for range ticker.C {
 		s.cleanupBlacklist()
+	}
+}
+
+// UpdateSecuritySettings 更新安全设置
+func (s *AuthService) UpdateSecuritySettings(maxLoginAttempts, lockoutMinutes int) {
+	s.attemptsMutex.Lock()
+	defer s.attemptsMutex.Unlock()
+
+	if maxLoginAttempts > 0 {
+		s.settings.MaxLoginAttempts = maxLoginAttempts
+	}
+	if lockoutMinutes > 0 {
+		s.settings.LockoutDuration = time.Duration(lockoutMinutes) * time.Minute
 	}
 }
 
@@ -74,12 +117,7 @@ func (s *AuthService) cleanupBlacklist() {
 	s.blacklistMutex.Lock()
 	defer s.blacklistMutex.Unlock()
 
-	now := time.Now()
-	for tokenID, expireTime := range s.tokenBlacklist {
-		if now.After(expireTime) {
-			delete(s.tokenBlacklist, tokenID)
-		}
-	}
+	_ = s.blacklistRepo.CleanupExpired()
 }
 
 // AddToBlacklist 将Token加入黑名单
@@ -92,8 +130,7 @@ func (s *AuthService) AddToBlacklist(tokenString string) error {
 	s.blacklistMutex.Lock()
 	defer s.blacklistMutex.Unlock()
 
-	s.tokenBlacklist[claims.ID] = claims.ExpiresAt.Time
-	return nil
+	return s.blacklistRepo.Add(claims.ID, claims.ExpiresAt.Time)
 }
 
 // IsBlacklisted 检查Token是否在黑名单中
@@ -101,18 +138,8 @@ func (s *AuthService) IsBlacklisted(tokenID string) bool {
 	s.blacklistMutex.RLock()
 	defer s.blacklistMutex.RUnlock()
 
-	expireTime, exists := s.tokenBlacklist[tokenID]
-	if !exists {
-		return false
-	}
-
-	// 如果Token已过期，自动从黑名单移除
-	if time.Now().After(expireTime) {
-		delete(s.tokenBlacklist, tokenID)
-		return false
-	}
-
-	return true
+	exists, _ := s.blacklistRepo.Exists(tokenID)
+	return exists
 }
 
 // Claims JWT声明
@@ -125,12 +152,13 @@ type Claims struct {
 }
 
 // GenerateToken 生成JWT Token
-func (s *AuthService) GenerateToken(userID uint, username string, clientIP string) (string, string, time.Time, error) {
-	expireTime := time.Now().Add(s.jwtExpireTime)
+func (s *AuthService) GenerateToken(userID uint, username string, clientIP string) (tokenString string, tokenID string, fingerprint string, expireTime time.Time, err error) {
+	expireTime = time.Now().Add(s.jwtExpireTime)
 	now := time.Now()
 
 	// 生成Token指纹（基于IP和时间）
 	tokenFingerprint := generateTokenFingerprint(username, clientIP, now)
+	tokenID = generateTokenID()
 
 	claims := &Claims{
 		UserID:      userID,
@@ -141,17 +169,17 @@ func (s *AuthService) GenerateToken(userID uint, username string, clientIP strin
 			ExpiresAt: jwt.NewNumericDate(expireTime),
 			IssuedAt:  jwt.NewNumericDate(now),
 			Issuer:    "aldux-proxy-manager",
-			ID:        generateTokenID(),
+			ID:        tokenID,
 		},
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString(s.jwtSecret)
+	tokenString, err = token.SignedString(s.jwtSecret)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return "", "", "", time.Time{}, err
 	}
 
-	return tokenString, tokenFingerprint, expireTime, nil
+	return tokenString, tokenID, tokenFingerprint, expireTime, nil
 }
 
 // generateTokenFingerprint 生成Token指纹
@@ -188,24 +216,26 @@ func (s *AuthService) ParseToken(tokenString string) (*Claims, error) {
 }
 
 // RefreshToken 刷新Token
-func (s *AuthService) RefreshToken(tokenString string) (string, time.Time, error) {
+func (s *AuthService) RefreshToken(tokenString string) (newToken string, oldTokenID string, newTokenID string, expiresAt time.Time, err error) {
 	claims, err := s.ParseToken(tokenString)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", "", time.Time{}, err
 	}
+
+	oldTokenID = claims.ID
 
 	// 检查是否需要刷新 (剩余时间小于一半时才刷新)
 	remainingTime := time.Until(claims.ExpiresAt.Time)
 	if remainingTime > s.jwtExpireTime/2 {
-		return tokenString, claims.ExpiresAt.Time, nil
+		return tokenString, oldTokenID, oldTokenID, claims.ExpiresAt.Time, nil
 	}
 
 	// 生成新Token
-	newToken, _, expiresAt, err := s.GenerateToken(claims.UserID, claims.Username, claims.ClientIP)
+	newToken, newTokenID, _, expiresAt, err = s.GenerateToken(claims.UserID, claims.Username, claims.ClientIP)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", "", time.Time{}, err
 	}
-	return newToken, expiresAt, nil
+	return newToken, oldTokenID, newTokenID, expiresAt, nil
 }
 
 // ValidateToken 验证Token是否有效
@@ -233,7 +263,7 @@ func (s *AuthService) GetTokenExpireTime(tokenString string) (time.Time, error) 
 }
 
 // RecordLoginAttempt 记录登录尝试
-func (s *AuthService) RecordLoginAttempt(username string, success bool) {
+func (s *AuthService) RecordLoginAttempt(username string, success bool, clientIP string, userAgent string) {
 	s.attemptsMutex.Lock()
 	defer s.attemptsMutex.Unlock()
 
@@ -245,7 +275,7 @@ func (s *AuthService) RecordLoginAttempt(username string, success bool) {
 		s.loginAttempts[username] = attempt
 	}
 
-	// 检查是否在锁定期间
+	// 检查是否在临时锁定期间
 	if now.Before(attempt.LockoutUntil) {
 		return
 	}
@@ -254,14 +284,48 @@ func (s *AuthService) RecordLoginAttempt(username string, success bool) {
 		// 登录成功，重置尝试次数
 		attempt.Count = 0
 		attempt.LastAttempt = now
+
+		// 重置数据库中的失败计数
+		if s.userRepo != nil {
+			if user, err := s.userRepo.GetByUsername(username); err == nil {
+				user.FailedLoginCount = 0
+				s.userRepo.Update(user)
+			}
+		}
 	} else {
 		// 登录失败，增加尝试次数
 		attempt.Count++
 		attempt.LastAttempt = now
 
-		// 如果达到最大尝试次数，锁定账户
-		if attempt.Count >= MaxLoginAttempts {
-			attempt.LockoutUntil = now.Add(LockoutDuration)
+		// 达到最大尝试次数，临时锁定
+		if attempt.Count >= s.settings.MaxLoginAttempts && attempt.Count < s.settings.MaxPermanentLock {
+			attempt.LockoutUntil = now.Add(s.settings.LockoutDuration)
+		}
+
+		// 达到永久锁定阈值，永久禁用账户
+		if attempt.Count >= s.settings.MaxPermanentLock && s.userRepo != nil {
+			if user, err := s.userRepo.GetByUsername(username); err == nil {
+				user.FailedLoginCount = attempt.Count
+				user.Locked = true
+				nowTime := now
+				user.LockedAt = &nowTime
+				user.LockReason = fmt.Sprintf("连续登录失败%d次，账户被永久锁定", attempt.Count)
+				user.Enabled = false
+				s.userRepo.Update(user)
+
+				// 记录审计日志
+				if s.auditService != nil {
+					s.auditService.LogUserEnable("system", username, clientIP, userAgent, false, true, user.LockReason)
+				}
+			}
+		}
+
+		// 更新数据库中的失败计数
+		if s.userRepo != nil {
+			if user, err := s.userRepo.GetByUsername(username); err == nil {
+				user.FailedLoginCount = attempt.Count
+				s.userRepo.Update(user)
+			}
 		}
 	}
 }
@@ -293,12 +357,63 @@ func (s *AuthService) GetRemainingAttempts(username string) int {
 
 	attempt, exists := s.loginAttempts[username]
 	if !exists {
-		return MaxLoginAttempts
+		return s.settings.MaxLoginAttempts
 	}
 
-	remaining := MaxLoginAttempts - attempt.Count
+	remaining := s.settings.MaxLoginAttempts - attempt.Count
 	if remaining < 0 {
 		remaining = 0
 	}
 	return remaining
+}
+
+// IsPermanentlyLocked 检查用户是否被永久锁定
+func (s *AuthService) IsPermanentlyLocked(username string) (bool, string) {
+	if s.userRepo == nil {
+		return false, ""
+	}
+
+	user, err := s.userRepo.GetByUsername(username)
+	if err != nil {
+		return false, ""
+	}
+
+	if user.Locked {
+		return true, user.LockReason
+	}
+	return false, ""
+}
+
+// UnlockUser 解锁用户
+func (s *AuthService) UnlockUser(username string, operator string, clientIP string, userAgent string) error {
+	if s.userRepo == nil {
+		return fmt.Errorf("user repository not available")
+	}
+
+	user, err := s.userRepo.GetByUsername(username)
+	if err != nil {
+		return err
+	}
+
+	user.Locked = false
+	user.LockedAt = nil
+	user.LockReason = ""
+	user.Enabled = true
+	user.FailedLoginCount = 0
+
+	if err := s.userRepo.Update(user); err != nil {
+		return err
+	}
+
+	// 清除内存中的尝试记录
+	s.attemptsMutex.Lock()
+	delete(s.loginAttempts, username)
+	s.attemptsMutex.Unlock()
+
+	// 记录审计日志
+	if s.auditService != nil {
+		s.auditService.LogUserEnable(operator, username, clientIP, userAgent, true, true, "")
+	}
+
+	return nil
 }

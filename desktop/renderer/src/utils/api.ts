@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { LoginResponse, ConnectRequest, ConnectResponse, UserInfo, ServerInfo } from '../types';
+import { LoginResponse, ConnectRequest, ConnectResponse, UserInfo, ServerInfo, SliderCaptcha } from '../types';
 
 // 创建 axios 实例
 const api = axios.create({
@@ -12,13 +12,43 @@ const api = axios.create({
 // 本地 Go 后端 API
 const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
 
+// 获取滑块验证码
+export async function getSliderCaptcha(managerApiUrl: string): Promise<SliderCaptcha> {
+  try {
+    const response = await api.get(`${LOCAL_API_URL}/captcha?manager_url=${encodeURIComponent(managerApiUrl)}`);
+    return response.data;
+  } catch (error: any) {
+    console.error('Get captcha error:', error);
+    return {
+      success: false,
+      captcha_id: '',
+      slider_image: '',
+      background_image: '',
+      slider_y: 0,
+      slider_width: 0,
+      slider_height: 0,
+      message: error.response?.data?.message || error.message || '获取验证码失败',
+    };
+  }
+}
+
 // 登录验证（通过本地 API 代理到管理面板）
-export async function login(username: string, password: string, managerApiUrl: string): Promise<LoginResponse> {
+export async function login(
+  username: string,
+  password: string,
+  managerApiUrl: string,
+  captchaId: string,
+  captchaSliderX: number,
+  totpCode?: string
+): Promise<LoginResponse> {
   try {
     const response = await api.post(`${LOCAL_API_URL}/login`, {
       username,
       password,
       managerApiUrl,
+      captcha_id: captchaId,
+      captcha_slider_x: captchaSliderX,
+      totp_code: totpCode,
     });
     return response.data;
   } catch (error: any) {

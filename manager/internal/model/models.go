@@ -4,18 +4,90 @@ import (
 	"time"
 )
 
+// 角色常量
+const (
+	RoleAdmin  = "admin"  // 管理员 - 所有权限
+	RoleUser   = "user"   // 普通用户 - 只能使用代理
+	RoleViewer = "viewer" // 查看者 - 只能查看信息
+)
+
+// 权限常量
+const (
+	PermUserManage    = "user:manage"    // 用户管理
+	PermNodeManage    = "node:manage"    // 节点管理
+	PermConfigManage  = "config:manage"  // 配置管理
+	PermSystemConfig  = "system:config"  // 系统配置管理
+	PermAuditView     = "audit:view"     // 审计日志查看
+	PermLogView       = "log:view"       // 日志查看
+	PermProxyUse      = "proxy:use"      // 使用代理
+	PermStatsView     = "stats:view"     // 查看统计
+)
+
+// 角色权限映射
+var rolePermissions = map[string][]string{
+	RoleAdmin: {
+		PermUserManage,
+		PermNodeManage,
+		PermConfigManage,
+		PermSystemConfig,
+		PermAuditView,
+		PermLogView,
+		PermProxyUse,
+		PermStatsView,
+	},
+	RoleUser: {
+		PermProxyUse,
+		PermStatsView,
+	},
+	RoleViewer: {
+		PermStatsView,
+		PermLogView,
+		PermAuditView,
+	},
+}
+
+// GetRolePermissions 获取角色的权限列表
+func GetRolePermissions(role string) []string {
+	if perms, ok := rolePermissions[role]; ok {
+		return perms
+	}
+	return rolePermissions[RoleUser] // 默认普通用户权限
+}
+
+// HasPermission 检查角色是否拥有指定权限
+func HasPermission(role, permission string) bool {
+	perms := GetRolePermissions(role)
+	for _, p := range perms {
+		if p == permission {
+			return true
+		}
+	}
+	return false
+}
+
 // User - 用户模型
 type User struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	Username     string    `gorm:"uniqueIndex;size:64;not null" json:"username"`
-	PasswordHash string    `gorm:"size:255;not null" json:"-"`
-	Email        string    `gorm:"size:128" json:"email"`
-	TrafficTotal int64     `gorm:"default:0" json:"traffic_total"` // 总流量配额 (字节)
-	TrafficUsed  int64     `gorm:"default:0" json:"traffic_used"`  // 已用流量 (字节)
-	Enabled      bool      `gorm:"default:true" json:"enabled"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID                uint      `gorm:"primaryKey" json:"id"`
+	Username          string    `gorm:"uniqueIndex;size:64;not null" json:"username"`
+	PasswordHash      string    `gorm:"size:255;not null" json:"-"`
+	Email             string    `gorm:"size:128" json:"email"`
+	Role              string    `gorm:"size:32;default:'user'" json:"role"` // admin, user, viewer
+	TrafficTotal      int64     `gorm:"default:0" json:"traffic_total"` // 总流量配额 (字节)
+	TrafficUsed       int64     `gorm:"default:0" json:"traffic_used"`  // 已用流量 (字节)
+	Enabled           bool      `gorm:"default:true" json:"enabled"`
+	FailedLoginCount  int       `gorm:"default:0" json:"-"`        // 登录失败次数
+	Locked            bool      `gorm:"default:false" json:"locked"`  // 是否被永久锁定
+	LockedAt          *time.Time `json:"-"`                          // 锁定时间
+	LockReason        string    `gorm:"size:256" json:"-"`            // 锁定原因
+	// TOTP 双因素认证
+	TOTPEnabled       bool      `gorm:"default:false" json:"totp_enabled"`
+	TOTPSecret        string    `gorm:"size:64" json:"-"` // TOTP密钥（加密存储）
+	TOTPVerified      bool      `gorm:"default:false" json:"-"` // 是否已验证TOTP设置
+	// 恢复码（用于TOTP失效时恢复账户）
+	RecoveryCodes     string    `gorm:"size:512" json:"-"` // JSON格式存储的恢复码哈希
+	ExpiresAt         time.Time `json:"expires_at"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // TableName 指定表名
@@ -231,4 +303,28 @@ const (
 	AuditActionPasswordReset = "password_reset"
 	AuditActionSystemConfig  = "system_config"
 )
+
+// UserSession - 用户会话模型
+type UserSession struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	UserID       uint      `gorm:"index;not null" json:"user_id"`
+	Username     string    `gorm:"index;size:64;not null" json:"username"`
+	TokenID      string    `gorm:"uniqueIndex;size:64;not null" json:"token_id"`
+	IPAddress    string    `gorm:"size:64" json:"ip_address"`
+	UserAgent    string    `gorm:"size:512" json:"user_agent"`
+	Fingerprint  string    `gorm:"size:64" json:"fingerprint"`
+	LastActive   time.Time `gorm:"index" json:"last_active"`
+	ExpiresAt    time.Time `gorm:"index" json:"expires_at"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// TableName 指定表名
+func (UserSession) TableName() string {
+	return "user_sessions"
+}
+
+// IsExpired 检查会话是否过期
+func (s *UserSession) IsExpired() bool {
+	return time.Now().After(s.ExpiresAt)
+}
 

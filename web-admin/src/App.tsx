@@ -9,6 +9,8 @@ import { AuditLogs } from './pages/AuditLogs';
 import { ErrorLogs } from './pages/ErrorLogs';
 import { RateLimit } from './pages/RateLimit';
 import { Security } from './pages/Security';
+import { Sessions } from './pages/Sessions';
+import { TOTPSettings } from './pages/TOTPSettings';
 import { Profile } from './pages/Profile';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastContainer } from './components/Toast';
@@ -88,6 +90,22 @@ function App() {
           element={
             <ProtectedRoute>
               <Security />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/sessions"
+          element={
+            <ProtectedRoute>
+              <Sessions />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/totp"
+          element={
+            <ProtectedRoute>
+              <TOTPSettings />
             </ProtectedRoute>
           }
         />

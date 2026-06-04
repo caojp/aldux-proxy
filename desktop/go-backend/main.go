@@ -15,9 +15,12 @@ import (
 )
 
 type LoginRequest struct {
-	Username      string `json:"username"`
-	Password      string `json:"password"`
-	ManagerApiUrl string `json:"managerApiUrl"`
+	Username         string `json:"username"`
+	Password         string `json:"password"`
+	ManagerApiUrl    string `json:"managerApiUrl"`
+	CaptchaID        string `json:"captcha_id"`
+	CaptchaSliderX   int    `json:"captcha_slider_x"`
+	TOTPCode         string `json:"totp_code"`
 }
 
 type LoginResponse struct {
@@ -150,6 +153,7 @@ func main() {
 	http.HandleFunc("/api/logs", handleLogs)
 	http.HandleFunc("/api/change-password", handleChangePassword)
 	http.HandleFunc("/api/refresh-profile", handleRefreshProfile)
+	http.HandleFunc("/api/captcha", handleGetCaptcha)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -214,9 +218,12 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 	
 	addLog("DEBUG", fmt.Sprintf("Calling Manager API: %s", loginUrl))
 	
-	reqBody, _ := json.Marshal(map[string]string{
-		"username": req.Username,
-		"password": req.Password,
+	reqBody, _ := json.Marshal(map[string]interface{}{
+		"username":          req.Username,
+		"password":          req.Password,
+		"captcha_id":        req.CaptchaID,
+		"captcha_slider_x":  req.CaptchaSliderX,
+		"totp_code":         req.TOTPCode,
 	})
 	
 	httpClient := &http.Client{Timeout: 10 * time.Second}
@@ -710,4 +717,55 @@ func handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		Success: true,
 		Message: "密码修改成功",
 	})
+}
+
+func handleGetCaptcha(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	
+	if r.Method != "GET" {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "Method not allowed",
+		})
+		return
+	}
+	
+	managerUrl := r.URL.Query().Get("manager_url")
+	if managerUrl == "" {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "manager_url is required",
+		})
+		return
+	}
+	
+	managerUrl = strings.TrimSuffix(managerUrl, "/")
+	captchaUrl := fmt.Sprintf("%s/api/v1/auth/slider-captcha", managerUrl)
+	
+	addLog("DEBUG", fmt.Sprintf("Getting captcha from: %s", captchaUrl))
+	
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := httpClient.Get(captchaUrl)
+	if err != nil {
+		addLog("ERROR", fmt.Sprintf("Get captcha failed: %v", err))
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": fmt.Sprintf("获取验证码失败: %v", err),
+		})
+		return
+	}
+	defer resp.Body.Close()
+	
+	var captchaResp map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&captchaResp); err != nil {
+		addLog("ERROR", fmt.Sprintf("Failed to decode captcha response: %v", err))
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "解析验证码响应失败",
+		})
+		return
+	}
+	
+	json.NewEncoder(w).Encode(captchaResp)
 }

@@ -72,3 +72,28 @@ export interface ConnectResponse {
   success: boolean;
   message: string;
 }
+
+export interface SliderCaptcha {
+  success: boolean;
+  captcha_id: string;
+  slider_image: string;
+  background_image: string;
+  slider_y: number;
+  slider_width: number;
+  slider_height: number;
+  message?: string;
+}
+
+export interface VerifyCaptchaRequest {
+  captcha_id: string;
+  captcha_slider_x: number;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+  managerApiUrl: string;
+  captcha_id?: string;
+  captcha_slider_x?: number;
+  totp_code?: string;
+}

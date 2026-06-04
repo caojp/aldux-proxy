@@ -49,6 +49,36 @@ export interface ErrorLog {
   created_at: string;
 }
 
+// User Session
+export interface UserSession {
+  id: number;
+  user_id: number;
+  username: string;
+  token_id: string;
+  ip_address: string;
+  user_agent: string;
+  fingerprint: string;
+  last_active: string;
+  expires_at: string;
+  created_at: string;
+}
+
+// TOTP
+export interface TOTPStatus {
+  enabled: boolean;
+  verified: boolean;
+}
+
+export interface TOTPSecret {
+  secret: string;
+  otp_url: string;
+}
+
+export interface TOTPVerifyResponse {
+  message: string;
+  recovery_codes: string[];
+}
+
 // Dashboard Stats
 export interface DashboardStats {
   online_users: number;
@@ -72,20 +102,33 @@ export interface DashboardStats {
 
 // Rate Limit Config
 export interface RateLimitConfig {
-  global_enabled: boolean;
-  global_rate: number;
-  global_burst: number;
-  ip_enabled: boolean;
-  ip_rate: number;
-  ip_burst: number;
-  user_enabled: boolean;
-  user_rate: number;
-  user_burst: number;
-  auth_enabled: boolean;
-  auth_rate: number;
-  auth_burst: number;
-  whitelist_ips: string[];
-  whitelist_users: string[];
+  GlobalEnabled: boolean;
+  GlobalRate: number;
+  GlobalBurst: number;
+  IPEnabled: boolean;
+  IPRate: number;
+  IPBurst: number;
+  UserEnabled: boolean;
+  UserRate: number;
+  UserBurst: number;
+  AuthEnabled: boolean;
+  AuthRate: number;
+  AuthBurst: number;
+  WhitelistIPs: string[];
+  WhitelistUsers: string[];
+}
+
+// Slider Captcha
+export interface SliderCaptcha {
+  captcha_id: string;
+  background: string;
+  slider: string;
+  slider_y: number;
+}
+
+export interface VerifyCaptchaRequest {
+  captcha_id: string;
+  slider_x: number;
 }
 
 // API Response
@@ -102,6 +145,9 @@ export interface ApiResponse<T> {
 export interface LoginRequest {
   username: string;
   password: string;
+  captcha_id?: string;
+  captcha_slider_x?: number;
+  totp_code?: string;
 }
 
 // Login Response

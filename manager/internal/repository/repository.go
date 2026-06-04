@@ -561,3 +561,84 @@ func (r *SystemConfigRepository) GetAll() (map[string]string, error) {
 	}
 	return result, nil
 }
+
+// SessionRepository 会话仓库
+type SessionRepository struct {
+	db *gorm.DB
+}
+
+// NewSessionRepository 创建会话仓库
+func NewSessionRepository(db *gorm.DB) *SessionRepository {
+	return &SessionRepository{db: db}
+}
+
+// Create 创建会话
+func (r *SessionRepository) Create(session *model.UserSession) error {
+	now := time.Now()
+	session.CreatedAt = now
+	session.LastActive = now
+	return r.db.Create(session).Error
+}
+
+// Update 更新会话
+func (r *SessionRepository) Update(session *model.UserSession) error {
+	session.LastActive = time.Now()
+	return r.db.Save(session).Error
+}
+
+// Delete 删除会话
+func (r *SessionRepository) Delete(id uint) error {
+	return r.db.Delete(&model.UserSession{}, id).Error
+}
+
+// DeleteByTokenID 根据TokenID删除会话
+func (r *SessionRepository) DeleteByTokenID(tokenID string) error {
+	return r.db.Where("token_id = ?", tokenID).Delete(&model.UserSession{}).Error
+}
+
+// DeleteByUser 删除用户所有会话
+func (r *SessionRepository) DeleteByUser(userID uint) error {
+	return r.db.Where("user_id = ?", userID).Delete(&model.UserSession{}).Error
+}
+
+// GetByTokenID 根据TokenID获取会话
+func (r *SessionRepository) GetByTokenID(tokenID string) (*model.UserSession, error) {
+	var session model.UserSession
+	err := r.db.Where("token_id = ?", tokenID).First(&session).Error
+	if err != nil {
+		return nil, err
+	}
+	return &session, nil
+}
+
+// GetByUser 获取用户所有会话
+func (r *SessionRepository) GetByUser(userID uint) ([]*model.UserSession, error) {
+	var sessions []*model.UserSession
+	err := r.db.Where("user_id = ?", userID).Order("last_active DESC").Find(&sessions).Error
+	return sessions, err
+}
+
+// List 获取会话列表
+func (r *SessionRepository) List(page, pageSize int) ([]*model.UserSession, int64, error) {
+	var sessions []*model.UserSession
+	var total int64
+
+	offset := (page - 1) * pageSize
+
+	err := r.db.Model(&model.UserSession{}).Count(&total).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	err = r.db.Order("last_active DESC").Offset(offset).Limit(pageSize).Find(&sessions).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return sessions, total, nil
+}
+
+// CleanupExpired 清理过期会话
+func (r *SessionRepository) CleanupExpired() error {
+	return r.db.Where("expires_at < ?", time.Now()).Delete(&model.UserSession{}).Error
+}

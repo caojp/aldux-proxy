@@ -6,9 +6,12 @@ import { promisify } from 'util';
 
 const execAsync = promisify(exec);
 
-declare module 'electron' {
-  interface App {
-    isQuiting: boolean;
+// 扩展App类型
+declare global {
+  namespace Electron {
+    interface App {
+      isQuiting: boolean;
+    }
   }
 }
 
@@ -20,7 +23,7 @@ let currentServerName: string = '';
 
 const isDev = process.env.NODE_ENV === 'development';
 
-app.isQuiting = false;
+(app as any).isQuiting = false;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -47,7 +50,7 @@ function createWindow() {
   }
 
   mainWindow.on('close', (event) => {
-    if (!app.isQuiting) {
+    if (!(app as any).isQuiting) {
       event.preventDefault();
       mainWindow?.hide();
     }
@@ -76,7 +79,7 @@ function updateTrayMenu() {
     {
       label: '退出',
       click: () => {
-        app.isQuiting = true;
+        (app as any).isQuiting = true;
         stopBackend();
         app.quit();
       },
@@ -108,7 +111,7 @@ function startBackend() {
   let backendPath: string;
   
   if (isDev) {
-    backendPath = path.join(__dirname, '../go-backend/aldux-proxy-backend.exe');
+    backendPath = path.join(__dirname, 'aldux-proxy-backend.exe');
   } else {
     backendPath = path.join(process.resourcesPath, 'go-backend', 'aldux-proxy-backend.exe');
   }
@@ -174,7 +177,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async () => {
-  app.isQuiting = true;
+  (app as any).isQuiting = true;
   stopBackend();
   // 退出时恢复系统代理设置
   await setSystemProxy(false, 8080, 1080);

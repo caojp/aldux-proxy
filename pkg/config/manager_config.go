@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -82,16 +83,16 @@ func setManagerDefaults(cfg *ManagerConfig) {
 		cfg.Server.GRPCAddr = ":50051"
 	}
 	if cfg.Database.DSN == "" {
-		cfg.Database.DSN = "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+		cfg.Database.DSN = ""
 	}
 	if cfg.Redis.Host == "" {
-		cfg.Redis.Host = "<DB_HOST>"
+		cfg.Redis.Host = "localhost"
 	}
 	if cfg.Redis.Port == 0 {
 		cfg.Redis.Port = 6379
 	}
 	if cfg.Redis.Password == "" {
-		cfg.Redis.Password = "<REDIS_PASSWORD>"
+		cfg.Redis.Password = ""
 	}
 	if cfg.Redis.DB == 0 {
 		cfg.Redis.DB = 0
@@ -162,10 +163,13 @@ func applyEnvOverrides(cfg *ManagerConfig) {
 }
 
 func parseInt(s string) (int, error) {
+	if s == "" {
+		return 0, errors.New("empty string")
+	}
 	result := 0
 	for _, c := range s {
 		if c < '0' || c > '9' {
-			return 0, nil
+			return 0, errors.New("invalid character in number")
 		}
 		result = result*10 + int(c-'0')
 	}

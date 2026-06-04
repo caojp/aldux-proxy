@@ -44,7 +44,17 @@
     },
     "files": [
       "dist/**/*",
-      "go-backend/**/*"
+      {
+        "from": "dist/main",
+        "to": "go-backend",
+        "filter": ["aldux-proxy-backend.exe"]
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "dist/main/aldux-proxy-backend.exe",
+        "to": "go-backend/aldux-proxy-backend.exe"
+      }
     ],
     "win": {
       "target": "nsis"

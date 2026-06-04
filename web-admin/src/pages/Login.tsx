@@ -2,11 +2,16 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Shield, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
+import SliderCaptcha from '@/components/SliderCaptcha';
 
 export function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaSliderX, setCaptchaSliderX] = useState(0);
+  const [captchaVerified, setCaptchaVerified] = useState(false);
   const { login, isLoading, error, isAuthenticated, clearError } = useAuthStore();
   const navigate = useNavigate();
 
@@ -24,10 +29,32 @@ export function Login() {
     e.preventDefault();
     if (!username || !password) return;
 
-    const success = await login({ username, password });
+    if (!captchaVerified || !captchaId) {
+      return;
+    }
+
+    const success = await login({ 
+      username, 
+      password, 
+      captcha_id: captchaId, 
+      captcha_slider_x: captchaSliderX,
+      totp_code: totpCode
+    });
     if (success) {
       navigate('/dashboard');
     }
+  };
+
+  const handleCaptchaSuccess = (id: string, sliderX: number) => {
+    setCaptchaId(id);
+    setCaptchaSliderX(sliderX);
+    setCaptchaVerified(true);
+  };
+
+  const handleCaptchaRefresh = () => {
+    setCaptchaVerified(false);
+    setCaptchaId('');
+    setCaptchaSliderX(0);
   };
 
   return (
@@ -99,6 +126,31 @@ export function Login() {
               </div>
             </div>
 
+            {/* TOTP Code */}
+            <div>
+              <label className="block text-sm font-medium text-dark-300 mb-2">
+                TOTP 验证码 <span className="text-dark-500">(如已启用)</span>
+              </label>
+              <input
+                type="text"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="请输入6位TOTP验证码"
+                className="w-full px-4 py-3 bg-dark-900 border border-dark-700 rounded-lg text-white placeholder-dark-500 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 transition-all font-mono text-center text-lg tracking-widest"
+                disabled={isLoading}
+                maxLength={6}
+              />
+            </div>
+
+            {/* Slider Captcha */}
+            <div className="flex justify-center">
+              <SliderCaptcha
+                onSuccess={handleCaptchaSuccess}
+                onRefresh={handleCaptchaRefresh}
+                onFail={handleCaptchaRefresh}
+              />
+            </div>
+
             {/* Error Message */}
             {error && (
               <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg">
@@ -109,7 +161,7 @@ export function Login() {
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={isLoading || !username || !password}
+              disabled={isLoading || !username || !password || !captchaVerified}
               className="w-full py-3 bg-primary-500 hover:bg-primary-600 disabled:bg-primary-500/50 disabled:cursor-not-allowed text-white font-medium rounded-lg transition-all duration-200 flex items-center justify-center gap-2 shadow-lg shadow-primary-500/20 hover:shadow-primary-500/30"
             >
               {isLoading ? (

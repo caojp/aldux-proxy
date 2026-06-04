@@ -30,12 +30,22 @@ func NewUserService(
 	}
 }
 
-// CreateUser 创建用户
+// CreateUser 创建用户（默认角色）
 func (s *UserService) CreateUser(username, password string, trafficTotal int64, expiresAt time.Time) (*model.User, error) {
+	return s.CreateUserWithRole(username, password, model.RoleUser, trafficTotal, expiresAt)
+}
+
+// CreateUserWithRole 创建用户（指定角色）
+func (s *UserService) CreateUserWithRole(username, password, role string, trafficTotal int64, expiresAt time.Time) (*model.User, error) {
 	// 检查用户名是否存在
 	existing, err := s.userRepo.GetByUsername(username)
 	if err == nil && existing != nil {
 		return nil, errors.New("用户名已存在")
+	}
+
+	// 验证角色有效性
+	if role != model.RoleAdmin && role != model.RoleUser && role != model.RoleViewer {
+		role = model.RoleUser // 默认角色
 	}
 
 	// 密码哈希
@@ -47,6 +57,7 @@ func (s *UserService) CreateUser(username, password string, trafficTotal int64, 
 	user := &model.User{
 		Username:     username,
 		PasswordHash: string(passwordHash),
+		Role:         role,
 		TrafficTotal: trafficTotal,
 		TrafficUsed:  0,
 		Enabled:      true,

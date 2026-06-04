@@ -12,6 +12,8 @@ import {
   ChevronRight,
   Shield,
   Gauge,
+  Monitor,
+  Key,
 } from 'lucide-react';
 
 const menuItems = [
@@ -35,6 +37,8 @@ const menuItems = [
     items: [
       { path: '/settings/rate-limit', icon: Gauge, label: '限流配置' },
       { path: '/settings/security', icon: Shield, label: '安全设置' },
+      { path: '/sessions', icon: Monitor, label: '会话管理' },
+      { path: '/totp', icon: Key, label: '双因素认证' },
       { path: '/profile', icon: User, label: '个人中心' },
     ],
   },

@@ -22,15 +22,28 @@ import (
 	"gorm.io/gorm"
 )
 
+var allowedOrigins = map[string]bool{
+	"http://localhost:3000": true,
+	"http://localhost:5173": true,
+	"http://127.0.0.1:3000": true,
+	"http://127.0.0.1:5173": true,
+}
+
 // corsMiddleware 处理 CORS 跨域请求
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		origin := r.Header.Get("Origin")
+		
+		if allowedOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+		}
 
 		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
@@ -47,10 +60,29 @@ func spaHandler(apiHandler http.Handler, fs http.Handler, webDir string) http.Ha
 			return
 		}
 
-		// 检查文件是否存在
-		path := filepath.Join(webDir, r.URL.Path)
+		// 根路径直接返回 index.html
+		if r.URL.Path == "/" || r.URL.Path == "" {
+			http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
+			return
+		}
+
+		// 清理路径，防止路径遍历攻击
+		cleanPath := filepath.Clean(r.URL.Path)
+		if cleanPath == ".." || strings.HasPrefix(cleanPath, "../") {
+			http.Error(w, "Invalid path", http.StatusBadRequest)
+			return
+		}
+
+		// 检查文件是否存在（使用清理后的路径）
+		path := filepath.Join(webDir, cleanPath)
+		relPath, err := filepath.Rel(webDir, path)
+		if err != nil || strings.HasPrefix(relPath, "..") {
+			http.Error(w, "Invalid path", http.StatusBadRequest)
+			return
+		}
+
 		if _, err := os.Stat(path); os.IsNotExist(err) {
-			// 文件不存在，返回 index.html
+			// 文件不存在，返回 index.html（SPA 路由）
 			http.ServeFile(w, r, filepath.Join(webDir, "index.html"))
 			return
 		}
@@ -97,6 +129,7 @@ func main() {
 		&model.LoginLog{},
 		&model.AuditLog{},
 		&model.SystemConfig{},
+		&model.UserSession{},
 	)
 
 	// 初始化仓库
@@ -106,13 +139,17 @@ func main() {
 	trafficRepo := repository.NewTrafficLogRepository(db)
 	errorLogRepo := repository.NewErrorLogRepository(db)
 	systemConfigRepo := repository.NewSystemConfigRepository(db)
+	sessionRepo := repository.NewSessionRepository(db)
 
 	// JWT 配置
 	jwtSecret := cfg.JWT.Secret
 	if jwtSecret == "" {
-		fmt.Println("WARNING: JWT_SECRET environment variable not set! Using insecure default.")
+		fmt.Println("========================================================================")
+		fmt.Println("WARNING: JWT_SECRET environment variable not set!")
+		fmt.Println("Using insecure default key - this is ONLY acceptable for development!")
 		fmt.Println("Please set JWT_SECRET to a secure random string (at least 32 characters).")
-		jwtSecret = "your-secret-key-change-in-production-please-use-env-var"
+		fmt.Println("========================================================================")
+		jwtSecret = "dev-only-insecure-key-change-in-production-please-use-env-var"
 	}
 
 	// 初始化服务
@@ -121,17 +158,22 @@ func main() {
 	securityService := service.NewSecurityService(systemConfigRepo)
 	userService := service.NewUserService(userRepo, connRepo, nodeRepo)
 	nodeService := service.NewNodeService(nodeRepo, connRepo, trafficRepo, errorLogRepo)
-	authService, err := service.NewAuthService(jwtSecret, cfg.JWT.ExpireHours, auditService)
+	sessionService := service.NewSessionService(sessionRepo)
+	totpService := service.NewTOTPService(userRepo, "Aldux Proxy")
+	authService, err := service.NewAuthService(jwtSecret, cfg.JWT.ExpireHours, auditService, userRepo)
 	if err != nil {
 		fmt.Printf("Failed to create auth service: %v\n", err)
 		os.Exit(1)
 	}
 
+	// 启动会话清理任务
+	sessionService.StartCleanup()
+
 	// 初始化API限流器
 	rateLimiter := utils.NewAPIRateLimiter(nil)
 
 	// 初始化API处理器
-	apiHandler := api.NewAPIHandler(userService, nodeService, authService, auditService, metricsService, securityService, errorLogRepo, rateLimiter)
+	apiHandler := api.NewAPIHandler(userService, nodeService, authService, auditService, metricsService, securityService, sessionService, totpService, errorLogRepo, rateLimiter)
 
 	// 初始化gRPC服务
 	grpcServer := grpc.NewNodeGRPCServer(userService, nodeService, authService)

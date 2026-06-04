@@ -1,6 +1,7 @@
 package service
 
 import (
+	"aldux-proxy/manager/internal/repository"
 	"testing"
 	"time"
 
@@ -8,34 +9,35 @@ import (
 )
 
 func TestNewAuthService_SecretTooShort(t *testing.T) {
-	_, err := NewAuthService("short", 24, nil)
+	_, err := NewAuthService("short", 24, nil, nil)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "JWT secret must be at least 32 characters long")
 }
 
 func TestNewAuthService_Success(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, err := NewAuthService(secret, 24, nil)
+	service, err := NewAuthService(secret, 24, nil, nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, service)
 }
 
 func TestAuthService_GenerateToken(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, fingerprint, expireTime, err := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, tokenID, fingerprint, expireTime, err := service.GenerateToken(1, "testuser", "192.168.1.1")
 	assert.NoError(t, err)
 	assert.NotEmpty(t, token)
+	assert.NotEmpty(t, tokenID)
 	assert.NotEmpty(t, fingerprint)
 	assert.False(t, expireTime.IsZero())
 }
 
 func TestAuthService_ParseToken_Valid(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
 
 	claims, err := service.ParseToken(token)
 	assert.NoError(t, err)
@@ -47,7 +49,7 @@ func TestAuthService_ParseToken_Valid(t *testing.T) {
 
 func TestAuthService_ParseToken_Invalid(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
 	_, err := service.ParseToken("invalid-token")
 	assert.Error(t, err)
@@ -56,10 +58,10 @@ func TestAuthService_ParseToken_Invalid(t *testing.T) {
 func TestAuthService_ParseToken_WrongSecret(t *testing.T) {
 	secret1 := "this-is-a-very-long-secret-key-for-jwt-testing"
 	secret2 := "different-secret-key-for-jwt-testing-purposes"
-	service1, _ := NewAuthService(secret1, 24, nil)
-	service2, _ := NewAuthService(secret2, 24, nil)
+	service1, _ := NewAuthService(secret1, 24, nil, nil)
+	service2, _ := NewAuthService(secret2, 24, nil, nil)
 
-	token, _, _, _ := service1.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service1.GenerateToken(1, "testuser", "192.168.1.1")
 
 	_, err := service2.ParseToken(token)
 	assert.Error(t, err)
@@ -67,9 +69,9 @@ func TestAuthService_ParseToken_WrongSecret(t *testing.T) {
 
 func TestAuthService_AddToBlacklist(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
 
 	err := service.AddToBlacklist(token)
 	assert.NoError(t, err)
@@ -77,9 +79,9 @@ func TestAuthService_AddToBlacklist(t *testing.T) {
 
 func TestAuthService_IsBlacklisted(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
 	claims, _ := service.ParseToken(token)
 
 	// 检查初始状态不在黑名单中
@@ -94,18 +96,20 @@ func TestAuthService_IsBlacklisted(t *testing.T) {
 
 func TestAuthService_RecordLoginAttempt(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
 	username := "testuser"
+	clientIP := "127.0.0.1"
+	userAgent := "test-agent"
 
 	// 第一次尝试
-	service.RecordLoginAttempt(username, false)
+	service.RecordLoginAttempt(username, false, clientIP, userAgent)
 	locked, _ := service.IsLockedOut(username)
 	assert.False(t, locked)
 
 	// 多次尝试直到锁定
-	for i := 0; i < MaxLoginAttempts; i++ {
-		service.RecordLoginAttempt(username, false)
+	for i := 0; i < DefaultMaxLoginAttempts; i++ {
+		service.RecordLoginAttempt(username, false, clientIP, userAgent)
 	}
 
 	locked, _ = service.IsLockedOut(username)
@@ -114,41 +118,45 @@ func TestAuthService_RecordLoginAttempt(t *testing.T) {
 
 func TestAuthService_LoginSuccess_ResetsAttempts(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
 	username := "testuser2"
+	clientIP := "127.0.0.1"
+	userAgent := "test-agent"
 
 	// 几次失败尝试（但不到锁定次数）
-	for i := 0; i < MaxLoginAttempts-1; i++ {
-		service.RecordLoginAttempt(username, false)
+	for i := 0; i < DefaultMaxLoginAttempts-1; i++ {
+		service.RecordLoginAttempt(username, false, clientIP, userAgent)
 	}
 
 	locked, _ := service.IsLockedOut(username)
 	assert.False(t, locked)
 
 	// 登录成功应该重置尝试次数
-	service.RecordLoginAttempt(username, true)
+	service.RecordLoginAttempt(username, true, clientIP, userAgent)
 }
 
 func TestAuthService_RefreshToken(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, err := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, err := service.GenerateToken(1, "testuser", "192.168.1.1")
 	assert.NoError(t, err)
 
 	// 刷新 Token - 由于剩余时间超过一半，应该返回原 Token
-	newToken, expireTime, err := service.RefreshToken(token)
+	newToken, oldTokenID, newTokenID, expireTime, err := service.RefreshToken(token)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, newToken)
+	assert.NotEmpty(t, oldTokenID)
+	assert.NotEmpty(t, newTokenID)
 	assert.False(t, expireTime.IsZero())
 }
 
 func TestAuthService_ValidateToken_Blacklisted(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
 
 	// 黑名单之前应该有效
 	valid, username, userID := service.ValidateToken(token)
@@ -168,9 +176,9 @@ func TestAuthService_ValidateToken_Blacklisted(t *testing.T) {
 
 func TestAuthService_AddToBlacklist_IsBlacklisted(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	service, _ := NewAuthService(secret, 24, nil, nil)
 
-	token, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
+	token, _, _, _, _ := service.GenerateToken(1, "testuser", "192.168.1.1")
 	claims, _ := service.ParseToken(token)
 
 	// 添加到黑名单应该将 Token 加入黑名单
@@ -181,11 +189,13 @@ func TestAuthService_AddToBlacklist_IsBlacklisted(t *testing.T) {
 
 func TestAuthService_CleanupBlacklist(t *testing.T) {
 	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
-	service, _ := NewAuthService(secret, 24, nil)
+	// 创建一个可直接访问的内存仓库用于测试
+	memRepo := repository.NewMemoryBlacklistRepository()
+	service, _ := NewAuthServiceWithBlacklist(secret, 24, nil, nil, memRepo)
 
 	// 直接添加一个已过期的 Token 到黑名单
 	service.blacklistMutex.Lock()
-	service.tokenBlacklist["expired-token-id"] = time.Now().Add(-1 * time.Hour)
+	_ = memRepo.Add("expired-token-id", time.Now().Add(-1*time.Hour))
 	service.blacklistMutex.Unlock()
 
 	// 清理黑名单
@@ -193,7 +203,7 @@ func TestAuthService_CleanupBlacklist(t *testing.T) {
 
 	// 过期的 Token 应该被清理
 	service.blacklistMutex.RLock()
-	_, exists := service.tokenBlacklist["expired-token-id"]
+	exists, _ := memRepo.Exists("expired-token-id")
 	service.blacklistMutex.RUnlock()
 	assert.False(t, exists)
 }

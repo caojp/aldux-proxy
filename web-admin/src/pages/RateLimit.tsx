@@ -3,7 +3,8 @@ import { Gauge, Save, RefreshCw, Plus, X, User, Shield } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
 import { Input } from '@/components/Input';
-import { rateLimitAPI, type RateLimitConfig } from '@/api/client';
+import { rateLimitAPI } from '@/api/client';
+import type { RateLimitConfig } from '@/types';
 import { successToast, errorToast, warningToast } from '@/components/Toast';
 
 export function RateLimit() {

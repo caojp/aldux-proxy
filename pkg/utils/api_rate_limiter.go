@@ -10,28 +10,28 @@ import (
 // RateLimitConfig 限流配置
 type RateLimitConfig struct {
 	// 全局配置
-	GlobalEnabled bool
-	GlobalRate    rate.Limit
-	GlobalBurst   int
+	GlobalEnabled bool     `json:"GlobalEnabled"`
+	GlobalRate    rate.Limit `json:"GlobalRate"`
+	GlobalBurst   int      `json:"GlobalBurst"`
 
 	// IP 限流
-	IPEnabled bool
-	IPRate     rate.Limit
-	IPBurst    int
+	IPEnabled bool     `json:"IPEnabled"`
+	IPRate    rate.Limit `json:"IPRate"`
+	IPBurst   int      `json:"IPBurst"`
 
 	// 用户限流
-	UserEnabled bool
-	UserRate    rate.Limit
-	UserBurst   int
+	UserEnabled bool     `json:"UserEnabled"`
+	UserRate    rate.Limit `json:"UserRate"`
+	UserBurst   int      `json:"UserBurst"`
 
 	// 认证接口限流（登录等）
-	AuthEnabled bool
-	AuthRate    rate.Limit
-	AuthBurst   int
+	AuthEnabled bool     `json:"AuthEnabled"`
+	AuthRate    rate.Limit `json:"AuthRate"`
+	AuthBurst   int      `json:"AuthBurst"`
 
 	// 白名单
-	WhitelistIPs    []string
-	WhitelistUsers  []string
+	WhitelistIPs   []string `json:"WhitelistIPs"`
+	WhitelistUsers []string `json:"WhitelistUsers"`
 }
 
 // DefaultRateLimitConfig 默认限流配置

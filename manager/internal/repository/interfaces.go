@@ -68,3 +68,16 @@ type TrafficLogRepositoryInterface interface {
 	GetUserTraffic(userID uint, startTime, endTime time.Time) (int64, int64, error)
 	GetNodeTraffic(nodeID string, startTime, endTime time.Time) (int64, int64, error)
 }
+
+// SessionRepositoryInterface 会话仓库接口
+type SessionRepositoryInterface interface {
+	Create(session *model.UserSession) error
+	Update(session *model.UserSession) error
+	Delete(id uint) error
+	DeleteByTokenID(tokenID string) error
+	DeleteByUser(userID uint) error
+	GetByTokenID(tokenID string) (*model.UserSession, error)
+	GetByUser(userID uint) ([]*model.UserSession, error)
+	List(page, pageSize int) ([]*model.UserSession, int64, error)
+	CleanupExpired() error
+}

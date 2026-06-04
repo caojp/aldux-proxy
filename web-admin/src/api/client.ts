@@ -1,4 +1,4 @@
-import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse } from '@/types';
+import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -170,24 +170,13 @@ export const dashboardAPI = {
   getStats: () => get<DashboardStats>('/api/v1/dashboard/stats'),
 };
 
-// ==================== 限流 API ====================
+// ==================== 滑块验证码 API ====================
+export const captchaAPI = {
+  getSlider: () => get<SliderCaptcha>('/api/v1/captcha/slider'),
+  verifySlider: (data: VerifyCaptchaRequest) => post<{ verified: boolean }>('/api/v1/captcha/slider/verify', data),
+};
 
-export interface RateLimitConfig {
-  GlobalEnabled: boolean;
-  GlobalRate: number;
-  GlobalBurst: number;
-  IPEnabled: boolean;
-  IPRate: number;
-  IPBurst: number;
-  UserEnabled: boolean;
-  UserRate: number;
-  UserBurst: number;
-  AuthEnabled: boolean;
-  AuthRate: number;
-  AuthBurst: number;
-  WhitelistIPs: string[];
-  WhitelistUsers: string[];
-}
+// ==================== 限流 API ====================
 
 export interface RateLimitStatus {
   ip_count: number;
@@ -219,4 +208,29 @@ export interface SecurityConfig {
 export const securityAPI = {
   getConfig: () => get<SecurityConfig>('/api/v1/admin/security/config'),
   updateConfig: (config: SecurityConfig) => post<void>('/api/v1/admin/security/config', config),
+};
+
+// ==================== 会话管理 API ====================
+
+export interface SessionListResponse {
+  sessions: UserSession[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export const sessionAPI = {
+  getMySessions: () => get<UserSession[]>('/api/v1/user/sessions'),
+  revokeSession: (sessionId: number) => post<void>('/api/v1/user/sessions/revoke', { session_id: sessionId }),
+  revokeAllSessions: () => post<void>('/api/v1/user/sessions/revoke-all'),
+  listAllSessions: (page = 1, pageSize = 20) => get<SessionListResponse>('/api/v1/admin/sessions', { page, page_size: pageSize }),
+};
+
+// ==================== TOTP 双因素认证 API ====================
+
+export const totpAPI = {
+  getStatus: () => get<TOTPStatus>('/api/v1/user/totp/status'),
+  generateSecret: () => post<TOTPSecret>('/api/v1/user/totp/generate'),
+  verifySetup: (code: string) => post<TOTPVerifyResponse>('/api/v1/user/totp/verify', { code }),
+  disable: () => post<void>('/api/v1/user/totp/disable'),
 };
