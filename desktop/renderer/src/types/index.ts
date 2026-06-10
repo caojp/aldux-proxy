@@ -62,10 +62,16 @@ export interface LoginResponse {
 
 export interface ConnectRequest {
   serverId: string;
+  serverName: string;
+  serverAddress: string;
+  serverPort: number;
+  serverWsPath: string;
+  nodeApiUrl: string;
   username: string;
   password: string;
   socksPort: number;
   httpPort: number;
+  token: string;
 }
 
 export interface ConnectResponse {

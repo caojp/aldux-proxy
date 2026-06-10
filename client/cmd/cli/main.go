@@ -98,7 +98,7 @@ func main() {
 		Address:  selectedNode.Address,
 		Port:     selectedNode.Port,
 		Location: selectedNode.Location,
-		WSPath:   "/ws",
+		WSPath:   selectedNode.WSPath,
 	}
 
 	if err := connManager.Connect(nodeInfo); err != nil {

@@ -3,6 +3,7 @@ package manager
 import (
 	"aldux-proxy/client/internal/config"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,14 +47,24 @@ type NodeInfo struct {
 	Port     int    `json:"port"`
 	Location string `json:"location"`
 	Status   string `json:"status"`
+	WSPath   string `json:"ws_path"`
 }
 
 // NewAPIClient 创建API客户端
 func NewAPIClient(cfg *config.Config) *APIClient {
+	// 配置HTTP客户端
+	transport := &http.Transport{}
+	if cfg.TLSSkipVerify {
+		transport.TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: true,
+		}
+	}
+
 	return &APIClient{
 		config: cfg,
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: transport,
 		},
 	}
 }
@@ -98,6 +109,10 @@ func (c *APIClient) Login(username, password string) error {
 
 	c.config.Nodes = make([]*config.NodeInfo, len(loginResp.Data.Nodes))
 	for i, node := range loginResp.Data.Nodes {
+		wsPath := node.WSPath
+		if wsPath == "" {
+			wsPath = "/ws"
+		}
 		c.config.Nodes[i] = &config.NodeInfo{
 			ID:       node.ID,
 			Name:     node.Name,
@@ -105,6 +120,7 @@ func (c *APIClient) Login(username, password string) error {
 			Port:     node.Port,
 			Location: node.Location,
 			Status:   node.Status,
+			WSPath:   wsPath,
 		}
 	}
 
@@ -184,6 +200,10 @@ func (c *APIClient) GetNodes() ([]*config.NodeInfo, error) {
 
 	c.config.Nodes = make([]*config.NodeInfo, len(nodesResp.Data))
 	for i, node := range nodesResp.Data {
+		wsPath := node.WSPath
+		if wsPath == "" {
+			wsPath = "/ws"
+		}
 		c.config.Nodes[i] = &config.NodeInfo{
 			ID:       node.ID,
 			Name:     node.Name,
@@ -191,6 +211,7 @@ func (c *APIClient) GetNodes() ([]*config.NodeInfo, error) {
 			Port:     node.Port,
 			Location: node.Location,
 			Status:   node.Status,
+			WSPath:   wsPath,
 		}
 	}
 

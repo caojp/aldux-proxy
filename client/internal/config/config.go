@@ -44,6 +44,7 @@ type NodeInfo struct {
 	Location string
 	Status   string
 	Latency  int64
+	WSPath   string // WebSocket 路径
 }
 
 // DefaultConfig 默认配置

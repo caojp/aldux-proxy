@@ -107,6 +107,7 @@ export default function Settings() {
       const result = await changePassword(
         oldPassword,
         newPassword,
+        managerApiUrl,
         token
       );
 

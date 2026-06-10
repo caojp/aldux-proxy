@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -157,6 +158,11 @@ func (ns *NodeServer) startWebSocketServer() error {
 
 	// 添加健康检查接口
 	mux.HandleFunc("/health", ns.handleHealthCheck)
+
+	// 添加代理到Manager的API（认证相关）
+	mux.HandleFunc("/api/v1/auth/", ns.handleManagerProxy)
+	mux.HandleFunc("/api/v1/user/", ns.handleManagerProxy)
+	mux.HandleFunc("/api/v1/captcha/", ns.handleManagerProxy)
 
 	// 加载TLS证书
 	certFile := "../../certs/server.crt"
@@ -432,6 +438,71 @@ func (ns *NodeServer) Shutdown() error {
 
 	ns.logger.Info("Graceful shutdown completed", "", "", "NodeServer")
 	return nil
+}
+
+// handleManagerProxy 代理请求到Manager
+func (ns *NodeServer) handleManagerProxy(w http.ResponseWriter, r *http.Request) {
+	// 构建Manager的地址（假设Manager运行在 8090 端口）
+	managerURL := "http://localhost:8090" + r.URL.Path
+
+	// 如果Manager配置了地址，使用配置的地址
+	if ns.config.ManagerAddress != "" {
+		managerURL = "http://" + ns.config.ManagerAddress + r.URL.Path
+	}
+
+	// 创建新请求
+	proxyReq, err := http.NewRequest(r.Method, managerURL, r.Body)
+	if err != nil {
+		ns.logger.Error("Failed to create proxy request", "", "", "Proxy", err)
+		http.Error(w, "Proxy error", http.StatusInternalServerError)
+		return
+	}
+
+	// 复制请求头
+	for key, values := range r.Header {
+		for _, value := range values {
+			proxyReq.Header.Add(key, value)
+		}
+	}
+
+	// 添加CORS头
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+
+	// 处理OPTIONS请求
+	if r.Method == "OPTIONS" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// 执行代理请求
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+	}
+	proxyResp, err := client.Do(proxyReq)
+	if err != nil {
+		ns.logger.Error(fmt.Sprintf("Proxy request failed: %v", err), "", "", "Proxy", nil)
+		http.Error(w, "Backend unavailable", http.StatusBadGateway)
+		return
+	}
+	defer proxyResp.Body.Close()
+
+	// 复制响应头
+	for key, values := range proxyResp.Header {
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
+	}
+
+	// 设置响应状态码
+	w.WriteHeader(proxyResp.StatusCode)
+
+	// 复制响应体
+	_, err = io.Copy(w, proxyResp.Body)
+	if err != nil {
+		ns.logger.Error(fmt.Sprintf("Failed to copy proxy response: %v", err), "", "", "Proxy", nil)
+	}
 }
 
 // flushRemainingTraffic 上报剩余流量

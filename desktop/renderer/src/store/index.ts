@@ -7,6 +7,7 @@ interface AppState {
   servers: ServerInfo[];
   isLoggedIn: boolean;
   token: string;
+  password: string; // 用于连接的密码（临时存储）
   
   // 连接状态
   connection: ConnectionStatus;
@@ -18,10 +19,11 @@ interface AppState {
   config: AppConfig;
   
   // Actions
-  login: (user: UserInfo, servers: ServerInfo[], token: string) => void;
+  login: (user: UserInfo, servers: ServerInfo[], token: string, password?: string) => void;
   logout: () => void;
   setServers: (servers: ServerInfo[]) => void;
   updateUser: (user: Partial<UserInfo>) => void;
+  setPassword: (password: string) => void;
   
   // 连接控制
   startConnecting: (server: ServerInfo) => void;
@@ -47,7 +49,7 @@ const defaultConfig: AppConfig = {
   httpPort: 8080,
   selectedServer: '',
   autoConnect: false,
-  managerApiUrl: 'https://154.219.122.205:9090',
+  managerApiUrl: 'https://www.aldus.cn:8443',
   token: '',
 };
 
@@ -56,6 +58,7 @@ export const useAppStore = create<AppState>((set) => ({
   servers: [],
   isLoggedIn: false,
   token: '',
+  password: '',
   
   connection: {
     connected: false,
@@ -69,17 +72,20 @@ export const useAppStore = create<AppState>((set) => ({
   
   config: defaultConfig,
   
-  login: (user, servers, token) => set({
+  login: (user, servers, token, password = '') => set({
     user,
     servers,
     isLoggedIn: true,
     token,
+    password,
   }),
   
   logout: () => set({
     user: null,
     servers: [],
     isLoggedIn: false,
+    token: '',
+    password: '',
     connection: {
       connected: false,
       connecting: false,
@@ -88,6 +94,8 @@ export const useAppStore = create<AppState>((set) => ({
       startTime: null,
     },
   }),
+  
+  setPassword: (password) => set({ password }),
   
   setServers: (servers) => set({ servers }),
   

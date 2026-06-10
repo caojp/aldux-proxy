@@ -2,6 +2,8 @@ import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification } fr
 import { spawn, ChildProcess, exec } from 'child_process';
 import path from 'path';
 import os from 'os';
+import fs from 'fs';
+import net from 'net';
 import { promisify } from 'util';
 
 const execAsync = promisify(exec);
@@ -21,7 +23,7 @@ let backendProcess: ChildProcess | null = null;
 let isConnected: boolean = false;
 let currentServerName: string = '';
 
-const isDev = process.env.NODE_ENV === 'development';
+const isDev = !app.isPackaged;
 
 (app as any).isQuiting = false;
 
@@ -106,48 +108,115 @@ function createTray() {
   });
 }
 
-function startBackend() {
+const BACKEND_PORT = 18080;
+const MAX_RETRY = 3;
+const RETRY_DELAY = 2000;
+
+async function waitForBackend(): Promise<boolean> {
+  return new Promise((resolve) => {
+    let attempts = 0;
+    const checkInterval = setInterval(() => {
+      attempts++;
+      const socket = net.createConnection(BACKEND_PORT, '127.0.0.1', () => {
+        socket.destroy();
+        clearInterval(checkInterval);
+        resolve(true);
+      });
+      
+      socket.on('error', () => {
+        if (attempts >= MAX_RETRY) {
+          clearInterval(checkInterval);
+          resolve(false);
+        }
+      });
+    }, RETRY_DELAY);
+  });
+}
+
+async function startBackend(): Promise<boolean> {
   const platform = os.platform();
   let backendPath: string;
   
   if (isDev) {
-    backendPath = path.join(__dirname, 'aldux-proxy-backend.exe');
+    backendPath = path.join(__dirname, '..', '..', 'aldux-proxy-backend.exe');
   } else {
     backendPath = path.join(process.resourcesPath, 'go-backend', 'aldux-proxy-backend.exe');
   }
   
-  console.log('Starting backend from:', backendPath);
+  console.log('[Backend] Starting backend from:', backendPath);
   
-  try {
-    backendProcess = spawn(backendPath, [], {
-      detached: false,
-      stdio: 'pipe',
-    });
-    
-    backendProcess.stdout?.on('data', (data) => {
-      console.log('Backend stdout:', data.toString());
-    });
-    
-    backendProcess.stderr?.on('data', (data) => {
-      console.error('Backend stderr:', data.toString());
-    });
-    
-    backendProcess.on('error', (err) => {
-      console.error('Failed to start backend:', err);
-      new Notification({
-        title: 'Aldux Proxy',
-        body: '后端服务启动失败',
-      }).show();
-    });
-    
-    backendProcess.on('close', (code) => {
-      console.log(`Backend process exited with code ${code}`);
-    });
-    
-    console.log('Backend started successfully');
-  } catch (err) {
-    console.error('Error starting backend:', err);
+  if (!fs.existsSync(backendPath)) {
+    console.error('[Backend] Backend executable not found:', backendPath);
+    new Notification({
+      title: 'Aldux Proxy',
+      body: '后端服务文件不存在',
+    }).show();
+    return false;
   }
+  
+  for (let retry = 0; retry < MAX_RETRY; retry++) {
+    try {
+      backendProcess = spawn(backendPath, [], {
+        detached: false,
+        stdio: 'pipe',
+        cwd: path.dirname(backendPath),
+      });
+      
+      backendProcess.stdout?.on('data', (data) => {
+        const output = data.toString().trim();
+        console.log('[Backend]', output);
+        
+        if (output.includes('API server started')) {
+          console.log('[Backend] Backend API server is ready');
+        }
+      });
+      
+      backendProcess.stderr?.on('data', (data) => {
+        const output = data.toString().trim();
+        console.error('[Backend] stderr:', output);
+      });
+      
+      backendProcess.on('error', (err) => {
+        console.error('[Backend] Failed to start backend:', err);
+      });
+      
+      backendProcess.on('close', (code) => {
+        console.log(`[Backend] Process exited with code ${code}`);
+        if (code !== 0 && !app.isQuiting) {
+          console.log('[Backend] Restarting backend...');
+          startBackend();
+        }
+      });
+      
+      console.log('[Backend] Waiting for backend to be ready...');
+      const ready = await waitForBackend();
+      
+      if (ready) {
+        console.log('[Backend] Backend started successfully');
+        return true;
+      } else {
+        console.error('[Backend] Backend failed to start after waiting');
+        if (backendProcess) {
+          backendProcess.kill();
+          backendProcess = null;
+        }
+      }
+    } catch (err) {
+      console.error('[Backend] Error starting backend:', err);
+    }
+    
+    if (retry < MAX_RETRY - 1) {
+      console.log(`[Backend] Retrying... (${retry + 1}/${MAX_RETRY})`);
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY));
+    }
+  }
+  
+  console.error('[Backend] Failed to start backend after all retries');
+  new Notification({
+    title: 'Aldux Proxy',
+    body: '后端服务启动失败，请检查日志',
+  }).show();
+  return false;
 }
 
 function stopBackend() {
@@ -158,9 +227,26 @@ function stopBackend() {
   }
 }
 
-app.whenReady().then(() => {
-  startBackend();
-  createWindow();
+// 忽略 SSL 证书错误（用于开发和自签名证书环境）
+app.commandLine.appendSwitch('ignore-certificate-errors');
+app.commandLine.appendSwitch('allow-insecure-localhost');
+
+app.whenReady().then(async () => {
+  console.log('[App] Starting application...');
+  
+  const backendStarted = await startBackend();
+  
+  if (backendStarted) {
+    console.log('[App] Backend ready, creating window...');
+    createWindow();
+  } else {
+    console.error('[App] Failed to start backend, exiting...');
+    setTimeout(() => {
+      app.quit();
+    }, 3000);
+    return;
+  }
+  
   createTray();
   
   app.on('activate', () => {

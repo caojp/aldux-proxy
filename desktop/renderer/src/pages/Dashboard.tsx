@@ -32,6 +32,7 @@ export default function Dashboard() {
     connection,
     config,
     token,
+    password,
     updateConfig,
     startConnecting,
     connectionSuccess,
@@ -125,8 +126,13 @@ export default function Dashboard() {
     try {
       const result = await connectProxy({
         serverId: selectedServer.id,
+        serverName: selectedServer.name,
+        serverAddress: selectedServer.address,
+        serverPort: selectedServer.port,
+        serverWsPath: selectedServer.wsPath,
+        nodeApiUrl: config.managerApiUrl,
         username: user.username,
-        password: config.password || '',
+        password: password || config.password || '',
         socksPort: config.socksPort,
         httpPort: config.httpPort,
         token: token,
@@ -135,6 +141,16 @@ export default function Dashboard() {
       if (result.success) {
         addLog('info', `成功连接到: ${selectedServer.name}`);
         updateConfig({ selectedServer: selectedServer.id });
+        
+        // 设置系统代理
+        if (window.electronAPI?.setSystemProxy) {
+          const proxyResult = await window.electronAPI.setSystemProxy(true, config.httpPort, config.socksPort);
+          if (proxyResult) {
+            addLog('info', '系统代理已启用');
+          } else {
+            addLog('warn', '系统代理配置失败，请手动配置代理');
+          }
+        }
       } else {
         addLog('error', `连接失败: ${result.message}`);
         connectionFailed();
@@ -150,6 +166,12 @@ export default function Dashboard() {
     addLog('info', '正在断开连接...');
 
     try {
+      // 先关闭系统代理
+      if (window.electronAPI?.setSystemProxy) {
+        await window.electronAPI.setSystemProxy(false, config.httpPort, config.socksPort);
+        addLog('info', '系统代理已关闭');
+      }
+
       const result = await disconnectProxy();
       if (result.success) {
         addLog('info', '已断开连接');

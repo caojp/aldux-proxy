@@ -49,7 +49,7 @@ export function Nodes() {
     if (!selectedNode) return;
     try {
       setDeleting(true);
-      const response = await nodeAPI.delete(selectedNode.id);
+      const response = await nodeAPI.delete(String(selectedNode.id));
       if (response.success) {
         successToast('节点删除成功');
         setDeleteModalOpen(false);
@@ -60,7 +60,7 @@ export function Nodes() {
       }
     } catch (error) {
       console.error('Delete node error:', error);
-      errorToast('删除节点失败');
+      errorToast(error instanceof Error ? error.message : '删除节点失败');
     } finally {
       setDeleting(false);
     }

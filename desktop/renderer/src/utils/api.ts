@@ -9,13 +9,21 @@ const api = axios.create({
   },
 });
 
-// 本地 Go 后端 API
+// 在 Electron 渲染进程中，SSL 证书验证由主进程处理
+// 通过设置环境变量或直接配置来跳过验证
+api.interceptors.request.use((config) => {
+  // Electron 已经在主进程中设置了忽略证书错误的开关
+  return config;
+});
+
+// 本地 Go 后端 API（仅用于代理连接）
 const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
 
-// 获取滑块验证码
-export async function getSliderCaptcha(managerApiUrl: string): Promise<SliderCaptcha> {
+// 获取滑块验证码（通过 Node Server 代理）
+export async function getSliderCaptcha(nodeApiUrl: string): Promise<SliderCaptcha> {
   try {
-    const response = await api.get(`${LOCAL_API_URL}/captcha?manager_url=${encodeURIComponent(managerApiUrl)}`);
+    // 通过 Node Server (8443) 代理访问 Manager 的验证码接口
+    const response = await api.get(`${nodeApiUrl}/api/v1/captcha/slider`);
     return response.data;
   } catch (error: any) {
     console.error('Get captcha error:', error);
@@ -32,20 +40,19 @@ export async function getSliderCaptcha(managerApiUrl: string): Promise<SliderCap
   }
 }
 
-// 登录验证（通过本地 API 代理到管理面板）
+// 登录验证（直接调用 Node API）
 export async function login(
   username: string,
   password: string,
-  managerApiUrl: string,
+  nodeApiUrl: string,
   captchaId: string,
   captchaSliderX: number,
   totpCode?: string
 ): Promise<LoginResponse> {
   try {
-    const response = await api.post(`${LOCAL_API_URL}/login`, {
+    const response = await api.post(`${nodeApiUrl}/api/v1/auth/login`, {
       username,
       password,
-      managerApiUrl,
       captcha_id: captchaId,
       captcha_slider_x: captchaSliderX,
       totp_code: totpCode,
@@ -63,10 +70,12 @@ export async function login(
   }
 }
 
-// 刷新用户信息
-export async function refreshProfile(): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
+// 刷新用户信息（直接调用 Node API）
+export async function refreshProfile(nodeApiUrl: string, token: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
   try {
-    const response = await api.post(`${LOCAL_API_URL}/refresh-profile`);
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
     return response.data;
   } catch (error: any) {
     console.error('Refresh profile error:', error);
@@ -77,7 +86,7 @@ export async function refreshProfile(): Promise<{ success: boolean; user?: UserI
   }
 }
 
-// 连接代理
+// 连接代理（通过本地 API）
 export async function connectProxy(request: ConnectRequest & { token: string }): Promise<ConnectResponse> {
   try {
     const response = await api.post(`${LOCAL_API_URL}/connect`, request);
@@ -91,7 +100,7 @@ export async function connectProxy(request: ConnectRequest & { token: string }):
   }
 }
 
-// 断开代理
+// 断开代理（通过本地 API）
 export async function disconnectProxy(): Promise<ConnectResponse> {
   try {
     const response = await api.post(`${LOCAL_API_URL}/disconnect`);
@@ -105,7 +114,7 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
   }
 }
 
-// 获取连接状态
+// 获取连接状态（通过本地 API）
 export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string }> {
   try {
     const response = await api.get(`${LOCAL_API_URL}/status`);
@@ -116,7 +125,7 @@ export async function getConnectionStatus(): Promise<{ connected: boolean; serve
   }
 }
 
-// 获取日志
+// 获取日志（通过本地 API）
 export async function getLogs(): Promise<{ logs: string[] }> {
   try {
     const response = await api.get(`${LOCAL_API_URL}/logs`);
@@ -127,17 +136,19 @@ export async function getLogs(): Promise<{ logs: string[] }> {
   }
 }
 
-// 修改密码
+// 修改密码（直接调用 Node API）
 export async function changePassword(
   oldPassword: string,
   newPassword: string,
+  nodeApiUrl: string,
   token: string
 ): Promise<{ success: boolean; message: string }> {
   try {
-    const response = await api.post(`${LOCAL_API_URL}/change-password`, {
-      oldPassword,
-      newPassword,
-      token,
+    const response = await api.post(`${nodeApiUrl}/api/v1/user/password`, {
+      old_password: oldPassword,
+      new_password: newPassword,
+    }, {
+      headers: { 'Authorization': `Bearer ${token}` },
     });
     return response.data;
   } catch (error: any) {

@@ -7,8 +7,25 @@ import { rateLimitAPI } from '@/api/client';
 import type { RateLimitConfig } from '@/types';
 import { successToast, errorToast, warningToast } from '@/components/Toast';
 
+const defaultConfig: RateLimitConfig = {
+  GlobalEnabled: true,
+  GlobalRate: 1000,
+  GlobalBurst: 2000,
+  IPEnabled: true,
+  IPRate: 100,
+  IPBurst: 200,
+  UserEnabled: true,
+  UserRate: 50,
+  UserBurst: 100,
+  AuthEnabled: true,
+  AuthRate: 10,
+  AuthBurst: 20,
+  WhitelistIPs: [],
+  WhitelistUsers: [],
+};
+
 export function RateLimit() {
-  const [config, setConfig] = useState<RateLimitConfig | null>(null);
+  const [config, setConfig] = useState<RateLimitConfig>(defaultConfig);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -29,11 +46,13 @@ export function RateLimit() {
           successToast('配置已刷新');
         }
       } else {
-        errorToast(response.message || '获取限流配置失败');
+        setConfig(defaultConfig);
+        warningToast(response.message || '使用默认配置');
       }
     } catch (error) {
       console.error('Fetch rate limit config error:', error);
-      errorToast('获取限流配置失败');
+      setConfig(defaultConfig);
+      warningToast('获取配置失败，使用默认值');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -45,7 +64,6 @@ export function RateLimit() {
   }, []);
 
   const handleSave = async () => {
-    if (!config) return;
 
     try {
       setSaving(true);
@@ -68,7 +86,6 @@ export function RateLimit() {
       warningToast('请输入 IP 地址');
       return;
     }
-    if (!config) return;
     
     if (config.WhitelistIPs.includes(newIP.trim())) {
       warningToast('该 IP 已在白名单中');
@@ -83,7 +100,6 @@ export function RateLimit() {
   };
 
   const handleRemoveIP = (ip: string) => {
-    if (!config) return;
     setConfig({
       ...config,
       WhitelistIPs: config.WhitelistIPs.filter((i) => i !== ip),
@@ -95,7 +111,6 @@ export function RateLimit() {
       warningToast('请输入用户名');
       return;
     }
-    if (!config) return;
     
     if (config.WhitelistUsers.includes(newUser.trim())) {
       warningToast('该用户已在白名单中');
@@ -110,7 +125,6 @@ export function RateLimit() {
   };
 
   const handleRemoveUser = (user: string) => {
-    if (!config) return;
     setConfig({
       ...config,
       WhitelistUsers: config.WhitelistUsers.filter((u) => u !== user),
@@ -135,14 +149,6 @@ export function RateLimit() {
     return (
       <Layout>
         <div className="py-12 text-center text-dark-400">加载中...</div>
-      </Layout>
-    );
-  }
-
-  if (!config) {
-    return (
-      <Layout>
-        <div className="py-12 text-center text-dark-400">无法加载配置</div>
       </Layout>
     );
   }

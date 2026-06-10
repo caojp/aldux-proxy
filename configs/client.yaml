@@ -4,7 +4,7 @@ client:
   http_listen: "127.0.0.1:8080"
 
 server:
-  address: "your-server.com:8443"
+  address: "www.aldus.cn:8443"
   websocket_path: "/ws"
 
 tls:
