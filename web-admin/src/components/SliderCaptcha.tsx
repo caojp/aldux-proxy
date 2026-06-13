@@ -3,7 +3,7 @@ import { captchaAPI } from '@/api/client';
 import type { SliderCaptcha as SliderCaptchaType } from '@/types';
 
 interface SliderCaptchaProps {
-  onSuccess: (captchaId: string, sliderX: number) => void;
+  onSuccess: (captchaId: string, sliderX: number, token: string) => void;
   onFail?: () => void;
   onRefresh?: () => void;
 }
@@ -85,7 +85,9 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
       if (res.success) {
         setIsVerified(true);
         setVerifyStatus('success');
-        onSuccess(captcha.captcha_id, Math.round(sliderLeft));
+        // 传递验证token给父组件
+        const token = res.data?.token || res.data?.verified_token || '';
+        onSuccess(captcha.captcha_id, Math.round(sliderLeft), token);
       } else {
         setVerifyStatus('fail');
         onFail?.();

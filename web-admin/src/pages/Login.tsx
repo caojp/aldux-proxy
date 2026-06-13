@@ -11,6 +11,7 @@ export function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [captchaId, setCaptchaId] = useState('');
   const [captchaSliderX, setCaptchaSliderX] = useState(0);
+  const [captchaToken, setCaptchaToken] = useState('');
   const [captchaVerified, setCaptchaVerified] = useState(false);
   const { login, isLoading, error, isAuthenticated, clearError } = useAuthStore();
   const navigate = useNavigate();
@@ -29,7 +30,7 @@ export function Login() {
     e.preventDefault();
     if (!username || !password) return;
 
-    if (!captchaVerified || !captchaId) {
+    if (!captchaVerified || !captchaToken) {
       return;
     }
 
@@ -38,6 +39,7 @@ export function Login() {
       password, 
       captcha_id: captchaId, 
       captcha_slider_x: captchaSliderX,
+      captcha_token: captchaToken,
       totp_code: totpCode
     });
     if (success) {
@@ -45,9 +47,10 @@ export function Login() {
     }
   };
 
-  const handleCaptchaSuccess = (id: string, sliderX: number) => {
+  const handleCaptchaSuccess = (id: string, sliderX: number, token: string) => {
     setCaptchaId(id);
     setCaptchaSliderX(sliderX);
+    setCaptchaToken(token);
     setCaptchaVerified(true);
   };
 
@@ -55,6 +58,7 @@ export function Login() {
     setCaptchaVerified(false);
     setCaptchaId('');
     setCaptchaSliderX(0);
+    setCaptchaToken('');
   };
 
   return (

@@ -205,8 +205,11 @@ func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 	}
 
 	captcha.Verified = true
-
+	
 	token := generateVerifyToken(req.CaptchaID)
+	
+	// 验证成功后立即移除验证码，避免重复使用
+	captchaStore.remove(req.CaptchaID)
 
 	return true, token
 }

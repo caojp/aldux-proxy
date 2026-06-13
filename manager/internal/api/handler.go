@@ -68,6 +68,7 @@ type LoginRequest struct {
 	Password       string `json:"password"`
 	CaptchaID      string `json:"captcha_id"`
 	CaptchaSliderX int    `json:"captcha_slider_x"`
+	CaptchaToken   string `json:"captcha_token"` // 滑块验证token
 	TOTPCode       string `json:"totp_code"` // TOTP双因素验证码
 }
 
@@ -173,20 +174,28 @@ func (h *APIHandler) Login(w http.ResponseWriter, r *http.Request) {
 	clientIP := getClientIP(r)
 	userAgent := r.UserAgent()
 
-	// 验证滑块验证码（必须验证）
-	if req.CaptchaID == "" {
+	// 验证滑块验证码（支持两种方式）
+	if req.CaptchaToken != "" {
+		// 使用验证token验证
+		if !utils.ValidateCaptchaToken(req.CaptchaToken) {
+			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "invalid captcha token")
+			h.writeError(w, "验证码无效", http.StatusBadRequest)
+			return
+		}
+	} else if req.CaptchaID != "" {
+		// 使用传统方式验证滑块
+		verifyReq := &utils.VerifyRequest{
+			CaptchaID: req.CaptchaID,
+			SliderX:   req.CaptchaSliderX,
+		}
+		verified, msg := utils.VerifySliderCaptcha(verifyReq)
+		if !verified {
+			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "captcha failed: "+msg)
+			h.writeError(w, msg, http.StatusBadRequest)
+			return
+		}
+	} else {
 		h.writeError(w, "请完成滑块验证", http.StatusBadRequest)
-		return
-	}
-
-	verifyReq := &utils.VerifyRequest{
-		CaptchaID: req.CaptchaID,
-		SliderX:   req.CaptchaSliderX,
-	}
-	verified, msg := utils.VerifySliderCaptcha(verifyReq)
-	if !verified {
-		h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "captcha failed: "+msg)
-		h.writeError(w, msg, http.StatusBadRequest)
 		return
 	}
 
@@ -342,7 +351,8 @@ func (h *APIHandler) VerifySliderCaptcha(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.writeSuccess(w, map[string]bool{"verified": true})
+	// 返回验证token，用于登录时验证
+	h.writeSuccess(w, map[string]string{"verified": "true", "token": msg})
 }
 
 // Logout 用户登出
