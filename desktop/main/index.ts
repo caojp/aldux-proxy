@@ -230,6 +230,9 @@ function stopBackend() {
 // 忽略 SSL 证书错误（用于开发和自签名证书环境）
 app.commandLine.appendSwitch('ignore-certificate-errors');
 app.commandLine.appendSwitch('allow-insecure-localhost');
+app.commandLine.appendSwitch('disable-features', 'CertificateTransparency');
+app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', 'https://www.aldus.cn');
+app.commandLine.appendSwitch('disable-web-security');
 
 app.whenReady().then(async () => {
   console.log('[App] Starting application...');
