@@ -11,7 +11,7 @@ export default function Login() {
   
   const [username, setUsername] = useState(config.username || '');
   const [password, setPassword] = useState(config.password || '');
-  const [nodeApiUrl, setNodeApiUrl] = useState(config.managerApiUrl || 'https://154.219.122.205:8443');
+  const [nodeApiUrl, setNodeApiUrl] = useState(config.nodeApiUrl || config.managerApiUrl || 'https://www.aldus.cn:8443');
   const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
   const [autoLogin, setAutoLogin] = useState(config.autoLogin);
   const [showPassword, setShowPassword] = useState(false);
@@ -29,19 +29,36 @@ export default function Login() {
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
-  // 加载验证码
+  // 加载验证码（需要用户名密码认证）
   const loadCaptcha = async () => {
+    // 如果没有输入用户名密码，使用本地模拟验证码
+    if (!username || !password) {
+      console.log('Username or password not provided, using local captcha');
+      const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
+      const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
+      setCaptcha({
+        success: true,
+        captcha_id: 'mock-captcha',
+        slider_image: sliderImage,
+        background_image: bgImage,
+        slider_y: 32,
+        slider_width: 40,
+        slider_height: 36,
+      });
+      return;
+    }
+    
     setCaptchaLoading(true);
     setIsCaptchaVerified(false);
     setSliderX(0);
     try {
-      const result = await getSliderCaptcha(nodeApiUrl);
+      // 使用 Basic Auth 认证获取验证码
+      const result = await getSliderCaptcha(nodeApiUrl, username, password);
       if (result.success) {
         setCaptcha(result);
       } else {
         // 服务器不可用时使用本地模拟验证
-        console.log('Server unavailable, using local captcha');
-        // 创建一个简单的验证码图片（SVG格式）
+        console.log('Server unavailable, using local captcha:', result.message);
         const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
         const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
         setCaptcha({
@@ -71,12 +88,21 @@ export default function Login() {
     }
   };
 
-  // 当管理面板地址变化时重新加载验证码
+  // 初始化时加载本地模拟验证码（不请求服务器）
   useEffect(() => {
-    if (nodeApiUrl) {
-      loadCaptcha();
-    }
-  }, [nodeApiUrl]);
+    // 初始加载本地模拟验证码，不发送请求
+    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
+    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
+    setCaptcha({
+      success: true,
+      captcha_id: 'mock-captcha',
+      slider_image: sliderImage,
+      background_image: bgImage,
+      slider_y: 32,
+      slider_width: 40,
+      slider_height: 36,
+    });
+  }, []);
 
   // 滑块拖动开始
   const handleSliderStart = (clientX: number) => {

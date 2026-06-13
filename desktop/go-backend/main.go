@@ -14,17 +14,18 @@ import (
 )
 
 type ConnectRequest struct {
-	ServerId  string `json:"serverId"`
-	ServerName string `json:"serverName"`
+	ServerId     string `json:"serverId"`
+	ServerName   string `json:"serverName"`
 	ServerAddress string `json:"serverAddress"`
-	ServerPort int `json:"serverPort"`
+	ServerPort   int    `json:"serverPort"`
 	ServerWsPath string `json:"serverWsPath"`
-	NodeApiUrl string `json:"nodeApiUrl"`
-	Username  string `json:"username"`
-	Password  string `json:"password"`
-	SocksPort int `json:"socksPort"`
-	HttpPort  int `json:"httpPort"`
-	Token     string `json:"token"`
+	NodeApiUrl   string `json:"nodeApiUrl"`
+	ManagerApiUrl string `json:"managerApiUrl"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	SocksPort    int    `json:"socksPort"`
+	HttpPort     int    `json:"httpPort"`
+	Token        string `json:"token"`
 }
 
 type ConnectResponse struct {
@@ -156,7 +157,10 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		serverName = req.ServerId
 	}
 	
-	managerUrl := req.NodeApiUrl
+	managerUrl := req.ManagerApiUrl
+	if managerUrl == "" {
+		managerUrl = req.NodeApiUrl
+	}
 	
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", serverName, req.ServerAddress, req.ServerPort))
 	
@@ -183,7 +187,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		"-http", fmt.Sprintf(":%d", req.HttpPort),
 		"-username", req.Username,
 		"-password", req.Password,
-		"-tls-skip-verify=true", // 布尔类型 flag 需要值
+		"-tls-skip-verify", // 布尔类型 flag 不需要值
 	)
 	
 	// 捕获输出

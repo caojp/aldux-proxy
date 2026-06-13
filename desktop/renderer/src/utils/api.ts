@@ -19,12 +19,35 @@ api.interceptors.request.use((config) => {
 // 本地 Go 后端 API（仅用于代理连接）
 const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
 
-// 获取滑块验证码（通过 Node Server 代理）
-export async function getSliderCaptcha(nodeApiUrl: string): Promise<SliderCaptcha> {
+// 获取滑块验证码（通过 Node Server 代理，需要认证）
+export async function getSliderCaptcha(nodeApiUrl: string, username?: string, password?: string): Promise<SliderCaptcha> {
   try {
     // 通过 Node Server (8443) 代理访问 Manager 的验证码接口
-    const response = await api.get(`${nodeApiUrl}/api/v1/captcha/slider`);
-    return response.data;
+    // 需要使用 Basic Auth 认证
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    
+    // 如果提供了用户名密码，使用 Basic Auth
+    if (username && password) {
+      const basicAuth = btoa(`${username}:${password}`);
+      headers['Authorization'] = `Basic ${basicAuth}`;
+    }
+    
+    const response = await api.get(`${nodeApiUrl}/api/v1/captcha/slider`, { headers });
+    const data = response.data;
+    
+    // 字段映射：后端返回的字段名称可能与前端期望的不同
+    return {
+      success: data.success || false,
+      captcha_id: data.captcha_id || data.captchaId || '',
+      slider_image: data.slider_image || data.slider || '',
+      background_image: data.background_image || data.background || '',
+      slider_y: data.slider_y || data.sliderY || data.y || 0,
+      slider_width: data.slider_width || data.sliderWidth || data.width || 0,
+      slider_height: data.slider_height || data.sliderHeight || data.height || 0,
+      message: data.message || '',
+    };
   } catch (error: any) {
     console.error('Get captcha error:', error);
     return {

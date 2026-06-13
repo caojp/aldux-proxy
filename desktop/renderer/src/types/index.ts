@@ -42,6 +42,7 @@ export interface AppConfig {
   selectedServer: string;
   autoConnect: boolean;
   managerApiUrl: string;
+  nodeApiUrl: string;
   token?: string;
 }
 
@@ -67,6 +68,7 @@ export interface ConnectRequest {
   serverPort: number;
   serverWsPath: string;
   nodeApiUrl: string;
+  managerApiUrl: string;
   username: string;
   password: string;
   socksPort: number;

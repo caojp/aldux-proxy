@@ -49,7 +49,8 @@ const defaultConfig: AppConfig = {
   httpPort: 8080,
   selectedServer: '',
   autoConnect: false,
-  managerApiUrl: 'https://www.aldus.cn:8443',
+  managerApiUrl: 'http://www.aldus.cn:8090',
+  nodeApiUrl: 'https://www.aldus.cn:8443',
   token: '',
 };
 
