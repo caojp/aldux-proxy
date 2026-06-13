@@ -173,7 +173,7 @@ export const dashboardAPI = {
 // ==================== 滑块验证码 API ====================
 export const captchaAPI = {
   getSlider: () => get<SliderCaptcha>('/api/v1/captcha/slider'),
-  verifySlider: (data: VerifyCaptchaRequest) => post<{ verified: boolean }>('/api/v1/captcha/slider/verify', data),
+  verifySlider: (data: VerifyCaptchaRequest) => post<{ verified: boolean; token?: string; verified_token?: string }>('/api/v1/captcha/slider/verify', data),
 };
 
 // ==================== 限流 API ====================

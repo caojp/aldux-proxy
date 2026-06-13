@@ -147,6 +147,7 @@ export interface LoginRequest {
   password: string;
   captcha_id?: string;
   captcha_slider_x?: number;
+  captcha_token?: string;
   totp_code?: string;
 }
 
