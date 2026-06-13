@@ -298,7 +298,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	
-	// 等待最多 10 秒看是否能成功连接
+	// 等待最多 30 秒看是否能成功连接（国际连接可能需要更长时间）
 	select {
 	case <-connectedChan:
 		clientMutex.Lock()
@@ -323,7 +323,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 			Success: false,
 			Message: errMsg,
 		})
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		// 超时也返回失败
 		clientMutex.Lock()
 		clientCmd = nil

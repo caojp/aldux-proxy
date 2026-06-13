@@ -128,7 +128,7 @@ func (cm *ConnectionManager) Connect(node *NodeInfo) error {
 
 	// 创建WebSocket dialer
 	dialer := websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
+		HandshakeTimeout: 30 * time.Second,
 		TLSClientConfig:  tlsConfig,
 	}
 

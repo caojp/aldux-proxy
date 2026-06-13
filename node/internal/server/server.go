@@ -445,9 +445,12 @@ func (ns *NodeServer) handleManagerProxy(w http.ResponseWriter, r *http.Request)
 	// 构建Manager的地址（假设Manager运行在 8090 端口）
 	managerURL := "http://localhost:8090" + r.URL.Path
 
-	// 如果Manager配置了地址，使用配置的地址
+	// 如果Manager配置了地址，使用配置的地址，但将gRPC端口(50051)替换为HTTP端口(8090)
 	if ns.config.ManagerAddress != "" {
-		managerURL = "http://" + ns.config.ManagerAddress + r.URL.Path
+		managerAddr := ns.config.ManagerAddress
+		// 将gRPC端口50051替换为HTTP API端口8090
+		managerAddr = strings.Replace(managerAddr, ":50051", ":8090", 1)
+		managerURL = "http://" + managerAddr + r.URL.Path
 	}
 
 	// 创建新请求

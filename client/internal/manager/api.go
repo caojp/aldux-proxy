@@ -63,7 +63,7 @@ func NewAPIClient(cfg *config.Config) *APIClient {
 	return &APIClient{
 		config: cfg,
 		httpClient: &http.Client{
-			Timeout:   10 * time.Second,
+			Timeout:   30 * time.Second,
 			Transport: transport,
 		},
 	}
