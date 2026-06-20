@@ -37,15 +37,17 @@ export async function getSliderCaptcha(nodeApiUrl: string, username?: string, pa
     const response = await api.get(`${nodeApiUrl}/api/v1/captcha/slider`, { headers });
     const data = response.data;
     
-    // 字段映射：后端返回的字段名称可能与前端期望的不同
+    // 后端返回格式: { success: true, data: { captcha_id, background, slider, slider_y } }
+    const captchaData = data.data || data;
+    
     return {
-      success: data.success || false,
-      captcha_id: data.captcha_id || data.captchaId || '',
-      slider_image: data.slider_image || data.slider || '',
-      background_image: data.background_image || data.background || '',
-      slider_y: data.slider_y || data.sliderY || data.y || 0,
-      slider_width: data.slider_width || data.sliderWidth || data.width || 0,
-      slider_height: data.slider_height || data.sliderHeight || data.height || 0,
+      success: data.success !== false,
+      captcha_id: captchaData.captcha_id || captchaData.captchaId || '',
+      slider_image: captchaData.slider || captchaData.slider_image || '',
+      background_image: captchaData.background || captchaData.background_image || '',
+      slider_y: captchaData.slider_y || captchaData.sliderY || captchaData.y || 0,
+      slider_width: captchaData.slider_width || captchaData.sliderWidth || captchaData.width || 0,
+      slider_height: captchaData.slider_height || captchaData.sliderHeight || captchaData.height || 0,
       message: data.message || '',
     };
   } catch (error: any) {

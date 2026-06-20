@@ -29,79 +29,52 @@ export default function Login() {
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
-  // 加载验证码（需要用户名密码认证）
+  const createMockCaptcha = () => {
+    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iI2U0ZTZlOCIvPjxyZWN0IHg9IjE1MCIgeT0iMzAiIHdpZHRoPSI2MCIgaGVpZ2h0PSI0MCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjUpIi8+PHJlY3QgeD0iMTgwIiB5PSIzMCIgd2lkdGg9IjIwIiBoZWlnaHQ9IjQwIiBmaWxsPSIjMDBjZmZmIi8+PC9zdmc+';
+    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHJlY3QgeD0iMTAiIHk9IjMiIHdpZHRoPSIyMCIgaGVpZ2h0PSIzMCIgZmlsbD0iI2ZmYy4iLz48L3N2Zz4=';
+    return {
+      success: true,
+      captcha_id: 'mock-captcha',
+      slider_image: sliderImage,
+      background_image: bgImage,
+      slider_y: 17,
+      slider_width: 40,
+      slider_height: 36,
+    };
+  };
+
   const loadCaptcha = async () => {
-    // 如果没有输入用户名密码，使用本地模拟验证码
-    if (!username || !password) {
-      console.log('Username or password not provided, using local captcha');
-      const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
-      const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
-      setCaptcha({
-        success: true,
-        captcha_id: 'mock-captcha',
-        slider_image: sliderImage,
-        background_image: bgImage,
-        slider_y: 32,
-        slider_width: 40,
-        slider_height: 36,
-      });
-      return;
-    }
-    
     setCaptchaLoading(true);
     setIsCaptchaVerified(false);
     setSliderX(0);
+
+    if (!username || !password) {
+      console.log('Username or password not provided, using local captcha');
+      setCaptcha(createMockCaptcha());
+      setCaptchaLoading(false);
+      return;
+    }
+
     try {
-      // 使用 Basic Auth 认证获取验证码
       const result = await getSliderCaptcha(nodeApiUrl, username, password);
-      if (result.success) {
+      console.log('Captcha API result:', result);
+      
+      if (result.success && result.background_image && result.slider_image) {
         setCaptcha(result);
       } else {
-        // 服务器不可用时使用本地模拟验证
-        console.log('Server unavailable, using local captcha:', result.message);
-        const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
-        const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
-        setCaptcha({
-          success: true,
-          captcha_id: 'mock-captcha',
-          slider_image: sliderImage,
-          background_image: bgImage,
-          slider_y: 32,
-          slider_width: 40,
-          slider_height: 36,
-        });
+        console.log('Server returned invalid data, using local captcha:', result.message);
+        setCaptcha(createMockCaptcha());
       }
     } catch (err: any) {
-      // 网络错误时使用本地模拟验证
-      console.log('Network error, using local captcha:', err.message);
-      setCaptcha({
-        success: true,
-        captcha_id: 'mock-captcha',
-        slider_image: '',
-        background_image: '',
-        slider_y: 15,
-        slider_width: 40,
-        slider_height: 36,
-      });
+      console.error('Captcha API error:', err);
+      setCaptcha(createMockCaptcha());
     } finally {
       setCaptchaLoading(false);
     }
   };
 
-  // 初始化时加载本地模拟验证码（不请求服务器）
   useEffect(() => {
-    // 初始加载本地模拟验证码，不发送请求
-    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjMpIi8+PHBhdGggZD0iTTIwMCA1MGEzMCAzMCAwIDEgMCA2MCAwYTMwIDMwIDAgMCAwLTYwIDB6IiBmaWxsPSJyZ2JhKDI1NSwgMjU1LCAyNTUsIDAuNSkiLz48L3N2Zz4=';
-    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHBhdGggZD0iTTAgMTggdjBjMC0xLjEwNC44OTYtMiAyLTJoMThjMS4xMDQgMCAyIC44OTYgMiAyIDAgMS4xMDQtLjg5NiAyLTIgMmMtMS4xMDQgMC0yLS44OTYtMi0yeiIvPjwvc3ZnPg==';
-    setCaptcha({
-      success: true,
-      captcha_id: 'mock-captcha',
-      slider_image: sliderImage,
-      background_image: bgImage,
-      slider_y: 32,
-      slider_width: 40,
-      slider_height: 36,
-    });
+    setCaptcha(createMockCaptcha());
   }, []);
 
   // 滑块拖动开始
@@ -377,11 +350,19 @@ export default function Login() {
                         </div>
                       </div>
                     )}
-                    {/* 滑块缺口示意 */}
-                    <div 
-                      className="absolute w-10 h-9 bg-white/10 border-2 border-white/20 rounded"
-                      style={{ left: '60%', top: '50%', transform: 'translate(-50%, -50%)' }}
-                    />
+                    {captcha?.slider_image && captcha?.slider_y !== undefined && (
+                      <img
+                        src={captcha.slider_image}
+                        alt="Slider"
+                        className="absolute pointer-events-none transition-all"
+                        style={{
+                          left: `${sliderX}px`,
+                          top: `${captcha.slider_y}px`,
+                          width: `${captcha.slider_width || 50}px`,
+                          height: `${captcha.slider_height || 50}px`,
+                        }}
+                      />
+                    )}
                   </div>
 
                   {/* 滑块 */}

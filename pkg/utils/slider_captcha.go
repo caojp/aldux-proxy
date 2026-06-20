@@ -12,6 +12,9 @@ import (
 	"math/big"
 	"sync"
 	"time"
+
+	_ "image/jpeg"
+	_ "image/png"
 )
 
 const (
@@ -92,28 +95,192 @@ type CaptchaResponse struct {
 	SliderY    int    `json:"slider_y"`
 }
 
+// generateVibrantColor 生成鲜艳的颜色
+func generateVibrantColor() color.RGBA {
+	// 选择一个随机色调，然后生成高饱和度和适中亮度的颜色
+	hue, _ := rand.Int(rand.Reader, big.NewInt(360))
+	h := float64(hue.Int64())
+
+	// 高饱和度 (70-100%)
+	satVal, _ := rand.Int(rand.Reader, big.NewInt(30))
+	s := float64(satVal.Int64() + 70) / 100.0
+
+	// 适中亮度 (50-80%)
+	lightVal, _ := rand.Int(rand.Reader, big.NewInt(30))
+	l := float64(lightVal.Int64() + 50) / 100.0
+
+	return hslToRgb(h, s, l)
+}
+
+// blendColors 混合两个颜色
+func blendColors(c1, c2 color.RGBA, ratio float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(c1.R) * (1 - ratio) + float64(c2.R) * ratio),
+		G: uint8(float64(c1.G) * (1 - ratio) + float64(c2.G) * ratio),
+		B: uint8(float64(c1.B) * (1 - ratio) + float64(c2.B) * ratio),
+		A: 255,
+	}
+}
+
+// generateTransparentColor 生成半透明装饰色
+func generateTransparentColor() color.RGBA {
+	r, _ := rand.Int(rand.Reader, big.NewInt(256))
+	g, _ := rand.Int(rand.Reader, big.NewInt(256))
+	b, _ := rand.Int(rand.Reader, big.NewInt(256))
+	alpha, _ := rand.Int(rand.Reader, big.NewInt(80))
+	return color.RGBA{uint8(r.Int64()), uint8(g.Int64()), uint8(b.Int64()), uint8(alpha.Int64() + 30)}
+}
+
+// hslToRgb HSL转RGB
+func hslToRgb(h, s, l float64) color.RGBA {
+	c := (1 - math.Abs(2*l-1)) * s
+	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
+	m := l - c/2
+
+	var r, g, b float64
+	switch {
+	case h < 60:
+		r, g, b = c, x, 0
+	case h < 120:
+		r, g, b = x, c, 0
+	case h < 180:
+		r, g, b = 0, c, x
+	case h < 240:
+		r, g, b = 0, x, c
+	case h < 300:
+		r, g, b = x, 0, c
+	default:
+		r, g, b = c, 0, x
+	}
+
+	return color.RGBA{
+		R: uint8((r + m) * 255),
+		G: uint8((g + m) * 255),
+		B: uint8((b + m) * 255),
+		A: 255,
+	}
+}
+
+// drawRectangle 绘制矩形
+func drawRectangle(img *image.RGBA, x, y, w, h int, c color.RGBA) {
+	for dy := 0; dy < h; dy++ {
+		for dx := 0; dx < w; dx++ {
+			px := x + dx
+			py := y + dy
+			if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
+				// 混合颜色实现半透明效果
+				orig := img.At(px, py).(color.RGBA)
+				alphaRatio := float64(c.A) / 255.0
+				newColor := color.RGBA{
+					R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
+					G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
+					B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
+					A: 255,
+				}
+				img.Set(px, py, newColor)
+			}
+		}
+	}
+}
+
+// drawTriangle 绘制三角形
+func drawTriangle(img *image.RGBA, x, y, size int, c color.RGBA) {
+	for dy := 0; dy < size; dy++ {
+		width := dy * 2
+		startX := x - width/2
+		for dx := 0; dx < width; dx++ {
+			px := startX + dx
+			py := y + dy
+			if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
+				orig := img.At(px, py).(color.RGBA)
+				alphaRatio := float64(c.A) / 255.0
+				newColor := color.RGBA{
+					R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
+					G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
+					B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
+					A: 255,
+				}
+				img.Set(px, py, newColor)
+			}
+		}
+	}
+}
+
+// drawLine 绘制线条
+func drawLine(img *image.RGBA, x, y, length int, c color.RGBA) {
+	angle, _ := rand.Int(rand.Reader, big.NewInt(360))
+	radians := float64(angle.Int64()) * math.Pi / 180.0
+
+	for i := 0; i < length; i++ {
+		px := int(float64(x) + float64(i)*math.Cos(radians))
+		py := int(float64(y) + float64(i)*math.Sin(radians))
+		if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
+			orig := img.At(px, py).(color.RGBA)
+			alphaRatio := float64(c.A) / 255.0
+			newColor := color.RGBA{
+				R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
+				G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
+				B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
+				A: 255,
+			}
+			img.Set(px, py, newColor)
+		}
+	}
+}
+
 func GenerateSliderCaptcha() (*CaptchaResponse, error) {
 	bgImg := image.NewRGBA(image.Rect(0, 0, CaptchaWidth, CaptchaHeight))
 
-	randColor := func() color.RGBA {
-		r, _ := rand.Int(rand.Reader, big.NewInt(155))
-		g, _ := rand.Int(rand.Reader, big.NewInt(155))
-		b, _ := rand.Int(rand.Reader, big.NewInt(155))
-		return color.RGBA{uint8(r.Int64() + 100), uint8(g.Int64() + 100), uint8(b.Int64() + 100), 255}
-	}
+	// 生成渐变背景 - 使用两种随机鲜艳颜色创建对角线渐变
+	color1 := generateVibrantColor()
+	color2 := generateVibrantColor()
 
 	for y := 0; y < CaptchaHeight; y++ {
 		for x := 0; x < CaptchaWidth; x++ {
-			bgImg.Set(x, y, randColor())
+			// 对角线渐变
+			ratio := float64(x+y) / float64(CaptchaWidth+CaptchaHeight)
+			c := blendColors(color1, color2, ratio)
+			bgImg.Set(x, y, c)
 		}
 	}
 
-	for i := 0; i < 30; i++ {
+	// 添加装饰性图案 - 多样化形状
+	for i := 0; i < 40; i++ {
 		x, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth)))
 		y, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaHeight)))
-		r, _ := rand.Int(rand.Reader, big.NewInt(20))
-		c := randColor()
-		drawCircle(bgImg, int(x.Int64()), int(y.Int64()), int(r.Int64()), c)
+		size, _ := rand.Int(rand.Reader, big.NewInt(25))
+		shapeType, _ := rand.Int(rand.Reader, big.NewInt(4))
+
+		c := generateTransparentColor()
+		switch shapeType.Int64() {
+		case 0:
+			drawCircle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+5, c)
+		case 1:
+			drawRectangle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+10, int(size.Int64())+10, c)
+		case 2:
+			drawTriangle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+8, c)
+		case 3:
+			drawLine(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+20, c)
+		}
+	}
+
+	// 添加噪点纹理增强真实感
+	for i := 0; i < 300; i++ {
+		x, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth)))
+		y, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaHeight)))
+		grayVal, _ := rand.Int(rand.Reader, big.NewInt(60))
+		gray := uint8(grayVal.Int64() + 100)
+		alpha, _ := rand.Int(rand.Reader, big.NewInt(40))
+		c := color.RGBA{gray, gray, gray, uint8(alpha.Int64() + 20)}
+		orig := bgImg.At(int(x.Int64()), int(y.Int64())).(color.RGBA)
+		alphaRatio := float64(c.A) / 255.0
+		newColor := color.RGBA{
+			R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
+			G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
+			B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
+			A: 255,
+		}
+		bgImg.Set(int(x.Int64()), int(y.Int64()), newColor)
 	}
 
 	sliderX, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth-BlockSize-50)))
@@ -133,18 +300,20 @@ func GenerateSliderCaptcha() (*CaptchaResponse, error) {
 		}
 	}
 
+	// 在背景图上绘制拼图块缺口阴影
 	for y := 0; y < BlockSize; y++ {
 		for x := 0; x < BlockSize; x++ {
 			if mask.At(x, y) {
-				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.RGBA{0, 0, 0, 180})
+				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.RGBA{40, 40, 40, 200})
 			}
 		}
 	}
 
+	// 绘制拼图块缺口边框
 	for y := 0; y < BlockSize; y++ {
 		for x := 0; x < BlockSize; x++ {
 			if isBorder(x, y, BlockSize, BorderSize) && mask.At(x, y) {
-				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.White)
+				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.RGBA{255, 255, 255, 255})
 			}
 		}
 	}
@@ -205,9 +374,9 @@ func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 	}
 
 	captcha.Verified = true
-	
+
 	token := generateVerifyToken(req.CaptchaID)
-	
+
 	// 验证成功后立即移除验证码，避免重复使用
 	captchaStore.remove(req.CaptchaID)
 
@@ -309,7 +478,15 @@ func drawCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
 				px := cx + x
 				py := cy + y
 				if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
-					img.Set(px, py, c)
+					orig := img.At(px, py).(color.RGBA)
+					alphaRatio := float64(c.A) / 255.0
+					newColor := color.RGBA{
+						R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
+						G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
+						B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
+						A: 255,
+					}
+					img.Set(px, py, newColor)
 				}
 			}
 		}
