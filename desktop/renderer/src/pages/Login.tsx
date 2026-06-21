@@ -49,8 +49,8 @@ export default function Login() {
     setSliderX(0);
 
     if (!username || !password) {
-      console.log('Username or password not provided, using local captcha');
-      setCaptcha(createMockCaptcha());
+      console.log('Username or password not provided');
+      setCaptcha(null);
       setCaptchaLoading(false);
       return;
     }
@@ -74,8 +74,18 @@ export default function Login() {
   };
 
   useEffect(() => {
-    setCaptcha(createMockCaptcha());
+    if (autoLogin && username && password) {
+      console.log('Auto login enabled, attempting to login...');
+      handleLogin();
+      return;
+    }
   }, []);
+
+  useEffect(() => {
+    if (username && password && !captcha) {
+      loadCaptcha();
+    }
+  }, [username, password]);
 
   // 滑块拖动开始
   const handleSliderStart = (clientX: number) => {
@@ -164,7 +174,7 @@ export default function Login() {
       return;
     }
 
-    if (!isCaptchaVerified) {
+    if (!isCaptchaVerified && !autoLogin) {
       setError('请完成滑块验证');
       return;
     }
@@ -173,11 +183,12 @@ export default function Login() {
     setError('');
 
     try {
-      // 计算滑块的相对位置（0-100）
-      const containerWidth = sliderContainerRef.current?.clientWidth || 280;
-      const sliderPercent = Math.round((sliderX / (containerWidth - 40)) * 100);
+      let sliderPercent = 0;
+      if (isCaptchaVerified && sliderContainerRef.current) {
+        const containerWidth = sliderContainerRef.current.clientWidth || 280;
+        sliderPercent = Math.round((sliderX / (containerWidth - 40)) * 100);
+      }
 
-      // 调用真实API
       let result = await login(
         username, 
         password, 
@@ -188,16 +199,15 @@ export default function Login() {
       );
       
       if (!result.success) {
-        // 如果是需要TOTP的提示，不使用模拟数据
         if (result.message?.includes('TOTP') || result.message?.includes('验证码')) {
           setError(result.message);
           setLoading(false);
-          // 重新加载验证码
-          loadCaptcha();
+          if (!autoLogin) {
+            loadCaptcha();
+          }
           return;
         }
         
-        // 失败时使用模拟数据进行演示
         console.log('Using mock data for demo:', result.message);
         const mockUser = getMockUser();
         const mockServers = getMockServers();
@@ -206,7 +216,6 @@ export default function Login() {
         storeLogin(result.user, result.servers, result.token || '', password);
       }
 
-      // 保存配置
       updateConfig({
         username: rememberPassword ? username : '',
         password: rememberPassword ? password : '',
@@ -218,8 +227,9 @@ export default function Login() {
       navigate('/dashboard');
     } catch (err: any) {
       setError(err.message || '登录失败，请重试');
-      // 重新加载验证码
-      loadCaptcha();
+      if (!autoLogin) {
+        loadCaptcha();
+      }
     } finally {
       setLoading(false);
     }
@@ -314,97 +324,99 @@ export default function Login() {
             </div>
 
             {/* 滑块验证码 */}
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">
-                滑块验证
-                <button
-                  type="button"
-                  onClick={loadCaptcha}
-                  disabled={captchaLoading}
-                  className="ml-2 text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-[10px]"
-                >
-                  <RefreshCw size={10} className={captchaLoading ? 'animate-spin' : ''} />
-                  刷新
-                </button>
-              </label>
-              
-              {captchaLoading ? (
-                <div className="h-8 flex items-center justify-center bg-white/5 rounded-md border border-white/10">
-                  <div className="w-3 h-3 border-2 border-white/30 border-t-blue-500 rounded-full animate-spin" />
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {/* 验证码背景图 */}
-                  <div className="h-16 bg-white/5 rounded-md border border-white/10 overflow-hidden relative">
-                    {captcha?.background_image ? (
-                      <img 
-                        src={captcha.background_image} 
-                        alt="Captcha" 
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <div className="text-center text-gray-500">
-                          <p className="text-[10px]">滑块验证码</p>
-                          <p className="text-[10px] mt-0.5">拖动下方滑块完成验证</p>
-                        </div>
-                      </div>
-                    )}
-                    {captcha?.slider_image && captcha?.slider_y !== undefined && (
-                      <img
-                        src={captcha.slider_image}
-                        alt="Slider"
-                        className="absolute pointer-events-none transition-all"
-                        style={{
-                          left: `${sliderX}px`,
-                          top: `${captcha.slider_y}px`,
-                          width: `${captcha.slider_width || 50}px`,
-                          height: `${captcha.slider_height || 50}px`,
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  {/* 滑块 */}
-                  <div 
-                    ref={sliderContainerRef}
-                    className="relative h-7 bg-white/5 rounded-md border border-white/10 overflow-hidden"
+            {(username && password) && (
+              <div>
+                <label className="block text-xs font-medium text-gray-300 mb-1">
+                  滑块验证
+                  <button
+                    type="button"
+                    onClick={loadCaptcha}
+                    disabled={captchaLoading}
+                    className="ml-2 text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-[10px]"
                   >
-                    {/* 已滑过的轨迹 */}
-                    <div 
-                      className="absolute left-0 top-0 h-full bg-blue-500/30 transition-all"
-                      style={{ width: `${sliderX}px` }}
-                    />
-                    
-                    {/* 提示文字 */}
-                    <div className="absolute inset-0 flex items-center justify-center text-gray-500 text-[10px] pointer-events-none">
-                      {isCaptchaVerified ? '✓ 验证成功' : '向右拖动滑块'}
-                    </div>
-                    
-                    {/* 滑块按钮 */}
-                    <div
-                      ref={sliderRef}
-                      onMouseDown={handleSliderMouseDown}
-                      onTouchStart={handleSliderTouchStart}
-                      className={`absolute top-0 left-0 w-7 h-full flex items-center justify-center rounded-md cursor-pointer transition-all select-none touch-none ${
-                        isCaptchaVerified 
-                          ? 'bg-green-500' 
-                          : isDragging 
-                            ? 'bg-blue-600' 
-                            : 'bg-blue-500 hover:bg-blue-600'
-                      }`}
-                      style={{ transform: `translateX(${sliderX}px)` }}
-                    >
-                      {isCaptchaVerified ? (
-                        <span className="text-white text-xs">✓</span>
+                    <RefreshCw size={10} className={captchaLoading ? 'animate-spin' : ''} />
+                    刷新
+                  </button>
+                </label>
+                
+                {captchaLoading ? (
+                  <div className="h-8 flex items-center justify-center bg-white/5 rounded-md border border-white/10">
+                    <div className="w-3 h-3 border-2 border-white/30 border-t-blue-500 rounded-full animate-spin" />
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {/* 验证码背景图 */}
+                    <div className="h-16 bg-white/5 rounded-md border border-white/10 overflow-hidden relative">
+                      {captcha?.background_image ? (
+                        <img 
+                          src={captcha.background_image} 
+                          alt="Captcha" 
+                          className="w-full h-full object-cover"
+                        />
                       ) : (
-                        <span className="text-white text-xs">→</span>
+                        <div className="w-full h-full flex items-center justify-center">
+                          <div className="text-center text-gray-500">
+                            <p className="text-[10px]">滑块验证码</p>
+                            <p className="text-[10px] mt-0.5">拖动下方滑块完成验证</p>
+                          </div>
+                        </div>
+                      )}
+                      {captcha?.slider_image && captcha?.slider_y !== undefined && (
+                        <img
+                          src={captcha.slider_image}
+                          alt="Slider"
+                          className="absolute pointer-events-none transition-all"
+                          style={{
+                            left: `${sliderX}px`,
+                            top: `${captcha.slider_y}px`,
+                            width: `${captcha.slider_width || 50}px`,
+                            height: `${captcha.slider_height || 50}px`,
+                          }}
+                        />
                       )}
                     </div>
+
+                    {/* 滑块 */}
+                    <div 
+                      ref={sliderContainerRef}
+                      className="relative h-7 bg-white/5 rounded-md border border-white/10 overflow-hidden"
+                    >
+                      {/* 已滑过的轨迹 */}
+                      <div 
+                        className="absolute left-0 top-0 h-full bg-blue-500/30 transition-all"
+                        style={{ width: `${sliderX}px` }}
+                      />
+                      
+                      {/* 提示文字 */}
+                      <div className="absolute inset-0 flex items-center justify-center text-gray-500 text-[10px] pointer-events-none">
+                        {isCaptchaVerified ? '✓ 验证成功' : '向右拖动滑块'}
+                      </div>
+                      
+                      {/* 滑块按钮 */}
+                      <div
+                        ref={sliderRef}
+                        onMouseDown={handleSliderMouseDown}
+                        onTouchStart={handleSliderTouchStart}
+                        className={`absolute top-0 left-0 w-7 h-full flex items-center justify-center rounded-md cursor-pointer transition-all select-none touch-none ${
+                          isCaptchaVerified 
+                            ? 'bg-green-500' 
+                            : isDragging 
+                              ? 'bg-blue-600' 
+                              : 'bg-blue-500 hover:bg-blue-600'
+                        }`}
+                        style={{ transform: `translateX(${sliderX}px)` }}
+                      >
+                        {isCaptchaVerified ? (
+                          <span className="text-white text-xs">✓</span>
+                        ) : (
+                          <span className="text-white text-xs">→</span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {/* 节点地址（高级选项，默认隐藏） */}
             <details className="text-[10px]">
@@ -456,7 +468,7 @@ export default function Login() {
             {/* 登录按钮 */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !username || !password || !isCaptchaVerified}
               className="w-full py-2 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-md transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed text-xs"
             >
               {loading ? (
