@@ -23,7 +23,7 @@ const (
 	BlockSize          = 50
 	BorderSize         = 2
 	CaptchaExpireTime  = 5 * time.Minute
-	MaxVerifyDeviation = 5
+	MaxVerifyDeviation = 15 // 增加验证偏差，适应前端滑块按钮宽度
 )
 
 type SliderCaptcha struct {

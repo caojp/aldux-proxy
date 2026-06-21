@@ -341,8 +341,8 @@ export default function Login() {
 
             {/* 滑块验证码 */}
             {(username && password) && (
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">
+              <div className="w-full">
+                <label className="block text-xs font-medium text-gray-300 mb-2">
                   滑块验证
                   <button
                     type="button"
@@ -356,28 +356,28 @@ export default function Login() {
                 </label>
                 
                 {captchaLoading ? (
-                  <div className="h-8 flex items-center justify-center bg-white/5 rounded-md border border-white/10">
+                  <div className="h-8 flex items-center justify-center bg-white/5 rounded-lg border border-white/10">
                     <div className="w-3 h-3 border-2 border-white/30 border-t-blue-500 rounded-full animate-spin" />
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
-                    {/* 验证码背景图 - 固定宽度320px与后端生成尺寸一致 */}
+                  <div className="space-y-2">
+                    {/* 验证码背景图 - 使用容器宽度的100% */}
                     <div 
-                      className="bg-white/5 rounded-md border border-white/10 overflow-hidden relative" 
-                      style={{ width: '320px', height: '160px' }}
+                      className="bg-white/5 rounded-lg border border-white/10 overflow-hidden relative shadow-inner" 
+                      style={{ aspectRatio: '2/1' }}
                     >
                       {captcha?.background_image ? (
                         <img 
                           src={captcha.background_image} 
                           alt="Captcha" 
                           className="w-full h-full"
-                          style={{ objectFit: 'none' }}
+                          style={{ objectFit: 'cover' }}
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
+                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-blue-900/30 to-purple-900/30">
                           <div className="text-center text-gray-500">
-                            <p className="text-[10px]">滑块验证码</p>
-                            <p className="text-[10px] mt-0.5">拖动下方滑块完成验证</p>
+                            <p className="text-xs">滑块验证码</p>
+                            <p className="text-xs mt-1">拖动下方滑块完成验证</p>
                           </div>
                         </div>
                       )}
@@ -387,7 +387,7 @@ export default function Login() {
                           alt="Slider"
                           className="absolute pointer-events-none transition-all"
                           style={{
-                            left: `${sliderX}px`,
+                            left: `${sliderX + (28 - (captcha.slider_width || 50)) / 2}px`,
                             top: `${captcha.slider_y}px`,
                             width: `${captcha.slider_width || 50}px`,
                             height: `${captcha.slider_height || 50}px`,
@@ -396,21 +396,24 @@ export default function Login() {
                       )}
                     </div>
 
-                    {/* 滑块 - 宽度固定与背景图一致 */}
+                    {/* 滑块 */}
                     <div 
                       ref={sliderContainerRef}
-                      className="relative h-7 bg-white/5 rounded-md border border-white/10 overflow-hidden"
-                      style={{ width: '320px' }}
+                      className="relative h-9 bg-gradient-to-r from-gray-800/50 to-gray-700/50 rounded-lg border border-white/10 overflow-hidden shadow-inner"
                     >
                       {/* 已滑过的轨迹 */}
                       <div 
-                        className="absolute left-0 top-0 h-full bg-blue-500/30 transition-all"
+                        className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500/50 to-purple-500/50 transition-all"
                         style={{ width: `${sliderX}px` }}
                       />
                       
                       {/* 提示文字 */}
-                      <div className="absolute inset-0 flex items-center justify-center text-gray-500 text-[10px] pointer-events-none">
-                        {isCaptchaVerified ? '✓ 验证成功' : '向右拖动滑块'}
+                      <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-xs pointer-events-none">
+                        {isCaptchaVerified ? (
+                          <span className="text-green-400 flex items-center gap-1">
+                            <Check size={12} /> 验证成功
+                          </span>
+                        ) : isDragging ? '松开完成验证' : '向右拖动滑块'}
                       </div>
                       
                       {/* 滑块按钮 */}
@@ -418,19 +421,21 @@ export default function Login() {
                         ref={sliderRef}
                         onMouseDown={handleSliderMouseDown}
                         onTouchStart={handleSliderTouchStart}
-                        className={`absolute top-0 left-0 w-7 h-full flex items-center justify-center rounded-md cursor-pointer transition-all select-none touch-none ${
+                        className={`absolute top-0 left-0 w-9 h-full flex items-center justify-center rounded-lg cursor-pointer transition-all select-none touch-none shadow-lg ${
                           isCaptchaVerified 
-                            ? 'bg-green-500' 
+                            ? 'bg-gradient-to-r from-green-500 to-green-400' 
                             : isDragging 
-                              ? 'bg-blue-600' 
-                              : 'bg-blue-500 hover:bg-blue-600'
+                              ? 'bg-gradient-to-r from-blue-500 to-blue-400 scale-105' 
+                              : 'bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400'
                         }`}
                         style={{ transform: `translateX(${sliderX}px)` }}
                       >
                         {isCaptchaVerified ? (
-                          <span className="text-white text-xs">✓</span>
+                          <Check size={16} className="text-white" />
                         ) : (
-                          <span className="text-white text-xs">→</span>
+                          <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" />
+                          </svg>
                         )}
                       </div>
                     </div>
