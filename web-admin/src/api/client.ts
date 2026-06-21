@@ -1,4 +1,4 @@
-import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse } from '@/types';
+import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -98,13 +98,8 @@ export function del<T>(endpoint: string): Promise<ApiResponse<T>> {
 
 // ==================== 认证 API ====================
 
-export interface LoginData {
-  username: string;
-  password: string;
-}
-
 export const authAPI = {
-  login: (data: LoginData) => post<LoginResponse>('/api/v1/auth/login', data),
+  login: (data: LoginRequest) => post<LoginResponse>('/api/v1/auth/login', data),
   logout: () => post<void>('/api/v1/auth/logout'),
   refreshToken: () => post<{ token: string; expires_at: number }>('/api/v1/auth/refresh'),
 };

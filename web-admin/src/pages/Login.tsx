@@ -10,9 +10,9 @@ export function Login() {
   const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [captchaId, setCaptchaId] = useState('');
-  const [captchaSliderX, setCaptchaSliderX] = useState(0);
   const [captchaToken, setCaptchaToken] = useState('');
   const [captchaVerified, setCaptchaVerified] = useState(false);
+  const [captchaLoaded, setCaptchaLoaded] = useState(false);
   const { login, isLoading, error, isAuthenticated, clearError } = useAuthStore();
   const navigate = useNavigate();
 
@@ -26,6 +26,12 @@ export function Login() {
     return () => clearError();
   }, [clearError]);
 
+  useEffect(() => {
+    if (username && password && !captchaLoaded) {
+      setCaptchaLoaded(true);
+    }
+  }, [username, password, captchaLoaded]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username || !password) return;
@@ -38,7 +44,6 @@ export function Login() {
       username, 
       password, 
       captcha_id: captchaId, 
-      captcha_slider_x: captchaSliderX,
       captcha_token: captchaToken,
       totp_code: totpCode
     });
@@ -49,7 +54,6 @@ export function Login() {
 
   const handleCaptchaSuccess = (id: string, sliderX: number, token: string) => {
     setCaptchaId(id);
-    setCaptchaSliderX(sliderX);
     setCaptchaToken(token);
     setCaptchaVerified(true);
   };
@@ -57,7 +61,6 @@ export function Login() {
   const handleCaptchaRefresh = () => {
     setCaptchaVerified(false);
     setCaptchaId('');
-    setCaptchaSliderX(0);
     setCaptchaToken('');
   };
 
@@ -147,13 +150,15 @@ export function Login() {
             </div>
 
             {/* Slider Captcha */}
-            <div className="flex justify-center">
-              <SliderCaptcha
-                onSuccess={handleCaptchaSuccess}
-                onRefresh={handleCaptchaRefresh}
-                onFail={handleCaptchaRefresh}
-              />
-            </div>
+            {captchaLoaded && (
+              <div className="flex justify-center">
+                <SliderCaptcha
+                  onSuccess={handleCaptchaSuccess}
+                  onRefresh={handleCaptchaRefresh}
+                  onFail={handleCaptchaRefresh}
+                />
+              </div>
+            )}
 
             {/* Error Message */}
             {error && (
