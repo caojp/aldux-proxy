@@ -43,8 +43,8 @@ interface AppState {
 const defaultConfig: AppConfig = {
   username: '',
   password: '',
-  rememberPassword: false,
-  autoLogin: false,
+  rememberPassword: true,
+  autoLogin: true,
   socksPort: 1080,
   httpPort: 8080,
   selectedServer: '',

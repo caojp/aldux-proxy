@@ -2,8 +2,10 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle } from 'lucide-react';
 import { useAppStore } from '../store';
-import { login, getSliderCaptcha, getMockServers, getMockUser } from '../utils/api';
+import { login, getSliderCaptcha, verifySliderCaptcha, getMockServers, getMockUser } from '../utils/api';
 import type { SliderCaptcha } from '../types';
+
+const CaptchaWidth = 320;
 
 export default function Login() {
   const navigate = useNavigate();
@@ -18,6 +20,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [totpCode, setTotpCode] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
   
   // 滑块验证码状态
   const [captcha, setCaptcha] = useState<SliderCaptcha | null>(null);
@@ -151,18 +154,37 @@ export default function Login() {
     };
   }, [isDragging, sliderStartX]);
 
-  // 滑块释放时验证
+  // 滑块释放时验证 - 调用后端验证接口
   useEffect(() => {
-    if (!isDragging && sliderX > 0 && sliderContainerRef.current && !isCaptchaVerified) {
-      const containerRect = sliderContainerRef.current.getBoundingClientRect();
-      const maxX = containerRect.width - 40;
-      const threshold = maxX * 0.8;
-      
-      if (sliderX >= threshold) {
-        setIsCaptchaVerified(true);
-      } else {
-        setSliderX(0);
+    const doVerify = async () => {
+      if (!isDragging && sliderX > 0 && sliderContainerRef.current && !isCaptchaVerified && captcha) {
+        const containerWidth = sliderContainerRef.current.clientWidth;
+        const maxX = containerWidth - 40;
+        
+        if (sliderX < maxX * 0.2) {
+          setSliderX(0);
+          return;
+        }
+
+        const actualSliderX = Math.round((sliderX / maxX) * CaptchaWidth);
+        
+        const result = await verifySliderCaptcha(nodeApiUrl, captcha.captcha_id, actualSliderX);
+        console.log('Captcha verify result:', result);
+        
+        if (result.success) {
+          setIsCaptchaVerified(true);
+          setCaptchaToken(result.token || '');
+          setError('');
+        } else {
+          setError(result.message || '验证失败，请重试');
+          setSliderX(0);
+          setTimeout(() => setError(''), 2000);
+        }
       }
+    };
+    
+    if (!isDragging) {
+      doVerify();
     }
   }, [isDragging]);
 
@@ -183,18 +205,12 @@ export default function Login() {
     setError('');
 
     try {
-      let sliderPercent = 0;
-      if (isCaptchaVerified && sliderContainerRef.current) {
-        const containerWidth = sliderContainerRef.current.clientWidth || 280;
-        sliderPercent = Math.round((sliderX / (containerWidth - 40)) * 100);
-      }
-
       let result = await login(
         username, 
         password, 
         nodeApiUrl,
         captcha?.captcha_id || '',
-        sliderPercent,
+        captchaToken || '',
         totpCode || undefined
       );
       
@@ -345,8 +361,8 @@ export default function Login() {
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {/* 验证码背景图 */}
-                    <div className="h-16 bg-white/5 rounded-md border border-white/10 overflow-hidden relative">
+                    {/* 验证码背景图 - 保持2:1宽高比 */}
+                    <div className="bg-white/5 rounded-md border border-white/10 overflow-hidden relative" style={{ aspectRatio: '2/1' }}>
                       {captcha?.background_image ? (
                         <img 
                           src={captcha.background_image} 

@@ -19,6 +19,28 @@ api.interceptors.request.use((config) => {
 // 本地 Go 后端 API（仅用于代理连接）
 const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
 
+// 验证滑块位置（通过 Node Server 代理）
+export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string, sliderX: number): Promise<{ success: boolean; token?: string; message?: string }> {
+  try {
+    const response = await api.post(`${nodeApiUrl}/api/v1/captcha/slider/verify`, {
+      captcha_id: captchaId,
+      slider_x: sliderX,
+    });
+    const data = response.data;
+    return {
+      success: data.success === true,
+      token: data.data?.token || '',
+      message: data.message || '',
+    };
+  } catch (error: any) {
+    console.error('Verify captcha error:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || error.message || '验证失败',
+    };
+  }
+}
+
 // 获取滑块验证码（通过 Node Server 代理，需要认证）
 export async function getSliderCaptcha(nodeApiUrl: string, username?: string, password?: string): Promise<SliderCaptcha> {
   try {
@@ -71,7 +93,7 @@ export async function login(
   password: string,
   nodeApiUrl: string,
   captchaId: string,
-  captchaSliderX: number,
+  captchaToken: string,
   totpCode?: string
 ): Promise<LoginResponse> {
   try {
@@ -79,7 +101,7 @@ export async function login(
       username,
       password,
       captcha_id: captchaId,
-      captcha_slider_x: captchaSliderX,
+      captcha_token: captchaToken,
       totp_code: totpCode,
     });
     return response.data;

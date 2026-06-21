@@ -27,6 +27,8 @@ export default function Settings() {
   const [systemProxySupported, setSystemProxySupported] = useState(true);
   const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
   const [systemProxyLoading, setSystemProxyLoading] = useState(false);
+  const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
+  const [autoLogin, setAutoLogin] = useState(config.autoLogin);
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -58,6 +60,8 @@ export default function Settings() {
       httpPort,
       autoConnect,
       managerApiUrl,
+      rememberPassword,
+      autoLogin,
     });
     addLog('info', '网络设置已保存');
   };
@@ -214,6 +218,35 @@ export default function Settings() {
                 />
                 <span className="text-gray-300">启动后自动连接代理</span>
               </label>
+
+              <div className="pt-4 border-t border-white/10">
+                <div className="flex items-center gap-3 mb-4">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-500/20 flex items-center justify-center">
+                    <Lock size={16} className="text-indigo-400" />
+                  </div>
+                  <span className="text-white font-medium">登录设置</span>
+                </div>
+                
+                <label className="flex items-center gap-3 cursor-pointer mb-3">
+                  <input
+                    type="checkbox"
+                    checked={rememberPassword}
+                    onChange={(e) => setRememberPassword(e.target.checked)}
+                    className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                  />
+                  <span className="text-gray-300">记住密码</span>
+                </label>
+                
+                <label className="flex items-center gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoLogin}
+                    onChange={(e) => setAutoLogin(e.target.checked)}
+                    className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+                  />
+                  <span className="text-gray-300">自动登录</span>
+                </label>
+              </div>
 
               {systemProxySupported && (
                 <>
