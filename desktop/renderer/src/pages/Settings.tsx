@@ -14,7 +14,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { changePassword } from '../utils/api';
+import { changePassword, getUserPreferences, updateUserPreferences } from '../utils/api';
 
 export default function Settings() {
   const navigate = useNavigate();
@@ -29,6 +29,7 @@ export default function Settings() {
   const [systemProxyLoading, setSystemProxyLoading] = useState(false);
   const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
   const [autoLogin, setAutoLogin] = useState(config.autoLogin);
+  const [preferencesLoading, setPreferencesLoading] = useState(false);
 
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -52,9 +53,25 @@ export default function Settings() {
       }
     };
     checkSystemProxy();
+    
+    // 从后端加载用户偏好设置
+    const loadPreferences = async () => {
+      if (token && config.nodeApiUrl) {
+        const result = await getUserPreferences(config.nodeApiUrl, token);
+        if (result.success && result.data) {
+          setRememberPassword(result.data.remember_password);
+          setAutoLogin(result.data.auto_login);
+          setAutoConnect(result.data.auto_connect);
+        }
+      }
+    };
+    loadPreferences();
   }, []);
 
-  const handleSaveNetwork = () => {
+  const handleSaveNetwork = async () => {
+    setPreferencesLoading(true);
+    
+    // 保存到本地配置
     updateConfig({
       socksPort,
       httpPort,
@@ -63,7 +80,26 @@ export default function Settings() {
       rememberPassword,
       autoLogin,
     });
-    addLog('info', '网络设置已保存');
+    
+    // 同步到后端
+    if (token && config.nodeApiUrl) {
+      const result = await updateUserPreferences(config.nodeApiUrl, token, {
+        remember_password: rememberPassword,
+        auto_login: autoLogin,
+        auto_connect: autoConnect,
+        preferred_node: config.selectedServer || '',
+      });
+      
+      if (result.success) {
+        addLog('info', '设置已保存并同步到服务器');
+      } else {
+        addLog('error', '同步设置到服务器失败: ' + (result.message || '未知错误'));
+      }
+    } else {
+      addLog('info', '网络设置已保存');
+    }
+    
+    setPreferencesLoading(false);
   };
 
   const handleToggleSystemProxy = async (enabled: boolean) => {
@@ -279,9 +315,10 @@ export default function Settings() {
 
               <button
                 onClick={handleSaveNetwork}
-                className="w-full py-3 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98]"
+                disabled={preferencesLoading}
+                className="w-full py-3 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                保存网络设置
+                {preferencesLoading ? '保存中...' : '保存网络设置'}
               </button>
             </div>
           </div>

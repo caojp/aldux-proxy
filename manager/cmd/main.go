@@ -140,6 +140,7 @@ func main() {
 	errorLogRepo := repository.NewErrorLogRepository(db)
 	systemConfigRepo := repository.NewSystemConfigRepository(db)
 	sessionRepo := repository.NewSessionRepository(db)
+	userPreferenceRepo := repository.NewUserPreferenceRepository(db)
 
 	// JWT 配置
 	jwtSecret := cfg.JWT.Secret
@@ -173,7 +174,7 @@ func main() {
 	rateLimiter := utils.NewAPIRateLimiter(nil)
 
 	// 初始化API处理器
-	apiHandler := api.NewAPIHandler(userService, nodeService, authService, auditService, metricsService, securityService, sessionService, totpService, errorLogRepo, rateLimiter)
+	apiHandler := api.NewAPIHandler(userService, nodeService, authService, auditService, metricsService, securityService, sessionService, totpService, errorLogRepo, rateLimiter, userPreferenceRepo)
 
 	// 初始化gRPC服务
 	grpcServer := grpc.NewNodeGRPCServer(userService, nodeService, authService)

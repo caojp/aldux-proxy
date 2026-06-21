@@ -328,3 +328,20 @@ func (s *UserSession) IsExpired() bool {
 	return time.Now().After(s.ExpiresAt)
 }
 
+// UserPreference - 用户偏好设置
+type UserPreference struct {
+	ID           uint      `gorm:"primaryKey" json:"id"`
+	UserID       uint      `gorm:"uniqueIndex;not null" json:"user_id"`
+	RememberPassword bool   `gorm:"default:false" json:"remember_password"`
+	AutoLogin    bool      `gorm:"default:false" json:"auto_login"`
+	AutoConnect  bool      `gorm:"default:false" json:"auto_connect"`
+	PreferredNode string   `gorm:"size:64" json:"preferred_node"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// TableName 指定表名
+func (UserPreference) TableName() string {
+	return "user_preferences"
+}
+

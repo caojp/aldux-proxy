@@ -42,6 +42,9 @@ func NewDatabase(driver, dsn string) (*Database, error) {
 		&model.ErrorLog{},
 		&model.SystemConfig{},
 		&model.LoginLog{},
+		&model.AuditLog{},
+		&model.UserSession{},
+		&model.UserPreference{},
 	)
 	if err != nil {
 		return nil, err
@@ -641,4 +644,95 @@ func (r *SessionRepository) List(page, pageSize int) ([]*model.UserSession, int6
 // CleanupExpired 清理过期会话
 func (r *SessionRepository) CleanupExpired() error {
 	return r.db.Where("expires_at < ?", time.Now()).Delete(&model.UserSession{}).Error
+}
+
+// UserPreferenceRepository 用户偏好设置仓库
+type UserPreferenceRepository struct {
+	db *gorm.DB
+}
+
+// NewUserPreferenceRepository 创建用户偏好设置仓库
+func NewUserPreferenceRepository(db *gorm.DB) *UserPreferenceRepository {
+	return &UserPreferenceRepository{db: db}
+}
+
+// GetByUser 根据用户ID获取偏好设置
+func (r *UserPreferenceRepository) GetByUser(userID uint) (*model.UserPreference, error) {
+	var pref model.UserPreference
+	err := r.db.Where("user_id = ?", userID).First(&pref).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			// 返回默认设置
+			return &model.UserPreference{
+				UserID:         userID,
+				RememberPassword: false,
+				AutoLogin:      false,
+				AutoConnect:    false,
+				PreferredNode:  "",
+			}, nil
+		}
+		return nil, err
+	}
+	return &pref, nil
+}
+
+// Upsert 创建或更新用户偏好设置
+func (r *UserPreferenceRepository) Upsert(pref *model.UserPreference) error {
+	now := time.Now()
+	
+	var existing model.UserPreference
+	err := r.db.Where("user_id = ?", pref.UserID).First(&existing).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			// 创建新记录
+			pref.CreatedAt = now
+			pref.UpdatedAt = now
+			return r.db.Create(pref).Error
+		}
+		return err
+	}
+	
+	// 更新现有记录
+	pref.ID = existing.ID
+	pref.CreatedAt = existing.CreatedAt
+	pref.UpdatedAt = now
+	return r.db.Save(pref).Error
+}
+
+// Update 更新偏好设置
+func (r *UserPreferenceRepository) Update(userID uint, updates map[string]interface{}) error {
+	now := time.Now()
+	updates["updated_at"] = now
+	
+	result := r.db.Model(&model.UserPreference{}).Where("user_id = ?", userID).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	
+	// 如果没有记录被更新，创建新记录
+	if result.RowsAffected == 0 {
+		pref := &model.UserPreference{
+			UserID:         userID,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		
+		// 应用更新
+		if v, ok := updates["remember_password"].(bool); ok {
+			pref.RememberPassword = v
+		}
+		if v, ok := updates["auto_login"].(bool); ok {
+			pref.AutoLogin = v
+		}
+		if v, ok := updates["auto_connect"].(bool); ok {
+			pref.AutoConnect = v
+		}
+		if v, ok := updates["preferred_node"].(string); ok {
+			pref.PreferredNode = v
+		}
+		
+		return r.db.Create(pref).Error
+	}
+	
+	return nil
 }

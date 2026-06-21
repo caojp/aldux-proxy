@@ -207,6 +207,46 @@ export async function changePassword(
   }
 }
 
+// 用户偏好设置接口
+export interface UserPreferences {
+  remember_password: boolean;
+  auto_login: boolean;
+  auto_connect: boolean;
+  preferred_node: string;
+}
+
+// 获取用户偏好设置
+export async function getUserPreferences(nodeApiUrl: string, token: string): Promise<{ success: boolean; data?: UserPreferences; message?: string }> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/preferences`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    return response.data;
+  } catch (error: any) {
+    console.error('Get preferences error:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || error.message || '获取设置失败',
+    };
+  }
+}
+
+// 更新用户偏好设置
+export async function updateUserPreferences(nodeApiUrl: string, token: string, preferences: UserPreferences): Promise<{ success: boolean; message?: string }> {
+  try {
+    const response = await api.post(`${nodeApiUrl}/api/v1/user/preferences`, preferences, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    return response.data;
+  } catch (error: any) {
+    console.error('Update preferences error:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || error.message || '更新设置失败',
+    };
+  }
+}
+
 // 获取服务器列表（模拟数据，实际应从管理面板获取）
 export function getMockServers(): ServerInfo[] {
   return [

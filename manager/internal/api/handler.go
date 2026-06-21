@@ -16,16 +16,17 @@ import (
 
 // APIHandler HTTP API处理器
 type APIHandler struct {
-	userService      *service.UserService
-	nodeService      *service.NodeService
-	authService      *service.AuthService
-	auditService     *service.AuditService
-	metricsService   *service.MetricsService
-	securityService  *service.SecurityService
-	sessionService   *service.SessionService
-	totpService      *service.TOTPService
-	errorLogRepo     *repository.ErrorLogRepository
-	rateLimiter      *utils.APIRateLimiter
+	userService         *service.UserService
+	nodeService         *service.NodeService
+	authService         *service.AuthService
+	auditService        *service.AuditService
+	metricsService      *service.MetricsService
+	securityService     *service.SecurityService
+	sessionService      *service.SessionService
+	totpService         *service.TOTPService
+	errorLogRepo        *repository.ErrorLogRepository
+	rateLimiter         *utils.APIRateLimiter
+	userPreferenceRepo  *repository.UserPreferenceRepository
 }
 
 // NewAPIHandler 创建API处理器
@@ -40,18 +41,20 @@ func NewAPIHandler(
 	totpService *service.TOTPService,
 	errorLogRepo *repository.ErrorLogRepository,
 	rateLimiter *utils.APIRateLimiter,
+	userPreferenceRepo *repository.UserPreferenceRepository,
 ) *APIHandler {
 	return &APIHandler{
-		userService:     userService,
-		nodeService:     nodeService,
-		authService:     authService,
-		auditService:    auditService,
-		metricsService:  metricsService,
-		securityService: securityService,
-		sessionService:  sessionService,
-		totpService:     totpService,
-		errorLogRepo:    errorLogRepo,
-		rateLimiter:     rateLimiter,
+		userService:        userService,
+		nodeService:        nodeService,
+		authService:        authService,
+		auditService:       auditService,
+		metricsService:     metricsService,
+		securityService:    securityService,
+		sessionService:     sessionService,
+		totpService:        totpService,
+		errorLogRepo:       errorLogRepo,
+		rateLimiter:        rateLimiter,
+		userPreferenceRepo: userPreferenceRepo,
 	}
 }
 
@@ -135,6 +138,9 @@ func (h *APIHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/user/totp/generate", h.AuthMiddleware(h.RateLimitMiddleware(h.GenerateTOTPSecret, false)))
 	mux.HandleFunc("/api/v1/user/totp/verify", h.AuthMiddleware(h.RateLimitMiddleware(h.VerifyTOTPSetup, false)))
 	mux.HandleFunc("/api/v1/user/totp/disable", h.AuthMiddleware(h.RateLimitMiddleware(h.DisableTOTP, false)))
+
+	// 用户偏好设置接口
+	mux.HandleFunc("/api/v1/user/preferences", h.AuthMiddleware(h.RateLimitMiddleware(h.HandleUserPreferences, false)))
 
 	// 仪表盘接口
 	mux.HandleFunc("/api/v1/dashboard/stats", h.AuthMiddleware(h.RateLimitMiddleware(h.GetDashboardStats, false)))
@@ -1569,4 +1575,78 @@ func (h *APIHandler) DisableTOTP(w http.ResponseWriter, r *http.Request) {
 	h.auditService.LogSystemConfig(operator, "totp_disable", clientIP, userAgent, nil, nil, true, "")
 
 	h.writeSuccess(w, map[string]string{"message": "TOTP disabled successfully"})
+}
+
+// HandleUserPreferences 处理用户偏好设置（GET/PUT）
+func (h *APIHandler) HandleUserPreferences(w http.ResponseWriter, r *http.Request) {
+	userID := h.getUserIDFromContext(r)
+	if userID == 0 {
+		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		h.getUserPreferences(w, userID)
+	case http.MethodPut, http.MethodPost:
+		h.updateUserPreferences(w, r, userID)
+	default:
+		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// getUserPreferences 获取用户偏好设置
+func (h *APIHandler) getUserPreferences(w http.ResponseWriter, userID uint) {
+	if h.userPreferenceRepo == nil {
+		h.writeError(w, "Preference service not enabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	pref, err := h.userPreferenceRepo.GetByUser(userID)
+	if err != nil {
+		h.writeError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	h.writeSuccess(w, pref)
+}
+
+// updateUserPreferences 更新用户偏好设置
+func (h *APIHandler) updateUserPreferences(w http.ResponseWriter, r *http.Request, userID uint) {
+	if h.userPreferenceRepo == nil {
+		h.writeError(w, "Preference service not enabled", http.StatusServiceUnavailable)
+		return
+	}
+
+	var req struct {
+		RememberPassword bool   `json:"remember_password"`
+		AutoLogin        bool   `json:"auto_login"`
+		AutoConnect      bool   `json:"auto_connect"`
+		PreferredNode    string `json:"preferred_node"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.writeError(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	updates := map[string]interface{}{
+		"remember_password": req.RememberPassword,
+		"auto_login":        req.AutoLogin,
+		"auto_connect":      req.AutoConnect,
+		"preferred_node":    req.PreferredNode,
+	}
+
+	if err := h.userPreferenceRepo.Update(userID, updates); err != nil {
+		h.writeError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 记录审计日志
+	operator := h.getUsernameFromContext(r)
+	clientIP := getClientIP(r)
+	userAgent := r.UserAgent()
+	h.auditService.LogSystemConfig(operator, "user_preferences_update", clientIP, userAgent, nil, updates, true, "")
+
+	h.writeSuccess(w, map[string]string{"message": "Preferences updated successfully"})
 }
