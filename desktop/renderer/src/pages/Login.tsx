@@ -360,18 +360,19 @@ export default function Login() {
                     <div className="w-3 h-3 border-2 border-white/30 border-t-blue-500 rounded-full animate-spin" />
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {/* 验证码背景图 - 使用容器宽度的100% */}
+                  <div className="space-y-2 flex flex-col items-center">
+                    {/* 验证码背景图 - 固定320x160与后端生成尺寸一致，确保像素位置准确 */}
                     <div 
                       className="bg-white/5 rounded-lg border border-white/10 overflow-hidden relative shadow-inner" 
-                      style={{ aspectRatio: '2/1' }}
+                      style={{ width: '320px', height: '160px', minWidth: '320px', minHeight: '160px' }}
                     >
                       {captcha?.background_image ? (
                         <img 
                           src={captcha.background_image} 
                           alt="Captcha" 
-                          className="w-full h-full"
-                          style={{ objectFit: 'cover' }}
+                          width={320}
+                          height={160}
+                          style={{ width: '320px', height: '160px', objectFit: 'none', display: 'block' }}
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-blue-900/30 to-purple-900/30">
@@ -385,21 +386,25 @@ export default function Login() {
                         <img
                           src={captcha.slider_image}
                           alt="Slider"
-                          className="absolute pointer-events-none transition-all"
+                          className="absolute pointer-events-none"
+                          width={captcha.slider_width || 50}
+                          height={captcha.slider_height || 50}
                           style={{
-                            left: `${sliderX + (28 - (captcha.slider_width || 50)) / 2}px`,
+                            left: `${sliderX + (36 - (captcha.slider_width || 50)) / 2}px`,
                             top: `${captcha.slider_y}px`,
                             width: `${captcha.slider_width || 50}px`,
                             height: `${captcha.slider_height || 50}px`,
+                            objectFit: 'none',
                           }}
                         />
                       )}
                     </div>
 
-                    {/* 滑块 */}
+                    {/* 滑块 - 固定320px宽度与背景图一致 */}
                     <div 
                       ref={sliderContainerRef}
                       className="relative h-9 bg-gradient-to-r from-gray-800/50 to-gray-700/50 rounded-lg border border-white/10 overflow-hidden shadow-inner"
+                      style={{ width: '320px' }}
                     >
                       {/* 已滑过的轨迹 */}
                       <div 
