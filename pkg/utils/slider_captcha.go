@@ -89,10 +89,13 @@ func (s *CaptchaStore) remove(id string) {
 }
 
 type CaptchaResponse struct {
-	CaptchaID  string `json:"captcha_id"`
-	Background string `json:"background"`
-	Slider     string `json:"slider"`
-	SliderY    int    `json:"slider_y"`
+	CaptchaID     string `json:"captcha_id"`
+	Background    string `json:"background"`
+	Slider        string `json:"slider"`
+	SliderX       int    `json:"slider_x"`
+	SliderY       int    `json:"slider_y"`
+	SliderWidth   int    `json:"slider_width"`
+	SliderHeight  int    `json:"slider_height"`
 }
 
 // generateVibrantColor 生成鲜艳的颜色
@@ -341,10 +344,13 @@ func GenerateSliderCaptcha() (*CaptchaResponse, error) {
 	captchaStore.add(captcha)
 
 	return &CaptchaResponse{
-		CaptchaID:  captchaID,
-		Background: bgBase64,
-		Slider:     sliderBase64,
-		SliderY:    int(sliderY.Int64()),
+		CaptchaID:     captchaID,
+		Background:   bgBase64,
+		Slider:       sliderBase64,
+		SliderX:      int(sliderX.Int64()),
+		SliderY:      int(sliderY.Int64()),
+		SliderWidth:  BlockSize,
+		SliderHeight: BlockSize,
 	}, nil
 }
 

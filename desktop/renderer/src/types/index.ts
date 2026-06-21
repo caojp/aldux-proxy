@@ -86,6 +86,7 @@ export interface SliderCaptcha {
   captcha_id: string;
   slider_image: string;
   background_image: string;
+  slider_x: number;
   slider_y: number;
   slider_width: number;
   slider_height: number;

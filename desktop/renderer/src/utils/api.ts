@@ -67,9 +67,10 @@ export async function getSliderCaptcha(nodeApiUrl: string, username?: string, pa
       captcha_id: captchaData.captcha_id || captchaData.captchaId || '',
       slider_image: captchaData.slider || captchaData.slider_image || '',
       background_image: captchaData.background || captchaData.background_image || '',
-      slider_y: captchaData.slider_y || captchaData.sliderY || captchaData.y || 0,
-      slider_width: captchaData.slider_width || captchaData.sliderWidth || captchaData.width || 0,
-      slider_height: captchaData.slider_height || captchaData.sliderHeight || captchaData.height || 0,
+      slider_x: captchaData.slider_x || captchaData.sliderX || 0,
+      slider_y: captchaData.slider_y || captchaData.sliderY || 0,
+      slider_width: captchaData.slider_width || captchaData.sliderWidth || 50,
+      slider_height: captchaData.slider_height || captchaData.sliderHeight || 50,
       message: data.message || '',
     };
   } catch (error: any) {

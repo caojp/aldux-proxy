@@ -361,13 +361,17 @@ export default function Login() {
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {/* 验证码背景图 - 保持2:1宽高比 */}
-                    <div className="bg-white/5 rounded-md border border-white/10 overflow-hidden relative" style={{ aspectRatio: '2/1' }}>
+                    {/* 验证码背景图 - 固定宽度320px与后端生成尺寸一致 */}
+                    <div 
+                      className="bg-white/5 rounded-md border border-white/10 overflow-hidden relative" 
+                      style={{ width: '320px', height: '160px' }}
+                    >
                       {captcha?.background_image ? (
                         <img 
                           src={captcha.background_image} 
                           alt="Captcha" 
-                          className="w-full h-full object-cover"
+                          className="w-full h-full"
+                          style={{ objectFit: 'none' }}
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center">
@@ -392,10 +396,11 @@ export default function Login() {
                       )}
                     </div>
 
-                    {/* 滑块 */}
+                    {/* 滑块 - 宽度固定与背景图一致 */}
                     <div 
                       ref={sliderContainerRef}
                       className="relative h-7 bg-white/5 rounded-md border border-white/10 overflow-hidden"
+                      style={{ width: '320px' }}
                     >
                       {/* 已滑过的轨迹 */}
                       <div 
