@@ -1,11 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle } from 'lucide-react';
+import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle, Check } from 'lucide-react';
 import { useAppStore } from '../store';
 import { login, getSliderCaptcha, verifySliderCaptcha, getMockServers, getMockUser } from '../utils/api';
 import type { SliderCaptcha } from '../types';
-
-const CaptchaWidth = 320;
 
 export default function Login() {
   const navigate = useNavigate();
@@ -32,7 +30,7 @@ export default function Login() {
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
-  const createMockCaptcha = () => {
+  const createMockCaptcha = (): SliderCaptcha => {
     const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iI2U0ZTZlOCIvPjxyZWN0IHg9IjE1MCIgeT0iMzAiIHdpZHRoPSI2MCIgaGVpZ2h0PSI0MCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjUpIi8+PHJlY3QgeD0iMTgwIiB5PSIzMCIgd2lkdGg9IjIwIiBoZWlnaHQ9IjQwIiBmaWxsPSIjMDBjZmZmIi8+PC9zdmc+';
     const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHJlY3QgeD0iMTAiIHk9IjMiIHdpZHRoPSIyMCIgaGVpZ2h0PSIzMCIgZmlsbD0iI2ZmYy4iLz48L3N2Zz4=';
     return {
@@ -40,9 +38,10 @@ export default function Login() {
       captcha_id: 'mock-captcha',
       slider_image: sliderImage,
       background_image: bgImage,
+      slider_x: 150, // mock 拼图块位置
       slider_y: 17,
-      slider_width: 40,
-      slider_height: 36,
+      slider_width: 50,
+      slider_height: 50,
     };
   };
 
@@ -159,18 +158,27 @@ export default function Login() {
     const doVerify = async () => {
       if (!isDragging && sliderX > 0 && sliderContainerRef.current && !isCaptchaVerified && captcha) {
         const containerWidth = sliderContainerRef.current.clientWidth;
-        const maxX = containerWidth - 40;
-        
+        const sliderButtonWidth = 40;
+        const maxX = containerWidth - sliderButtonWidth;
+
         if (sliderX < maxX * 0.2) {
           setSliderX(0);
           return;
         }
 
-        const actualSliderX = Math.round((sliderX / maxX) * CaptchaWidth);
-        
+        // 将滑块按钮的位置转换为背景图中拼图块的位置
+        // 滑块轨道宽度(containerWidth)和背景图宽度(CaptchaWidth)一致（都是320px）
+        // 但滑块按钮比拼图块窄，所以需要补偿偏移量
+        // 后端期望的是拼图块(50x50)在背景图中的 X 坐标
+        // 滑块按钮的 left 位置 + 按钮中心 = 拼图块的中心位置
+        // 拼图块 X = 滑块 left + (sliderButtonWidth - puzzleWidth) / 2
+        const puzzleWidth = captcha.slider_width || 50;
+        const offset = (sliderButtonWidth - puzzleWidth) / 2;
+        const actualSliderX = Math.round(sliderX + offset);
+
         const result = await verifySliderCaptcha(nodeApiUrl, captcha.captcha_id, actualSliderX);
         console.log('Captcha verify result:', result);
-        
+
         if (result.success) {
           setIsCaptchaVerified(true);
           setCaptchaToken(result.token || '');
@@ -182,7 +190,7 @@ export default function Login() {
         }
       }
     };
-    
+
     if (!isDragging) {
       doVerify();
     }
@@ -390,7 +398,10 @@ export default function Login() {
                           width={captcha.slider_width || 50}
                           height={captcha.slider_height || 50}
                           style={{
-                            left: `${sliderX + (36 - (captcha.slider_width || 50)) / 2}px`,
+                            // 滑块图像中心对齐滑块按钮中心，让拼图块和缺口视觉对齐
+                            // 滑块按钮宽度 40px，滑块图像宽度 50px
+                            // 偏移 = (按钮宽度 - 图像宽度) / 2 = (40-50)/2 = -5
+                            left: `${sliderX - 5}px`,
                             top: `${captcha.slider_y}px`,
                             width: `${captcha.slider_width || 50}px`,
                             height: `${captcha.slider_height || 50}px`,

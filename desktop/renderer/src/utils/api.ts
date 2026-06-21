@@ -80,6 +80,7 @@ export async function getSliderCaptcha(nodeApiUrl: string, username?: string, pa
       captcha_id: '',
       slider_image: '',
       background_image: '',
+      slider_x: 0,
       slider_y: 0,
       slider_width: 0,
       slider_height: 0,

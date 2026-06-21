@@ -22,8 +22,9 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
   const startLeftRef = useRef(0);
 
   const containerWidth = 320;
-  const sliderWidth = 50;
-  const maxLeft = containerWidth - sliderWidth;
+  const sliderWidth = 50;  // 拼图块宽度
+  const sliderButtonWidth = 50;  // 滑块按钮宽度
+  const maxLeft = containerWidth - sliderButtonWidth;
 
   const loadCaptcha = useCallback(async () => {
     setLoading(true);
@@ -77,9 +78,17 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
     }
 
     try {
+      // 将滑块按钮的位置转换为背景图中拼图块的位置
+      // 滑块按钮中心 = sliderLeft + sliderButtonWidth/2
+      // 拼图块中心 = 拼图块 X + sliderWidth/2
+      // 对齐时: sliderLeft + sliderButtonWidth/2 = 拼图块 X + sliderWidth/2
+      // 拼图块 X = sliderLeft + (sliderButtonWidth - sliderWidth) / 2
+      const offset = (sliderButtonWidth - sliderWidth) / 2;
+      const actualSliderX = Math.round(sliderLeft + offset);
+
       const res = await captchaAPI.verifySlider({
         captcha_id: captcha.captcha_id,
-        slider_x: Math.round(sliderLeft),
+        slider_x: actualSliderX,
       });
 
       if (res.success) {
@@ -87,7 +96,7 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
         setVerifyStatus('success');
         // 传递验证token给父组件
         const token = res.data?.token || res.data?.verified_token || '';
-        onSuccess(captcha.captcha_id, Math.round(sliderLeft), token);
+        onSuccess(captcha.captcha_id, actualSliderX, token);
       } else {
         setVerifyStatus('fail');
         onFail?.();
