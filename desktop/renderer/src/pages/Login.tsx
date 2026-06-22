@@ -7,7 +7,10 @@ import type { SliderCaptcha } from '../types';
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login: storeLogin, config, updateConfig } = useAppStore();
+  
+  const storeLogin = useAppStore((state) => state.login);
+  const config = useAppStore((state) => state.config);
+  const updateConfig = useAppStore((state) => state.updateConfig);
   
   const [username, setUsername] = useState(config.username || '');
   const [password, setPassword] = useState(config.password || '');

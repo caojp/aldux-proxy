@@ -53,41 +53,54 @@ export default function Dashboard() {
   const [connectionDuration, setConnectionDuration] = useState(0);
   const logsEndRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    // 初始化选择第一个服务器
-    if (servers.length > 0 && !selectedServer) {
-      const server = config.selectedServer
-        ? servers.find((s) => s.id === config.selectedServer)
-        : servers[0];
-      setSelectedServer(server || servers[0]);
-    }
-  }, [servers, config.selectedServer]);
+  const serversArray = servers || [];
 
   useEffect(() => {
-    // 连接状态变化时更新托盘
+    if (serversArray.length > 0 && !selectedServer) {
+      const server = config.selectedServer
+        ? serversArray.find((s) => s.id === config.selectedServer)
+        : serversArray[0];
+      if (server) {
+        setSelectedServer(server);
+      }
+    }
+  }, [serversArray, config.selectedServer]);
+
+  useEffect(() => {
     if (connection.connected && connection.currentServer) {
-      if (window.electronAPI?.updateConnectionStatus) {
-        window.electronAPI.updateConnectionStatus(true, connection.currentServer.name);
+      try {
+        if (window.electronAPI?.updateConnectionStatus) {
+          window.electronAPI.updateConnectionStatus(true, connection.currentServer.name);
+        }
+      } catch (err) {
+        console.error('Update connection status error:', err);
       }
     } else if (!connection.connected) {
-      if (window.electronAPI?.updateConnectionStatus) {
-        window.electronAPI.updateConnectionStatus(false, '');
+      try {
+        if (window.electronAPI?.updateConnectionStatus) {
+          window.electronAPI.updateConnectionStatus(false, '');
+        }
+      } catch (err) {
+        console.error('Update connection status error:', err);
       }
     }
   }, [connection.connected, connection.currentServer]);
 
   useEffect(() => {
-    // 轮询获取连接状态和日志
     const interval = setInterval(async () => {
-      const status = await getConnectionStatus();
-      const logData = await getLogs();
-      
-      setLocalLogs(logData.logs);
-      
-      if (status.connected && !connection.connected) {
-        connectionSuccess();
-      } else if (!status.connected && connection.connected) {
-        disconnectionSuccess();
+      try {
+        const status = await getConnectionStatus();
+        const logData = await getLogs();
+        
+        setLocalLogs(logData.logs);
+        
+        if (status.connected && !connection.connected) {
+          connectionSuccess();
+        } else if (!status.connected && connection.connected) {
+          disconnectionSuccess();
+        }
+      } catch (err) {
+        console.error('Polling error:', err);
       }
     }, 1000);
 
@@ -95,7 +108,6 @@ export default function Dashboard() {
   }, [connection.connected, connectionSuccess, disconnectionSuccess]);
 
   useEffect(() => {
-    // 更新连接时长
     let durationInterval: NodeJS.Timeout;
     if (connection.connected && connection.startTime) {
       durationInterval = setInterval(() => {
@@ -111,7 +123,6 @@ export default function Dashboard() {
   }, [connection.connected, connection.startTime]);
 
   useEffect(() => {
-    // 自动滚动到日志底部
     if (logsEndRef.current) {
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
@@ -143,14 +154,17 @@ export default function Dashboard() {
         addLog('info', `成功连接到: ${selectedServer.name}`);
         updateConfig({ selectedServer: selectedServer.id });
         
-        // 设置系统代理
-        if (window.electronAPI?.setSystemProxy) {
-          const proxyResult = await window.electronAPI.setSystemProxy(true, config.httpPort, config.socksPort);
-          if (proxyResult) {
-            addLog('info', '系统代理已启用');
-          } else {
-            addLog('warn', '系统代理配置失败，请手动配置代理');
+        try {
+          if (window.electronAPI?.setSystemProxy) {
+            const proxyResult = await window.electronAPI.setSystemProxy(true, config.httpPort, config.socksPort);
+            if (proxyResult) {
+              addLog('info', '系统代理已启用');
+            } else {
+              addLog('warn', '系统代理配置失败，请手动配置代理');
+            }
           }
+        } catch (err) {
+          addLog('warn', '系统代理配置失败: ' + (err as Error).message);
         }
       } else {
         addLog('error', `连接失败: ${result.message}`);
@@ -167,10 +181,13 @@ export default function Dashboard() {
     addLog('info', '正在断开连接...');
 
     try {
-      // 先关闭系统代理
-      if (window.electronAPI?.setSystemProxy) {
-        await window.electronAPI.setSystemProxy(false, config.httpPort, config.socksPort);
-        addLog('info', '系统代理已关闭');
+      try {
+        if (window.electronAPI?.setSystemProxy) {
+          await window.electronAPI.setSystemProxy(false, config.httpPort, config.socksPort);
+          addLog('info', '系统代理已关闭');
+        }
+      } catch (err) {
+        addLog('warn', '系统代理关闭失败: ' + (err as Error).message);
       }
 
       const result = await disconnectProxy();
@@ -211,7 +228,6 @@ export default function Dashboard() {
 
   return (
     <div className="h-screen flex flex-col">
-      {/* 顶部导航栏 */}
       <header className="glass border-b border-white/10 px-6 py-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -250,20 +266,17 @@ export default function Dashboard() {
         </div>
       </header>
 
-      {/* 主内容区 */}
       <div className="flex-1 flex overflow-hidden">
-        {/* 左侧面板 */}
         <aside className="w-80 glass border-r border-white/10 p-6 flex flex-col">
-          {/* 用户信息 */}
           <div className="mb-6">
             <h3 className="text-sm font-medium text-gray-400 mb-3">账户信息</h3>
             <div className="glass rounded-xl p-4 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-lg">
-                  {user?.username?.charAt(0).toUpperCase()}
+                  {user?.username?.charAt(0).toUpperCase() || '?'}
                 </div>
                 <div>
-                  <p className="font-semibold text-white">{user?.username}</p>
+                  <p className="font-semibold text-white">{user?.username || '未知用户'}</p>
                   <p className="text-xs text-gray-400">
                     到期: {user ? formatDate(user.expiresAt) : '-'}
                   </p>
@@ -272,7 +285,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* 流量统计 */}
           <div className="mb-6">
             <h3 className="text-sm font-medium text-gray-400 mb-3">流量统计</h3>
             <div className="glass rounded-xl p-4">
@@ -297,7 +309,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* 服务器选择 */}
           <div className="mb-6">
             <h3 className="text-sm font-medium text-gray-400 mb-3">选择节点</h3>
             <div className="relative">
@@ -310,7 +321,7 @@ export default function Dashboard() {
                   <Globe size={20} className="text-blue-400" />
                   <div className="text-left">
                     <p className="font-medium text-white">{selectedServer?.name || '选择服务器'}</p>
-                    <p className="text-xs text-gray-400">{selectedServer?.location}</p>
+                    <p className="text-xs text-gray-400">{selectedServer?.location || '-'}</p>
                   </div>
                 </div>
                 <ChevronDown size={18} className={`text-gray-400 transition-transform ${serverDropdownOpen ? 'rotate-180' : ''}`} />
@@ -318,7 +329,7 @@ export default function Dashboard() {
 
               {serverDropdownOpen && (
                 <div className="absolute top-full left-0 right-0 mt-2 glass rounded-xl overflow-hidden z-50 max-h-60 overflow-y-auto">
-                  {servers.map((server) => (
+                  {serversArray.map((server) => (
                     <button
                       key={server.id}
                       onClick={() => {
@@ -350,7 +361,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* 连接控制 */}
           <div className="mt-auto">
             <div className={`rounded-xl p-4 mb-4 ${
               connection.connected ? 'bg-green-500/10 border border-green-500/30' :
@@ -411,9 +421,7 @@ export default function Dashboard() {
           </div>
         </aside>
 
-        {/* 右侧内容 */}
         <main className="flex-1 flex flex-col overflow-hidden">
-          {/* 标签页 */}
           <div className="px-6 py-4 border-b border-white/10">
             <div className="flex gap-4">
               <button
@@ -442,7 +450,6 @@ export default function Dashboard() {
           <div className="flex-1 overflow-hidden p-6">
             {activeTab === 'overview' ? (
               <div className="h-full overflow-y-auto">
-                {/* 连接信息卡片 */}
                 <div className="grid grid-cols-2 gap-6 mb-6">
                   <div className="glass rounded-xl p-6">
                     <div className="flex items-center gap-3 mb-4">
@@ -506,7 +513,6 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                {/* 连接时长和流量卡片 */}
                 <div className="grid grid-cols-3 gap-6 mb-6">
                   <div className="glass rounded-xl p-6 text-center">
                     <Clock size={32} className="mx-auto mb-3 text-blue-400" />
@@ -531,7 +537,6 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                {/* 使用提示 */}
                 <div className="glass rounded-xl p-6">
                   <h3 className="font-semibold text-white mb-4">使用说明</h3>
                   <div className="space-y-3 text-sm text-gray-400">
@@ -564,7 +569,6 @@ export default function Dashboard() {
               </div>
             ) : (
               <div className="h-full flex flex-col">
-                {/* 日志工具栏 */}
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-semibold text-white">连接日志</h3>
                   <div className="flex gap-2">
@@ -588,7 +592,6 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                {/* 日志内容 */}
                 <div className="flex-1 glass rounded-xl p-4 overflow-y-auto font-mono text-sm">
                   {localLogs.length === 0 && logs.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-gray-500">

@@ -138,7 +138,15 @@ export async function refreshProfile(nodeApiUrl: string, token: string): Promise
 // 连接代理（通过本地 API）
 export async function connectProxy(request: ConnectRequest & { token: string }): Promise<ConnectResponse> {
   try {
-    const response = await api.post(`${LOCAL_API_URL}/connect`, request);
+    // 检查是否是 mock 用户（aldux 是默认的 mock 用户名）
+    const isMockUser = request.username === 'aldux';
+    
+    let url = `${LOCAL_API_URL}/connect`;
+    if (isMockUser) {
+      url += '?mock=true';
+    }
+    
+    const response = await api.post(url, request);
     return response.data;
   } catch (error: any) {
     console.error('Connect error:', error);

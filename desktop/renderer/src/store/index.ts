@@ -75,7 +75,7 @@ export const useAppStore = create<AppState>((set) => ({
   
   login: (user, servers, token, password = '') => set({
     user,
-    servers,
+    servers: servers || [],
     isLoggedIn: true,
     token,
     password,
