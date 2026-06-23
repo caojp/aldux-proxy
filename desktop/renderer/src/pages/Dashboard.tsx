@@ -164,6 +164,8 @@ export default function Dashboard() {
 
   useEffect(() => {
     const interval = setInterval(async () => {
+      if (connection.connecting) return;
+      
       try {
         const status = await getConnectionStatus();
         const logData = await getLogs();
@@ -178,10 +180,10 @@ export default function Dashboard() {
       } catch (err) {
         console.error('Polling error:', err);
       }
-    }, 1000);
+    }, 2000);
 
     return () => clearInterval(interval);
-  }, [connection.connected, connectionSuccess, disconnectionSuccess]);
+  }, [connection.connected, connection.connecting, connectionSuccess, disconnectionSuccess]);
 
   useEffect(() => {
     let durationInterval: NodeJS.Timeout;
@@ -205,10 +207,29 @@ export default function Dashboard() {
   }, [localLogs, logs]);
 
   const handleConnect = async () => {
-    if (!selectedServer || !user) return;
+    if (!selectedServer || !user) {
+      addLog('error', '请先选择服务器节点');
+      return;
+    }
+
+    console.log('handleConnect started:', { 
+      server: selectedServer.name, 
+      config: { 
+        socksPort: config.socksPort, 
+        httpPort: config.httpPort,
+        nodeApiUrl: config.nodeApiUrl,
+        managerApiUrl: config.managerApiUrl,
+      } 
+    });
 
     startConnecting(selectedServer);
     addLog('info', `正在连接到服务器: ${selectedServer.name}...`);
+
+    // 设置超时（30秒）
+    const timeoutId = setTimeout(() => {
+      addLog('error', '连接超时，请检查本地服务是否启动');
+      connectionFailed();
+    }, 30000);
 
     try {
       const result = await connectProxy({
@@ -225,6 +246,9 @@ export default function Dashboard() {
         httpPort: config.httpPort,
         token: token,
       });
+      
+      clearTimeout(timeoutId);
+      console.log('connectProxy result:', result);
 
       if (result.success) {
         addLog('info', `成功连接到: ${selectedServer.name}`);
@@ -247,7 +271,9 @@ export default function Dashboard() {
         connectionFailed();
       }
     } catch (err: any) {
-      addLog('error', `连接异常: ${err.message}`);
+      clearTimeout(timeoutId);
+      console.error('handleConnect error:', err);
+      addLog('error', `连接异常: ${err.message || '未知错误'}`);
       connectionFailed();
     }
   };

@@ -276,6 +276,14 @@ export async function fetchDashboardData(
 
 // 连接代理（通过本地 API）
 export async function connectProxy(request: ConnectRequest & { token: string }): Promise<ConnectResponse> {
+  console.log('connectProxy called:', { 
+    url: `${LOCAL_API_URL}/connect`, 
+    serverName: request.serverName,
+    serverAddress: request.serverAddress,
+    serverPort: request.serverPort,
+    LOCAL_API_URL 
+  });
+  
   try {
     // 检查是否是 mock 用户（aldux 是默认的 mock 用户名）
     const isMockUser = request.username === 'aldux';
@@ -286,9 +294,19 @@ export async function connectProxy(request: ConnectRequest & { token: string }):
     }
     
     const response = await api.post(url, request);
+    console.log('connectProxy response:', response.data);
     return response.data;
   } catch (error: any) {
-    console.error('Connect error:', error);
+    console.error('Connect error details:', {
+      message: error.message,
+      code: error.code,
+      response: error.response?.data,
+      status: error.response?.status,
+      config: {
+        url: error.config?.url,
+        method: error.config?.method,
+      }
+    });
     return {
       success: false,
       message: error.response?.data?.message || error.message || '连接失败',
