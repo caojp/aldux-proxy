@@ -158,6 +158,9 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
+	addLog("DEBUG", fmt.Sprintf("handleConnect called with URL: %s", r.URL.String()))
+	addLog("DEBUG", fmt.Sprintf("handleConnect mock param: %s", r.URL.Query().Get("mock")))
+	
 	clientMutex.Lock()
 	defer clientMutex.Unlock()
 	
@@ -181,13 +184,11 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", serverName, req.ServerAddress, req.ServerPort))
 
-	// 如果是 mock 模式，直接返回成功
 	if parseMockMode(r) {
-		clientMutex.Lock()
+		addLog("DEBUG", "Mock mode detected, returning success")
 		isConnected = true
 		currentServer = serverName
 		currentServerID = req.ServerId
-		clientMutex.Unlock()
 		addLog("INFO", "Mock mode: Simulated connection successful")
 		json.NewEncoder(w).Encode(ConnectResponse{
 			Success: true,
