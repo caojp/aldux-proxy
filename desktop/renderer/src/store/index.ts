@@ -18,12 +18,26 @@ interface AppState {
   // 配置
   config: AppConfig;
   
+  // 加载状态
+  loading: boolean;
+  loadingMessage: string;
+  
+  // Dashboard 数据是否已获取
+  dashboardFetched: boolean;
+  
+  // 初始化
+  initFromStorage: () => void;
+  
   // Actions
   login: (user: UserInfo, servers: ServerInfo[], token: string, password?: string) => void;
   logout: () => void;
   setServers: (servers: ServerInfo[]) => void;
   updateUser: (user: Partial<UserInfo>) => void;
   setPassword: (password: string) => void;
+  setLoading: (loading: boolean, message?: string) => void;
+  updateUserData: (user: UserInfo) => void;
+  updateTrafficData: (trafficTotal: number, trafficUsed: number, expiresAt: string | number) => void;
+  setDashboardFetched: (fetched: boolean) => void;
   
   // 连接控制
   startConnecting: (server: ServerInfo) => void;
@@ -54,7 +68,7 @@ const defaultConfig: AppConfig = {
   token: '',
 };
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   user: null,
   servers: [],
   isLoggedIn: false,
@@ -73,36 +87,65 @@ export const useAppStore = create<AppState>((set) => ({
   
   config: defaultConfig,
   
-  login: (user, servers, token, password = '') => set({
-    user,
-    servers: servers || [],
-    isLoggedIn: true,
-    token,
-    password,
-  }),
+  loading: false,
+  loadingMessage: '',
   
-  logout: () => set({
-    user: null,
-    servers: [],
-    isLoggedIn: false,
-    token: '',
-    password: '',
-    connection: {
-      connected: false,
-      connecting: false,
-      disconnecting: false,
-      currentServer: null,
-      startTime: null,
-    },
-  }),
+  dashboardFetched: false,
+  
+  login: (user, servers, token, password = '') => {
+    console.log('Store login called:', { user, serversCount: servers?.length, token });
+    const newState = {
+      user,
+      servers: servers || [],
+      isLoggedIn: true,
+      token,
+      password,
+    };
+    set(newState);
+    
+    localStorage.setItem('aldux-proxy-user', JSON.stringify(user));
+    localStorage.setItem('aldux-proxy-servers', JSON.stringify(servers || []));
+    localStorage.setItem('aldux-proxy-token', token);
+    localStorage.setItem('aldux-proxy-isLoggedIn', 'true');
+  },
+  
+  logout: () => {
+    set({
+      user: null,
+      servers: [],
+      isLoggedIn: false,
+      token: '',
+      password: '',
+      dashboardFetched: false,
+      connection: {
+        connected: false,
+        connecting: false,
+        disconnecting: false,
+        currentServer: null,
+        startTime: null,
+      },
+    });
+    
+    localStorage.removeItem('aldux-proxy-user');
+    localStorage.removeItem('aldux-proxy-servers');
+    localStorage.removeItem('aldux-proxy-token');
+    localStorage.removeItem('aldux-proxy-isLoggedIn');
+  },
   
   setPassword: (password) => set({ password }),
   
-  setServers: (servers) => set({ servers }),
+  setServers: (servers) => {
+    set({ servers });
+    localStorage.setItem('aldux-proxy-servers', JSON.stringify(servers));
+  },
   
-  updateUser: (userData) => set((state) => ({
-    user: state.user ? { ...state.user, ...userData } : null,
-  })),
+  updateUser: (userData) => {
+    set((state) => ({
+      user: state.user ? { ...state.user, ...userData } : null,
+    }));
+    const user = get().user;
+    localStorage.setItem('aldux-proxy-user', JSON.stringify(user));
+  },
   
   startConnecting: (server) => set((state) => ({
     connection: {
@@ -154,12 +197,75 @@ export const useAppStore = create<AppState>((set) => ({
         level,
         message,
       },
-    ].slice(-500), // 保留最近500条日志
+    ].slice(-500),
   })),
   
   clearLogs: () => set({ logs: [] }),
   
-  updateConfig: (newConfig) => set((state) => ({
-    config: { ...state.config, ...newConfig },
-  })),
+  updateConfig: (newConfig) => {
+    set((state) => ({
+      config: { ...state.config, ...newConfig },
+    }));
+    localStorage.setItem('aldux-proxy-config', JSON.stringify(get().config));
+  },
+  
+  setLoading: (loading, message = '') => {
+    set({ loading, loadingMessage: message });
+  },
+  
+  updateUserData: (user) => {
+    set({ user });
+    localStorage.setItem('aldux-proxy-user', JSON.stringify(user));
+  },
+  
+  updateTrafficData: (trafficTotal, trafficUsed, expiresAt) => {
+    set((state) => {
+      if (!state.user) return state;
+      const updatedUser = { ...state.user, trafficTotal, trafficUsed, expiresAt };
+      localStorage.setItem('aldux-proxy-user', JSON.stringify(updatedUser));
+      return { user: updatedUser };
+    });
+  },
+  
+  setDashboardFetched: (fetched) => {
+    set({ dashboardFetched: fetched });
+  },
+  
+  initFromStorage: () => {
+    try {
+      const storedUser = localStorage.getItem('aldux-proxy-user');
+      const storedServers = localStorage.getItem('aldux-proxy-servers');
+      const storedToken = localStorage.getItem('aldux-proxy-token');
+      const storedIsLoggedIn = localStorage.getItem('aldux-proxy-isLoggedIn');
+      const storedConfig = localStorage.getItem('aldux-proxy-config');
+      
+      if (storedIsLoggedIn === 'true') {
+        let user: UserInfo | null = null;
+        let servers: ServerInfo[] = [];
+        
+        if (storedUser) {
+          user = JSON.parse(storedUser);
+        }
+        if (storedServers) {
+          servers = JSON.parse(storedServers);
+        }
+        
+        set({
+          user,
+          servers,
+          isLoggedIn: true,
+          token: storedToken || '',
+        });
+      }
+      
+      if (storedConfig) {
+        const config = JSON.parse(storedConfig);
+        set((state) => ({
+          config: { ...state.config, ...config },
+        }));
+      }
+    } catch (err) {
+      console.error('Failed to init from storage:', err);
+    }
+  },
 }));

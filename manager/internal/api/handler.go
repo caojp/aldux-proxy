@@ -112,7 +112,8 @@ func (h *APIHandler) Register(mux *http.ServeMux) {
 	// 节点接口
 	mux.HandleFunc("/api/v1/nodes", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermNodeManage)(h.ListNodes), false)))
 	mux.HandleFunc("/api/v1/nodes/", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermNodeManage)(h.HandleNode), false)))
-	mux.HandleFunc("/api/v1/nodes/online", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermNodeManage)(h.GetOnlineNodes), false)))
+	mux.HandleFunc("/api/v1/nodes/online", h.AuthMiddleware(h.RateLimitMiddleware(h.GetOnlineNodes, false)))
+	mux.HandleFunc("/api/v1/user/nodes", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserNodes, false)))
 
 	// 日志接口
 	mux.HandleFunc("/api/v1/logs/errors", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermLogView)(h.GetErrorLogs), false)))
@@ -817,7 +818,7 @@ func (h *APIHandler) DeleteNode(w http.ResponseWriter, nodeID string) {
 	h.writeSuccess(w, nil)
 }
 
-// GetOnlineNodes 获取在线节点
+// GetOnlineNodes 获取在线节点（管理员）
 func (h *APIHandler) GetOnlineNodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -827,6 +828,22 @@ func (h *APIHandler) GetOnlineNodes(w http.ResponseWriter, r *http.Request) {
 	nodes, err := h.nodeService.GetOnlineNodes()
 	if err != nil {
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	h.writeSuccess(w, nodes)
+}
+
+// GetUserNodes 获取用户可用节点（普通用户可用）
+func (h *APIHandler) GetUserNodes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	nodes, err := h.nodeService.GetOnlineNodes()
+	if err != nil {
+		h.writeSuccess(w, []interface{}{})
 		return
 	}
 

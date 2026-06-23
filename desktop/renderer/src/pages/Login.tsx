@@ -8,7 +8,6 @@ import type { SliderCaptcha } from '../types';
 export default function Login() {
   const navigate = useNavigate();
   
-  const storeLogin = useAppStore((state) => state.login);
   const config = useAppStore((state) => state.config);
   const updateConfig = useAppStore((state) => state.updateConfig);
   
@@ -34,15 +33,15 @@ export default function Login() {
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
   const createMockCaptcha = (): SliderCaptcha => {
-    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iI2U0ZTZlOCIvPjxyZWN0IHg9IjE1MCIgeT0iMzAiIHdpZHRoPSI2MCIgaGVpZ2h0PSI0MCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjUpIi8+PHJlY3QgeD0iMTgwIiB5PSIzMCIgd2lkdGg9IjIwIiBoZWlnaHQ9IjQwIiBmaWxsPSIjMDBjZmZmIi8+PC9zdmc+';
-    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iMzYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjQwIiBoZWlnaHQ9IjM2IiBmaWxsPSIjNWUyMWZhIi8+PHJlY3QgeD0iMTAiIHk9IjMiIHdpZHRoPSIyMCIgaGVpZ2h0PSIzMCIgZmlsbD0iI2ZmYy4iLz48L3N2Zz4=';
+    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE2MCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE2MCIgZmlsbD0iI2U0ZTZlOCIvPjxyZWN0IHg9IjE4MCIgeT0iNjAiIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjUpIi8+PC9zdmc+';
+    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTAiIGhlaWdodD0iNTAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjUwIiBoZWlnaHQ9IjUwIiBmaWxsPSIjNWUyMWZhIi8+PC9zdmc+';
     return {
       success: true,
       captcha_id: 'mock-captcha',
       slider_image: sliderImage,
       background_image: bgImage,
-      slider_x: 150, // mock 拼图块位置
-      slider_y: 17,
+      slider_x: 180,
+      slider_y: 60,
       slider_width: 50,
       slider_height: 50,
     };
@@ -225,6 +224,8 @@ export default function Login() {
         totpCode || undefined
       );
       
+      console.log('Login result:', result);
+      
       if (!result.success) {
         if (result.message?.includes('TOTP') || result.message?.includes('验证码')) {
           setError(result.message);
@@ -238,9 +239,11 @@ export default function Login() {
         console.log('Using mock data for demo:', result.message);
         const mockUser = getMockUser();
         const mockServers = getMockServers();
-        storeLogin(mockUser, mockServers, '', password);
+        console.log('Mock user:', mockUser);
+        console.log('Mock servers:', mockServers);
+        useAppStore.getState().login(mockUser, mockServers, '', password);
       } else {
-        storeLogin(result.user, result.servers, result.token || '', password);
+        useAppStore.getState().login(result.user, result.servers, result.token || '', password);
       }
 
       updateConfig({
@@ -251,8 +254,17 @@ export default function Login() {
         managerApiUrl: nodeApiUrl,
       });
 
-      navigate('/dashboard');
+      setTimeout(() => {
+        const storeUser = useAppStore.getState().user;
+        const storeServers = useAppStore.getState().servers;
+        console.log('After login - store user:', storeUser);
+        console.log('After login - store servers:', storeServers);
+        console.log('After login - isLoggedIn:', useAppStore.getState().isLoggedIn);
+        console.log('Navigating to dashboard...');
+        navigate('/dashboard');
+      }, 300);
     } catch (err: any) {
+      console.error('Login error:', err);
       setError(err.message || '登录失败，请重试');
       if (!autoLogin) {
         loadCaptcha();

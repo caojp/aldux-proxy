@@ -1,4 +1,4 @@
-import React from 'react';
+import { useEffect } from 'react';
 import ReactDOM from 'react-dom/client';
 import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import './index.css';
@@ -10,6 +10,15 @@ import { useAppStore } from './store';
 
 function App() {
   const isLoggedIn = useAppStore((state) => state.isLoggedIn);
+  const initFromStorage = useAppStore((state) => state.initFromStorage);
+
+  useEffect(() => {
+    console.log('App useEffect - isLoggedIn:', isLoggedIn);
+  }, [isLoggedIn]);
+
+  useEffect(() => {
+    initFromStorage();
+  }, []);
 
   return (
     <Router>
@@ -25,7 +34,5 @@ function App() {
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
+  <App />
 );

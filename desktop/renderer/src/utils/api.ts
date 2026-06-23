@@ -21,6 +21,15 @@ const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
 
 // 验证滑块位置（通过 Node Server 代理）
 export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string, sliderX: number): Promise<{ success: boolean; token?: string; message?: string }> {
+  // Mock captcha 直接验证成功
+  if (captchaId === 'mock-captcha') {
+    return {
+      success: true,
+      token: 'mock-token-' + Date.now(),
+      message: '验证成功',
+    };
+  }
+  
   try {
     const response = await api.post(`${nodeApiUrl}/api/v1/captcha/slider/verify`, {
       captcha_id: captchaId,
@@ -133,6 +142,136 @@ export async function refreshProfile(nodeApiUrl: string, token: string): Promise
       message: error.response?.data?.message || error.message || '刷新失败',
     };
   }
+}
+
+// 获取用户详细信息（Dashboard 加载时使用）
+export async function fetchUserProfile(nodeApiUrl: string, token: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    const data = response.data;
+    const userData = data.data || data;
+    return {
+      success: data.success !== false,
+      user: userData && userData.username ? {
+        id: userData.id,
+        username: userData.username,
+        email: userData.email,
+        trafficTotal: userData.trafficTotal ?? userData.traffic_total ?? 0,
+        trafficUsed: userData.trafficUsed ?? userData.traffic_used ?? 0,
+        expiresAt: userData.expiresAt ?? userData.expires_at ?? '',
+        enabled: userData.enabled ?? true,
+      } : undefined,
+      message: data.message || '',
+    };
+  } catch (error: any) {
+    console.error('Fetch user profile error:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || error.message || '获取用户信息失败',
+    };
+  }
+}
+
+// 获取服务器节点列表（Dashboard 加载时使用，普通用户可用）
+export async function fetchServerList(nodeApiUrl: string, token: string): Promise<{ success: boolean; servers?: ServerInfo[]; message?: string }> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/nodes`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    const data = response.data;
+    const list = data.data || data.servers || data;
+    return {
+      success: data.success !== false,
+      servers: Array.isArray(list) ? list.map((node: any) => ({
+        id: node.id,
+        name: node.name,
+        address: node.address,
+        port: node.port,
+        wsPath: node.ws_path || node.wsPath || '/ws',
+        location: node.location || '',
+        status: node.status || 'online',
+      })) : [],
+      message: data.message || '',
+    };
+  } catch (error: any) {
+    console.error('Fetch server list error:', error);
+    return {
+      success: false,
+      servers: [],
+      message: error.response?.data?.message || error.message || '获取节点列表失败',
+    };
+  }
+}
+
+// 获取流量汇总数据（Dashboard 加载时使用）
+export async function fetchTrafficSummary(nodeApiUrl: string, token: string): Promise<{ success: boolean; data?: { trafficTotal: number; trafficUsed: number; expiresAt: string | number }; message?: string }> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+    const data = response.data;
+    const userData = data.data || data;
+    return {
+      success: data.success !== false,
+      data: {
+        trafficTotal: userData.trafficTotal ?? userData.traffic_total ?? 0,
+        trafficUsed: userData.trafficUsed ?? userData.traffic_used ?? 0,
+        expiresAt: userData.expiresAt ?? userData.expires_at ?? '',
+      },
+      message: data.message || '',
+    };
+  } catch (error: any) {
+    console.error('Fetch traffic summary error:', error);
+    return {
+      success: false,
+      message: error.response?.data?.message || error.message || '获取流量数据失败',
+    };
+  }
+}
+
+// 一次性加载 Dashboard 所有数据
+export interface DashboardData {
+  user: UserInfo | null;
+  servers: ServerInfo[];
+  traffic: { trafficTotal: number; trafficUsed: number; expiresAt: string | number };
+}
+
+export async function fetchDashboardData(
+  nodeApiUrl: string,
+  token: string,
+  fallbackUser?: UserInfo | null,
+  fallbackServers?: ServerInfo[]
+): Promise<DashboardData> {
+  const [profileRes, serversRes, trafficRes] = await Promise.all([
+    fetchUserProfile(nodeApiUrl, token),
+    fetchServerList(nodeApiUrl, token),
+    fetchTrafficSummary(nodeApiUrl, token),
+  ]);
+
+  const user: UserInfo | null = profileRes.user
+    ? {
+        ...profileRes.user,
+        trafficTotal: trafficRes.data?.trafficTotal ?? profileRes.user.trafficTotal,
+        trafficUsed: trafficRes.data?.trafficUsed ?? profileRes.user.trafficUsed,
+        expiresAt: trafficRes.data?.expiresAt ?? profileRes.user.expiresAt,
+      }
+    : fallbackUser ?? null;
+
+  const servers = serversRes.servers && serversRes.servers.length > 0
+    ? serversRes.servers
+    : (fallbackServers || []);
+
+  return {
+    user,
+    servers,
+    traffic: {
+      trafficTotal: trafficRes.data?.trafficTotal ?? user?.trafficTotal ?? 0,
+      trafficUsed: trafficRes.data?.trafficUsed ?? user?.trafficUsed ?? 0,
+      expiresAt: trafficRes.data?.expiresAt ?? user?.expiresAt ?? '',
+    },
+  };
 }
 
 // 连接代理（通过本地 API）

@@ -18,32 +18,48 @@ import {
   Copy,
   Check,
   AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs } from '../utils/api';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, fetchDashboardData } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const {
-    user,
-    servers,
-    connection,
-    config,
-    token,
-    password,
-    updateConfig,
-    startConnecting,
-    connectionSuccess,
-    connectionFailed,
-    startDisconnecting,
-    disconnectionSuccess,
-    addLog,
-    clearLogs,
-    logs,
-    logout,
-  } = useAppStore();
+  
+  const user = useAppStore((state) => state.user);
+  const servers = useAppStore((state) => state.servers);
+  const connection = useAppStore((state) => state.connection);
+  const config = useAppStore((state) => state.config);
+  const token = useAppStore((state) => state.token);
+  const password = useAppStore((state) => state.password);
+  const logs = useAppStore((state) => state.logs);
+  const isLoggedIn = useAppStore((state) => state.isLoggedIn);
+  const loading = useAppStore((state) => state.loading);
+  const dashboardFetched = useAppStore((state) => state.dashboardFetched);
+  
+  const updateConfig = useAppStore((state) => state.updateConfig);
+  const startConnecting = useAppStore((state) => state.startConnecting);
+  const connectionSuccess = useAppStore((state) => state.connectionSuccess);
+  const connectionFailed = useAppStore((state) => state.connectionFailed);
+  const startDisconnecting = useAppStore((state) => state.startDisconnecting);
+  const disconnectionSuccess = useAppStore((state) => state.disconnectionSuccess);
+  const addLog = useAppStore((state) => state.addLog);
+  const clearLogs = useAppStore((state) => state.clearLogs);
+  const logout = useAppStore((state) => state.logout);
+  const setLoading = useAppStore((state) => state.setLoading);
+  const updateUserData = useAppStore((state) => state.updateUserData);
+  const setServers = useAppStore((state) => state.setServers);
+  const updateTrafficData = useAppStore((state) => state.updateTrafficData);
+  const setDashboardFetched = useAppStore((state) => state.setDashboardFetched);
+  
+  console.log('Dashboard render:', { 
+    user: user ? user.username : null, 
+    serversCount: servers?.length, 
+    isLoggedIn,
+    userFull: user 
+  });
 
   const [selectedServer, setSelectedServer] = useState<ServerInfo | null>(null);
   const [serverDropdownOpen, setServerDropdownOpen] = useState(false);
@@ -51,6 +67,7 @@ export default function Dashboard() {
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<'overview' | 'logs'>('overview');
   const [connectionDuration, setConnectionDuration] = useState(0);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
 
   const serversArray = servers || [];
@@ -65,6 +82,65 @@ export default function Dashboard() {
       }
     }
   }, [serversArray, config.selectedServer]);
+
+  // 进入 Dashboard 时请求用户信息、服务器节点、流量数据（只请求一次）
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    
+    if (dashboardFetched) {
+      console.log('Dashboard data already fetched, skipping');
+      return;
+    }
+
+    const loadDashboardData = async () => {
+      const nodeApiUrl = config.nodeApiUrl || config.managerApiUrl;
+      if (!nodeApiUrl) {
+        console.log('No node API URL configured, skip fetching dashboard data');
+        setDashboardFetched(true);
+        return;
+      }
+
+      setLoading(true, '正在加载数据...');
+      setFetchError(null);
+      
+      try {
+        console.log('Fetching dashboard data...', { nodeApiUrl, hasToken: !!token });
+        const data = await fetchDashboardData(nodeApiUrl, token, user, serversArray);
+        console.log('Dashboard data fetched:', data);
+        
+        if (data.user) {
+          updateUserData(data.user);
+        }
+        
+        if (data.servers && data.servers.length > 0) {
+          setServers(data.servers);
+        }
+        
+        if (data.user && (data.traffic.trafficTotal || data.traffic.trafficUsed)) {
+          updateTrafficData(data.traffic.trafficTotal, data.traffic.trafficUsed, data.traffic.expiresAt);
+        }
+        
+        addLog('info', 'Dashboard 数据加载完成');
+      } catch (err: any) {
+        console.error('Failed to load dashboard data:', err);
+        setFetchError(err.message || '数据加载失败');
+        addLog('warn', 'Dashboard 数据加载失败: ' + (err.message || '未知错误'));
+      } finally {
+        setDashboardFetched(true);
+        setLoading(false);
+      }
+    };
+
+    loadDashboardData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn]);
+
+  useEffect(() => {
+    console.log('Dashboard user changed:', user);
+    if (!user) {
+      navigate('/login');
+    }
+  }, [user, navigate]);
 
   useEffect(() => {
     if (connection.connected && connection.currentServer) {
@@ -206,6 +282,7 @@ export default function Dashboard() {
     if (connection.connected) {
       handleDisconnect();
     }
+    updateConfig({ autoLogin: false });
     logout();
     navigate('/login');
   };
@@ -241,6 +318,12 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2">
+            {loading && (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-300 text-xs">
+                <Loader2 size={14} className="animate-spin" />
+                <span>加载中</span>
+              </div>
+            )}
             <button
               onClick={() => navigate('/settings')}
               className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
@@ -264,6 +347,12 @@ export default function Dashboard() {
             </button>
           </div>
         </div>
+        {fetchError && (
+          <div className="mt-3 p-2 bg-yellow-500/10 border border-yellow-500/30 rounded-lg text-yellow-300 text-xs flex items-center gap-2">
+            <AlertCircle size={14} />
+            <span>部分数据加载失败: {fetchError}（已使用本地缓存数据）</span>
+          </div>
+        )}
       </header>
 
       <div className="flex-1 flex overflow-hidden">
