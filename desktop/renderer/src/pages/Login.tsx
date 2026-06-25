@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle, Check } from 'lucide-react';
 import { useAppStore } from '../store';
-import { login, getSliderCaptcha, verifySliderCaptcha, getMockServers, getMockUser } from '../utils/api';
+import { login, getSliderCaptcha, verifySliderCaptcha } from '../utils/api';
 import type { SliderCaptcha } from '../types';
 
 export default function Login() {
@@ -236,15 +236,15 @@ export default function Login() {
           return;
         }
         
-        console.log('Using mock data for demo:', result.message);
-        const mockUser = getMockUser();
-        const mockServers = getMockServers();
-        console.log('Mock user:', mockUser);
-        console.log('Mock servers:', mockServers);
-        useAppStore.getState().login(mockUser, mockServers, '', password);
-      } else {
-        useAppStore.getState().login(result.user, result.servers, result.token || '', password);
+        setError(result.message || '登录失败');
+        setLoading(false);
+        if (!autoLogin) {
+          loadCaptcha();
+        }
+        return;
       }
+      
+      useAppStore.getState().login(result.user, result.servers, result.token || '', password);
 
       updateConfig({
         username: rememberPassword ? username : '',

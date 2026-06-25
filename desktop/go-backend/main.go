@@ -50,26 +50,9 @@ var (
 	isConnected     bool
 	currentServer   string
 	currentServerID string
-	mockMode        bool
 )
 
 const maxLogs = 500
-
-// 初始化 mock 模式
-func init() {
-	// 可以通过环境变量或命令行参数设置
-	mockMode = os.Getenv("ALDUX_MOCK_MODE") == "true"
-}
-
-// parseMockMode 从 URL 参数解析 mock 模式
-func parseMockMode(r *http.Request) bool {
-	// 先检查 URL 查询参数
-	if r.URL.Query().Get("mock") == "true" {
-		return true
-	}
-	// 再检查全局环境变量
-	return mockMode
-}
 
 func getClientPath() string {
 	exePath, err := os.Executable()
@@ -158,9 +141,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	addLog("DEBUG", fmt.Sprintf("handleConnect called with URL: %s", r.URL.String()))
-	addLog("DEBUG", fmt.Sprintf("handleConnect mock param: %s", r.URL.Query().Get("mock")))
-	
 	clientMutex.Lock()
 	defer clientMutex.Unlock()
 	
@@ -183,19 +163,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", serverName, req.ServerAddress, req.ServerPort))
-
-	if parseMockMode(r) {
-		addLog("DEBUG", "Mock mode detected, returning success")
-		isConnected = true
-		currentServer = serverName
-		currentServerID = req.ServerId
-		addLog("INFO", "Mock mode: Simulated connection successful")
-		json.NewEncoder(w).Encode(ConnectResponse{
-			Success: true,
-			Message: "Connected successfully (mock mode)",
-		})
-		return
-	}
 
 	// 获取客户端路径
 	clientPath := getClientPath()
@@ -391,19 +358,6 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	
 	clientMutex.Lock()
 	defer clientMutex.Unlock()
-
-	// Mock 模式下的断开连接
-	if parseMockMode(r) {
-		isConnected = false
-		currentServer = ""
-		currentServerID = ""
-		addLog("INFO", "Mock mode: Simulated disconnection")
-		json.NewEncoder(w).Encode(ConnectResponse{
-			Success: true,
-			Message: "Disconnected successfully (mock mode)",
-		})
-		return
-	}
 
 	if !isConnected || clientCmd == nil {
 		json.NewEncoder(w).Encode(ConnectResponse{

@@ -413,38 +413,3 @@ export async function updateUserPreferences(nodeApiUrl: string, token: string, p
     };
   }
 }
-
-// 获取服务器列表（模拟数据，实际应从管理面板获取）
-export function getMockServers(): ServerInfo[] {
-  return [
-    {
-      id: 'server-1',
-      name: '美国节点 1',
-      address: '154.219.122.205',
-      port: 8443,
-      wsPath: '/ws',
-      location: '美国·洛杉矶',
-      status: 'online',
-    },
-    {
-      id: 'server-2',
-      name: '日本节点 1',
-      address: '127.0.0.1',
-      port: 8443,
-      wsPath: '/ws',
-      location: '日本·东京',
-      status: 'offline',
-    },
-  ];
-}
-
-// 获取模拟用户数据
-export function getMockUser(): UserInfo {
-  return {
-    username: 'aldux',
-    trafficTotal: 50 * 1024 * 1024 * 1024, // 50GB
-    trafficUsed: 5 * 1024 * 1024 * 1024, // 5GB
-    expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    enabled: true,
-  };
-}
