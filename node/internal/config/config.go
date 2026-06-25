@@ -13,6 +13,7 @@ type Config struct {
 	ManagerAddress      string
 	NodeSecret          string
 	ListenAddress       string
+	PublicAddress       string
 	WebSocketPath       string
 	Location            string
 	MaxConnections      int64
@@ -45,6 +46,7 @@ func DefaultConfig() *Config {
 		NodeName:            "Default Node",
 		ManagerAddress:      "localhost:50051",
 		ListenAddress:       ":8443",
+		PublicAddress:       "",
 		WebSocketPath:       "/ws",
 		Location:            "Unknown",
 		MaxConnections:      1000,

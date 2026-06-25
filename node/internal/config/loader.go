@@ -15,6 +15,7 @@ type NodeConfig struct {
 		ManagerAddress  string   `yaml:"manager_address"`
 		Secret          string   `yaml:"secret"`
 		ListenAddress   string   `yaml:"listen_address"`
+		PublicAddress   string   `yaml:"public_address"`
 		WebSocketPath   string   `yaml:"websocket_path"`
 		Location        string   `yaml:"location"`
 		MaxConnections  int64    `yaml:"max_connections"`
@@ -59,6 +60,7 @@ func LoadConfigFromFile(path string) (*Config, error) {
 	cfg.ManagerAddress = nodeCfg.Node.ManagerAddress
 	cfg.NodeSecret = nodeCfg.Node.Secret
 	cfg.ListenAddress = nodeCfg.Node.ListenAddress
+	cfg.PublicAddress = nodeCfg.Node.PublicAddress
 	cfg.WebSocketPath = nodeCfg.Node.WebSocketPath
 	cfg.Location = nodeCfg.Node.Location
 	cfg.MaxConnections = nodeCfg.Node.MaxConnections
@@ -91,6 +93,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("LISTEN_ADDRESS"); v != "" {
 		cfg.ListenAddress = v
+	}
+	if v := os.Getenv("PUBLIC_ADDRESS"); v != "" {
+		cfg.PublicAddress = v
 	}
 	if v := os.Getenv("WEBSOCKET_PATH"); v != "" {
 		cfg.WebSocketPath = v

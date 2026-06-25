@@ -15,6 +15,7 @@ func main() {
 	nodeName := flag.String("node-name", "Default Node", "Node name")
 	managerAddr := flag.String("manager", "localhost:50051", "Manager server address")
 	listenAddr := flag.String("listen", ":8443", "Listen address")
+	publicAddr := flag.String("public", "", "Public address (for clients to connect)")
 	wsPath := flag.String("ws-path", "/ws", "WebSocket path")
 	location := flag.String("location", "Unknown", "Node location")
 	maxConns := flag.Int64("max-connections", 1000, "Max connections")
@@ -40,6 +41,7 @@ func main() {
 		cfg.NodeName = *nodeName
 		cfg.ManagerAddress = *managerAddr
 		cfg.ListenAddress = *listenAddr
+		cfg.PublicAddress = *publicAddr
 		cfg.WebSocketPath = *wsPath
 		cfg.Location = *location
 		cfg.MaxConnections = *maxConns

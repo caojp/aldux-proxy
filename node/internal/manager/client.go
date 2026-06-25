@@ -182,10 +182,15 @@ func (c *ManagerClient) Register() (*proto.Config, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	address := c.config.PublicAddress
+	if address == "" {
+		address = c.config.ListenAddress
+	}
+
 	resp, err := c.nodeClient.Register(ctx, &proto.RegisterRequest{
 		NodeId:         c.config.NodeID,
 		NodeName:       c.config.NodeName,
-		Address:        c.config.ListenAddress,
+		Address:        address,
 		Port:           8443,
 		Location:       c.config.Location,
 		MaxConnections: c.config.MaxConnections,
