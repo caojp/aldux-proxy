@@ -244,7 +244,36 @@ export default function Login() {
         return;
       }
       
-      useAppStore.getState().login(result.user, result.servers, result.token || '', password);
+      // 后端返回的数据结构: result.data.token, result.data.user_info, result.data.nodes
+      const loginData = (result as any).data || result;
+      const token = loginData.token || '';
+      const userInfo = loginData.user_info || loginData.user;
+      const nodes = loginData.nodes || loginData.servers || [];
+      
+      // 转换用户信息
+      const user: any = userInfo ? {
+        id: userInfo.id,
+        username: userInfo.username,
+        email: userInfo.email,
+        trafficTotal: userInfo.traffic_total ?? userInfo.trafficTotal ?? 0,
+        trafficUsed: userInfo.traffic_used ?? userInfo.trafficUsed ?? 0,
+        expiresAt: userInfo.expires_at ?? userInfo.expiresAt ?? '',
+        enabled: userInfo.enabled ?? true,
+      } : null;
+      
+      // 转换节点列表
+      const servers = Array.isArray(nodes) ? nodes.map((node: any) => ({
+        id: node.id || '',
+        name: node.name || '',
+        address: node.address || '',
+        port: node.port || 0,
+        wsPath: node.ws_path || node.wsPath || '/ws',
+        location: node.location || '',
+        status: (node.status || 'online') as 'online' | 'offline',
+      })) : [];
+      
+      console.log('Login data extracted:', { token, user, servers });
+      useAppStore.getState().login(user, servers, token, password);
 
       updateConfig({
         username: rememberPassword ? username : '',

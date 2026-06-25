@@ -327,7 +327,18 @@ export default function Dashboard() {
     return 'info';
   };
 
-  const trafficPercentage = user ? calculatePercentage(user.trafficUsed, user.trafficTotal) : 0;
+  const formatServerAddress = (address: string, port: number): string => {
+    if (!address || address.trim() === '' || address.trim() === ':') {
+      return '地址格式异常';
+    }
+    if (address.startsWith(':')) {
+      return `${address}:${port}`;
+    }
+    return `${address}:${port}`;
+  };
+
+  const isUnlimitedTraffic = user && user.trafficTotal === 0;
+  const trafficPercentage = isUnlimitedTraffic ? 0 : (user ? calculatePercentage(user.trafficUsed, user.trafficTotal) : 0);
 
   return (
     <div className="h-screen flex flex-col">
@@ -406,20 +417,29 @@ export default function Dashboard() {
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-gray-400">已用流量</span>
                 <span className="text-sm font-medium text-white">
-                  {user ? formatBytes(user.trafficUsed) : '-'} / {user ? formatBytes(user.trafficTotal) : '-'}
+                  {user ? formatBytes(user.trafficUsed) : '-'} / {isUnlimitedTraffic ? '无限流量' : (user ? formatBytes(user.trafficTotal) : '-')}
                 </span>
               </div>
-              <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 ${
-                    trafficPercentage > 80 ? 'bg-gradient-to-r from-red-500 to-orange-500' : 'bg-gradient-to-r from-blue-500 to-purple-600'
-                  }`}
-                  style={{ width: `${trafficPercentage}%` }}
-                />
-              </div>
+              {isUnlimitedTraffic ? (
+                <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-green-500 to-emerald-500"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              ) : (
+                <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      trafficPercentage > 80 ? 'bg-gradient-to-r from-red-500 to-orange-500' : 'bg-gradient-to-r from-blue-500 to-purple-600'
+                    }`}
+                    style={{ width: `${trafficPercentage}%` }}
+                  />
+                </div>
+              )}
               <div className="flex justify-between mt-2 text-xs">
-                <span className="text-gray-500">剩余: {user ? formatBytes(user.trafficTotal - user.trafficUsed) : '-'}</span>
-                <span className="text-gray-500">{trafficPercentage.toFixed(1)}%</span>
+                <span className="text-gray-500">剩余: {isUnlimitedTraffic ? '无限流量' : (user ? formatBytes(user.trafficTotal - user.trafficUsed) : '-')}</span>
+                <span className="text-gray-500">{isUnlimitedTraffic ? '无限' : `${trafficPercentage.toFixed(1)}%`}</span>
               </div>
             </div>
           </div>
@@ -467,7 +487,7 @@ export default function Dashboard() {
                         </div>
                       </div>
                       <span className="text-xs text-gray-500">
-                        {server.address}:{server.port}
+                        {formatServerAddress(server.address, server.port)}
                       </span>
                     </button>
                   ))}
@@ -581,7 +601,7 @@ export default function Dashboard() {
                         </div>
                         <div className="flex justify-between">
                           <span className="text-gray-400 text-sm">服务器地址</span>
-                          <span className="text-white text-sm">{connection.currentServer.address}</span>
+                          <span className="text-white text-sm">{formatServerAddress(connection.currentServer.address, connection.currentServer.port)}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-gray-400 text-sm">端口</span>
