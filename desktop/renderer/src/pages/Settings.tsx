@@ -57,7 +57,7 @@ export default function Settings() {
     // 从后端加载用户偏好设置
     const loadPreferences = async () => {
       if (token && config.nodeApiUrl) {
-        const result = await getUserPreferences(config.nodeApiUrl, token);
+        const result = await getUserPreferences(config.nodeApiUrl);
         if (result.success && result.data) {
           setRememberPassword(result.data.remember_password);
           setAutoLogin(result.data.auto_login);
@@ -83,7 +83,7 @@ export default function Settings() {
     
     // 同步到后端
     if (token && config.nodeApiUrl) {
-      const result = await updateUserPreferences(config.nodeApiUrl, token, {
+      const result = await updateUserPreferences(config.nodeApiUrl, {
         remember_password: rememberPassword,
         auto_login: autoLogin,
         auto_connect: autoConnect,
@@ -147,8 +147,7 @@ export default function Settings() {
       const result = await changePassword(
         oldPassword,
         newPassword,
-        managerApiUrl,
-        token
+        managerApiUrl
       );
 
       if (result.success) {

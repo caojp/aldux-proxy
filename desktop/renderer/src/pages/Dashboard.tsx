@@ -105,7 +105,7 @@ export default function Dashboard() {
       
       try {
         console.log('Fetching dashboard data...', { nodeApiUrl, hasToken: !!token });
-        const data = await fetchDashboardData(nodeApiUrl, token, user, serversArray);
+        const data = await fetchDashboardData(nodeApiUrl, user, serversArray);
         console.log('Dashboard data fetched:', data);
         
         if (data.user) {

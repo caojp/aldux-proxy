@@ -9,10 +9,18 @@ const api = axios.create({
   },
 });
 
+// 请求拦截器：自动添加 token
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('aldux-proxy-token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
 // 在 Electron 渲染进程中，SSL 证书验证由主进程处理
 // 通过设置环境变量或直接配置来跳过验证
 api.interceptors.request.use((config) => {
-  // Electron 已经在主进程中设置了忽略证书错误的开关
   return config;
 });
 
@@ -129,11 +137,9 @@ export async function login(
 }
 
 // 刷新用户信息（直接调用 Node API）
-export async function refreshProfile(nodeApiUrl: string, token: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
+export async function refreshProfile(nodeApiUrl: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
   try {
-    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`);
     return response.data;
   } catch (error: any) {
     console.error('Refresh profile error:', error);
@@ -145,11 +151,9 @@ export async function refreshProfile(nodeApiUrl: string, token: string): Promise
 }
 
 // 获取用户详细信息（Dashboard 加载时使用）
-export async function fetchUserProfile(nodeApiUrl: string, token: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
+export async function fetchUserProfile(nodeApiUrl: string): Promise<{ success: boolean; user?: UserInfo; message?: string }> {
   try {
-    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`);
     const data = response.data;
     const userData = data.data || data;
     return {
@@ -175,11 +179,9 @@ export async function fetchUserProfile(nodeApiUrl: string, token: string): Promi
 }
 
 // 获取服务器节点列表（Dashboard 加载时使用，普通用户可用）
-export async function fetchServerList(nodeApiUrl: string, token: string): Promise<{ success: boolean; servers?: ServerInfo[]; message?: string }> {
+export async function fetchServerList(nodeApiUrl: string): Promise<{ success: boolean; servers?: ServerInfo[]; message?: string }> {
   try {
-    const response = await api.get(`${nodeApiUrl}/api/v1/user/nodes`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/nodes`);
     const data = response.data;
     const list = data.data || data.servers || data;
     return {
@@ -206,11 +208,9 @@ export async function fetchServerList(nodeApiUrl: string, token: string): Promis
 }
 
 // 获取流量汇总数据（Dashboard 加载时使用）
-export async function fetchTrafficSummary(nodeApiUrl: string, token: string): Promise<{ success: boolean; data?: { trafficTotal: number; trafficUsed: number; expiresAt: string | number }; message?: string }> {
+export async function fetchTrafficSummary(nodeApiUrl: string): Promise<{ success: boolean; data?: { trafficTotal: number; trafficUsed: number; expiresAt: string | number }; message?: string }> {
   try {
-    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/profile`);
     const data = response.data;
     const userData = data.data || data;
     return {
@@ -240,14 +240,13 @@ export interface DashboardData {
 
 export async function fetchDashboardData(
   nodeApiUrl: string,
-  token: string,
   fallbackUser?: UserInfo | null,
   fallbackServers?: ServerInfo[]
 ): Promise<DashboardData> {
   const [profileRes, serversRes, trafficRes] = await Promise.all([
-    fetchUserProfile(nodeApiUrl, token),
-    fetchServerList(nodeApiUrl, token),
-    fetchTrafficSummary(nodeApiUrl, token),
+    fetchUserProfile(nodeApiUrl),
+    fetchServerList(nodeApiUrl),
+    fetchTrafficSummary(nodeApiUrl),
   ]);
 
   const user: UserInfo | null = profileRes.user
@@ -285,15 +284,7 @@ export async function connectProxy(request: ConnectRequest & { token: string }):
   });
   
   try {
-    // 检查是否是 mock 用户（aldux 是默认的 mock 用户名）
-    const isMockUser = request.username === 'aldux';
-    
-    let url = `${LOCAL_API_URL}/connect`;
-    if (isMockUser) {
-      url += '?mock=true';
-    }
-    
-    const response = await api.post(url, request);
+    const response = await api.post(`${LOCAL_API_URL}/connect`, request);
     console.log('connectProxy response:', response.data);
     return response.data;
   } catch (error: any) {
@@ -354,15 +345,12 @@ export async function getLogs(): Promise<{ logs: string[] }> {
 export async function changePassword(
   oldPassword: string,
   newPassword: string,
-  nodeApiUrl: string,
-  token: string
+  nodeApiUrl: string
 ): Promise<{ success: boolean; message: string }> {
   try {
     const response = await api.post(`${nodeApiUrl}/api/v1/user/password`, {
       old_password: oldPassword,
       new_password: newPassword,
-    }, {
-      headers: { 'Authorization': `Bearer ${token}` },
     });
     return response.data;
   } catch (error: any) {
@@ -383,11 +371,9 @@ export interface UserPreferences {
 }
 
 // 获取用户偏好设置
-export async function getUserPreferences(nodeApiUrl: string, token: string): Promise<{ success: boolean; data?: UserPreferences; message?: string }> {
+export async function getUserPreferences(nodeApiUrl: string): Promise<{ success: boolean; data?: UserPreferences; message?: string }> {
   try {
-    const response = await api.get(`${nodeApiUrl}/api/v1/user/preferences`, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.get(`${nodeApiUrl}/api/v1/user/preferences`);
     return response.data;
   } catch (error: any) {
     console.error('Get preferences error:', error);
@@ -399,11 +385,9 @@ export async function getUserPreferences(nodeApiUrl: string, token: string): Pro
 }
 
 // 更新用户偏好设置
-export async function updateUserPreferences(nodeApiUrl: string, token: string, preferences: UserPreferences): Promise<{ success: boolean; message?: string }> {
+export async function updateUserPreferences(nodeApiUrl: string, preferences: UserPreferences): Promise<{ success: boolean; message?: string }> {
   try {
-    const response = await api.post(`${nodeApiUrl}/api/v1/user/preferences`, preferences, {
-      headers: { 'Authorization': `Bearer ${token}` },
-    });
+    const response = await api.post(`${nodeApiUrl}/api/v1/user/preferences`, preferences);
     return response.data;
   } catch (error: any) {
     console.error('Update preferences error:', error);
