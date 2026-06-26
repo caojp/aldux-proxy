@@ -51,6 +51,13 @@ var (
 
 const maxLogs = 500
 
+func maskToken(token string) string {
+	if len(token) <= 8 {
+		return "******"
+	}
+	return token[:4] + "..." + token[len(token)-4:]
+}
+
 func getClientPath() string {
 	searchPaths := []string{}
 
@@ -191,6 +198,12 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", serverName, req.ServerAddress, req.ServerPort))
+	addLog("INFO", fmt.Sprintf("Request parameters: ServerId=%s, ServerName=%s, ServerAddress=%s, ServerPort=%d",
+		req.ServerId, req.ServerName, req.ServerAddress, req.ServerPort))
+	addLog("INFO", fmt.Sprintf("Request parameters: ServerWsPath=%s, NodeApiUrl=%s, ManagerApiUrl=%s",
+		req.ServerWsPath, req.NodeApiUrl, req.ManagerApiUrl))
+	addLog("INFO", fmt.Sprintf("Request parameters: SocksPort=%d, HttpPort=%d", req.SocksPort, req.HttpPort))
+	addLog("INFO", fmt.Sprintf("Token provided: %s", maskToken(token)))
 
 	// 获取客户端路径
 	clientPath := getClientPath()
@@ -207,6 +220,9 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	
 	// 启动代理客户端，token 通过环境变量传递，避免出现在进程命令行中
+	addLog("INFO", fmt.Sprintf("Building client command: %s -manager %s -node %s -socks :%d -http :%d -tls-skip-verify",
+		filepath.Base(clientPath), managerUrl, req.ServerId, req.SocksPort, req.HttpPort))
+	
 	cmd := exec.Command(
 		clientPath,
 		"-manager", managerUrl,
@@ -246,6 +262,8 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	
+	addLog("INFO", fmt.Sprintf("Client process started successfully, PID: %d", cmd.Process.Pid))
 	
 	clientCmd = cmd
 	
@@ -327,6 +345,8 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	}()
 	
 	// 等待最多 30 秒看是否能成功连接（国际连接可能需要更长时间）
+	addLog("INFO", "Waiting for client to connect (timeout: 30 seconds)...")
+	
 	select {
 	case <-connectedChan:
 		clientMutex.Lock()
@@ -353,6 +373,9 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		})
 	case <-time.After(30 * time.Second):
 		// 超时也返回失败
+		addLog("ERROR", fmt.Sprintf("Connection timeout after 30 seconds! Server: %s (%s:%d)",
+			serverName, req.ServerAddress, req.ServerPort))
+		addLog("ERROR", "Possible causes: 1) Client process crashed, 2) Network issue, 3) Server unreachable, 4) Token expired")
 		clientMutex.Lock()
 		clientCmd = nil
 		if cmd.Process != nil {
