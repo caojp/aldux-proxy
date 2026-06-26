@@ -138,6 +138,8 @@ func addLog(level, message string) {
 	if len(logBuffer) > maxLogs {
 		logBuffer = logBuffer[1:]
 	}
+	
+	fmt.Println(logEntry)
 }
 
 func handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -268,8 +270,8 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	clientCmd = cmd
 	
 	// 创建通道来等待客户端成功连接
-	connectedChan := make(chan bool, 1)
-	errorChan := make(chan string, 1)
+	connectedChan := make(chan bool, 100)
+	errorChan := make(chan string, 100)
 	
 	// 按行读取输出
 	go func() {
@@ -280,10 +282,8 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 				addLog("INFO", line)
 				// 检测客户端是否成功连接
 				if strings.Contains(line, "Connected") && (strings.Contains(line, "successfully") || strings.Contains(line, "to node")) {
-					select {
-					case connectedChan <- true:
-					default:
-					}
+					addLog("INFO", fmt.Sprintf("Connection success detected, signaling... (line: %s)", line))
+					connectedChan <- true
 				}
 				// 检测登录或连接错误
 				if strings.Contains(line, "Login failed") ||

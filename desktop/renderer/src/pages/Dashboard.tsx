@@ -163,8 +163,6 @@ export default function Dashboard() {
 
   useEffect(() => {
     const interval = setInterval(async () => {
-      if (connection.connecting) return;
-      
       try {
         const status = await getConnectionStatus();
         const logData = await getLogs();
