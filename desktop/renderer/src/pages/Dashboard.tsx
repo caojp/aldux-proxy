@@ -33,7 +33,6 @@ export default function Dashboard() {
   const connection = useAppStore((state) => state.connection);
   const config = useAppStore((state) => state.config);
   const token = useAppStore((state) => state.token);
-  const password = useAppStore((state) => state.password);
   const logs = useAppStore((state) => state.logs);
   const isLoggedIn = useAppStore((state) => state.isLoggedIn);
   const loading = useAppStore((state) => state.loading);
@@ -240,11 +239,8 @@ export default function Dashboard() {
         serverWsPath: selectedServer.wsPath,
         nodeApiUrl: config.nodeApiUrl,
         managerApiUrl: config.managerApiUrl,
-        username: user.username,
-        password: password || config.password || '',
         socksPort: config.socksPort,
         httpPort: config.httpPort,
-        token: token,
       });
       
       clearTimeout(timeoutId);

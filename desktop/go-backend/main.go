@@ -14,18 +14,15 @@ import (
 )
 
 type ConnectRequest struct {
-	ServerId     string `json:"serverId"`
-	ServerName   string `json:"serverName"`
+	ServerId      string `json:"serverId"`
+	ServerName    string `json:"serverName"`
 	ServerAddress string `json:"serverAddress"`
-	ServerPort   int    `json:"serverPort"`
-	ServerWsPath string `json:"serverWsPath"`
-	NodeApiUrl   string `json:"nodeApiUrl"`
+	ServerPort    int    `json:"serverPort"`
+	ServerWsPath  string `json:"serverWsPath"`
+	NodeApiUrl    string `json:"nodeApiUrl"`
 	ManagerApiUrl string `json:"managerApiUrl"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	SocksPort    int    `json:"socksPort"`
-	HttpPort     int    `json:"httpPort"`
-	Token        string `json:"token"`
+	SocksPort     int    `json:"socksPort"`
+	HttpPort      int    `json:"httpPort"`
 }
 
 type ConnectResponse struct {
@@ -101,6 +98,14 @@ func main() {
 	}
 }
 
+func extractBearerToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	return ""
+}
+
 func addLog(level, message string) {
 	logMutex.Lock()
 	defer logMutex.Unlock()
@@ -137,6 +142,15 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(ConnectResponse{
 			Success: false,
 			Message: "Invalid request",
+		})
+		return
+	}
+
+	token := extractBearerToken(r)
+	if token == "" {
+		json.NewEncoder(w).Encode(ConnectResponse{
+			Success: false,
+			Message: "Missing authorization token",
 		})
 		return
 	}
@@ -178,17 +192,16 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	// 启动代理客户端 - 使用客户端支持的参数
+	// 启动代理客户端，token 通过环境变量传递，避免出现在进程命令行中
 	cmd := exec.Command(
 		clientPath,
 		"-manager", managerUrl,
 		"-node", req.ServerId,
 		"-socks", fmt.Sprintf(":%d", req.SocksPort),
 		"-http", fmt.Sprintf(":%d", req.HttpPort),
-		"-username", req.Username,
-		"-password", req.Password,
-		"-tls-skip-verify", // 布尔类型 flag 不需要值
+		"-tls-skip-verify",
 	)
+	cmd.Env = append(os.Environ(), "ALDUX_PROXY_TOKEN="+token)
 	
 	// 捕获输出
 	stdout, err := cmd.StdoutPipe()
@@ -241,9 +254,10 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				// 检测登录或连接错误
-				if strings.Contains(line, "Login failed") || 
+				if strings.Contains(line, "Login failed") ||
+				   strings.Contains(line, "Token authentication failed") ||
 				   strings.Contains(line, "Failed to connect") ||
-				   strings.Contains(line, "Please provide username and password") {
+				   strings.Contains(line, "Please provide -token") {
 					select {
 					case errorChan <- line:
 					default:

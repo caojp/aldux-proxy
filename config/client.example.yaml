@@ -1,8 +1,12 @@
 # Client 客户端配置示例
+# 认证方式：推荐使用 token (通过 -token 参数或 ALDUX_PROXY_TOKEN 环境变量)
+# 命令行启动方式：
+#   aldux-proxy-client.exe -manager "https://your-server:8443" -node "node-001" -token "your-jwt-token" -tls-skip-verify
+# 或通过环境变量：
+#   set ALDUX_PROXY_TOKEN=your-jwt-token
+#   aldux-proxy-client.exe -manager "https://your-server:8443" -node "node-001" -tls-skip-verify
 manager:
-  address: "http://localhost:8080"
-  username: "your_username"
-  password: "your_password"
+  address: "https://your-server:8443"
 
 proxy:
   socks_address: ":1080"

@@ -18,11 +18,19 @@ func main() {
 	httpAddr := flag.String("http", ":8080", "HTTP proxy address")
 	username := flag.String("username", "", "Username")
 	password := flag.String("password", "", "Password")
+	token := flag.String("token", "", "JWT token (preferred, skips password login)")
 	nodeID := flag.String("node", "", "Node ID to connect")
 	tlsSkipVerify := flag.Bool("tls-skip-verify", false, "Skip TLS certificate verification (INSECURE - for testing only)")
 	caCertFile := flag.String("ca-cert", "", "Path to CA certificate file for self-signed certificates")
 
 	flag.Parse()
+
+	// 优先从环境变量读取 token（desktop 后端通过此方式传递，避免命令行暴露）
+	if *token == "" {
+		if envToken := os.Getenv("ALDUX_PROXY_TOKEN"); envToken != "" {
+			*token = envToken
+		}
+	}
 
 	var cfg *config.Config
 	var err error
@@ -57,17 +65,24 @@ func main() {
 
 	apiClient := manager.NewAPIClient(cfg)
 
-	if cfg.Username == "" || cfg.Password == "" {
-		fmt.Println("Please provide username and password")
+	if *token != "" {
+		fmt.Println("Authenticating with token...")
+		if err := apiClient.InitWithToken(*token); err != nil {
+			fmt.Printf("Token authentication failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Token authenticated!")
+	} else if cfg.Username != "" && cfg.Password != "" {
+		fmt.Println("Logging in...")
+		if err := apiClient.Login(cfg.Username, cfg.Password); err != nil {
+			fmt.Printf("Login failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Login successful!")
+	} else {
+		fmt.Println("Please provide -token or username and password")
 		os.Exit(1)
 	}
-
-	fmt.Println("Logging in...")
-	if err := apiClient.Login(cfg.Username, cfg.Password); err != nil {
-		fmt.Printf("Login failed: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Println("Login successful!")
 
 	fmt.Printf("\nWelcome, %s!\n", cfg.UserInfo.Username)
 	fmt.Printf("Traffic: %d / %d bytes\n", cfg.UserInfo.TrafficUsed, cfg.UserInfo.TrafficTotal)

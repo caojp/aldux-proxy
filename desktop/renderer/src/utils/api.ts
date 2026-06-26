@@ -273,16 +273,16 @@ export async function fetchDashboardData(
   };
 }
 
-// 连接代理（通过本地 API）
-export async function connectProxy(request: ConnectRequest & { token: string }): Promise<ConnectResponse> {
-  console.log('connectProxy called:', { 
-    url: `${LOCAL_API_URL}/connect`, 
+// 连接代理（通过本地 API，token 由 Authorization 头传递）
+export async function connectProxy(request: ConnectRequest): Promise<ConnectResponse> {
+  console.log('connectProxy called:', {
+    url: `${LOCAL_API_URL}/connect`,
     serverName: request.serverName,
     serverAddress: request.serverAddress,
     serverPort: request.serverPort,
-    LOCAL_API_URL 
+    LOCAL_API_URL,
   });
-  
+
   try {
     const response = await api.post(`${LOCAL_API_URL}/connect`, request);
     console.log('connectProxy response:', response.data);

@@ -167,6 +167,76 @@ func (c *APIClient) RefreshToken() error {
 	return nil
 }
 
+// InitWithToken 使用已有 Token 初始化会话（跳过密码登录）
+func (c *APIClient) InitWithToken(token string) error {
+	if token == "" {
+		return fmt.Errorf("token is required")
+	}
+	c.config.Token = token
+
+	if _, err := c.GetProfile(); err != nil {
+		return fmt.Errorf("token validation failed: %w", err)
+	}
+	if _, err := c.GetUserNodes(); err != nil {
+		return fmt.Errorf("failed to fetch nodes: %w", err)
+	}
+	if c.config.TokenExpires.IsZero() {
+		c.config.TokenExpires = time.Now().Add(24 * time.Hour)
+	}
+	return nil
+}
+
+// GetUserNodes 获取当前用户可用节点
+func (c *APIClient) GetUserNodes() ([]*config.NodeInfo, error) {
+	if c.config.Token == "" {
+		return nil, fmt.Errorf("not logged in")
+	}
+
+	url := fmt.Sprintf("%s/api/v1/user/nodes", c.config.ManagerAddress)
+
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("Authorization", "Bearer "+c.config.Token)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("get user nodes request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var nodesResp struct {
+		Success bool        `json:"success"`
+		Message string      `json:"message"`
+		Data    []*NodeInfo `json:"data"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&nodesResp); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	if !nodesResp.Success {
+		return nil, fmt.Errorf("get user nodes failed: %s", nodesResp.Message)
+	}
+
+	c.config.Nodes = make([]*config.NodeInfo, len(nodesResp.Data))
+	for i, node := range nodesResp.Data {
+		wsPath := node.WSPath
+		if wsPath == "" {
+			wsPath = "/ws"
+		}
+		c.config.Nodes[i] = &config.NodeInfo{
+			ID:       node.ID,
+			Name:     node.Name,
+			Address:  node.Address,
+			Port:     node.Port,
+			Location: node.Location,
+			Status:   node.Status,
+			WSPath:   wsPath,
+		}
+	}
+
+	return c.config.Nodes, nil
+}
+
 // GetNodes 获取节点列表
 func (c *APIClient) GetNodes() ([]*config.NodeInfo, error) {
 	if c.config.Token == "" {

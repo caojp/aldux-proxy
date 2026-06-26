@@ -69,11 +69,8 @@ export interface ConnectRequest {
   serverWsPath: string;
   nodeApiUrl: string;
   managerApiUrl: string;
-  username: string;
-  password: string;
   socksPort: number;
   httpPort: number;
-  token: string;
 }
 
 export interface ConnectResponse {

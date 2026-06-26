@@ -16,6 +16,10 @@ echo Building Node service...
 go build -ldflags="-s -w" -o dist\aldux-proxy-node.exe .\node\cmd
 if %errorlevel% neq 0 exit /b 1
 
+echo Building Client CLI...
+go build -ldflags="-s -w" -o aldux-proxy-client.exe .\client\cmd\cli
+if %errorlevel% neq 0 exit /b 1
+
 echo Build completed. Output in dist\
 
 endlocal

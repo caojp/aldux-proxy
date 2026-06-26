@@ -7,7 +7,7 @@ interface AppState {
   servers: ServerInfo[];
   isLoggedIn: boolean;
   token: string;
-  password: string; // 用于连接的密码（临时存储）
+  password: string; // 登录时临时使用，不用于代理连接
   
   // 连接状态
   connection: ConnectionStatus;
