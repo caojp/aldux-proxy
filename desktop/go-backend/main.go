@@ -138,8 +138,6 @@ func addLog(level, message string) {
 	if len(logBuffer) > maxLogs {
 		logBuffer = logBuffer[1:]
 	}
-	
-	fmt.Println(logEntry)
 }
 
 func handleConnect(w http.ResponseWriter, r *http.Request) {
