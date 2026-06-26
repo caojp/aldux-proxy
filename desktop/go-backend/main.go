@@ -52,18 +52,32 @@ var (
 const maxLogs = 500
 
 func getClientPath() string {
-	exePath, err := os.Executable()
-	if err == nil {
+	searchPaths := []string{}
+
+	if exePath, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exePath)
-		clientPath := filepath.Join(exeDir, "aldux-proxy-client.exe")
-		if _, err := os.Stat(clientPath); err == nil {
-			return clientPath
-		}
-		clientPath = filepath.Join(filepath.Dir(exeDir), "aldux-proxy-client.exe")
-		if _, err := os.Stat(clientPath); err == nil {
-			return clientPath
+		searchPaths = append(searchPaths,
+			filepath.Join(exeDir, "aldux-proxy-client.exe"),
+			filepath.Join(filepath.Dir(exeDir), "aldux-proxy-client.exe"),
+		)
+	}
+
+	if cwd, err := os.Getwd(); err == nil {
+		searchPaths = append(searchPaths,
+			filepath.Join(cwd, "aldux-proxy-client.exe"),
+			filepath.Join(cwd, "..", "aldux-proxy-client.exe"),
+		)
+	}
+
+	searchPaths = append(searchPaths, "aldux-proxy-client.exe")
+
+	for _, p := range searchPaths {
+		absPath, _ := filepath.Abs(p)
+		if _, err := os.Stat(absPath); err == nil {
+			return absPath
 		}
 	}
+
 	return "aldux-proxy-client.exe"
 }
 
