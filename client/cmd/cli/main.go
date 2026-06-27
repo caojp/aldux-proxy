@@ -4,15 +4,15 @@ import (
 	"aldux-proxy/client/internal/config"
 	"aldux-proxy/client/internal/connection"
 	"aldux-proxy/client/internal/manager"
+	"aldux-proxy/pkg/mux"
 	"aldux-proxy/pkg/proxy"
+	"aldux-proxy/pkg/tunnel"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
-
-	"github.com/gorilla/websocket"
 )
 
 func main() {
@@ -128,48 +128,39 @@ func main() {
 	// 启动Token自动刷新
 	tokenRefreshStop := apiClient.StartTokenRefresh()
 
+	// 创建WebSocket连接包装
+	wsConn := tunnel.NewWebSocketConn(connManager.GetConnection())
+
+	// 创建安全隧道（密钥交换）
+	fmt.Println("Starting key exchange...")
+	secureTunnel, err := tunnel.NewSecureTunnel(wsConn, nil, false)
+	if err != nil {
+		fmt.Printf("Key exchange failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Key exchange successful!")
+
+	// 启动混淆
+	wsConn.StartObfuscation()
+
+	// 创建多路复用客户端会话
+	fmt.Println("Establishing mux session...")
+	muxSession, err := mux.NewClientSession(secureTunnel)
+	if err != nil {
+		fmt.Printf("Mux session failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Mux session established!")
+
 	// 创建代理转发函数
 	forward := func(network, addr string) (net.Conn, error) {
-		conn := connManager.GetConnection()
-		if conn == nil {
-			return nil, fmt.Errorf("not connected")
+		// 打开一个新的stream
+		stream, err := muxSession.OpenStream()
+		if err != nil {
+			return nil, fmt.Errorf("failed to open stream: %w", err)
 		}
 
-		// 创建一个双向管道
-		r, w := net.Pipe()
-
-		// 从代理连接读取数据并写入WebSocket
-		go func() {
-			buf := make([]byte, 65536)
-			for {
-				n, err := r.Read(buf)
-				if err != nil {
-					break
-				}
-				if err := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); err != nil {
-					break
-				}
-			}
-			r.Close()
-			w.Close()
-		}()
-
-		// 从WebSocket读取数据并写入代理连接
-		go func() {
-			for {
-				_, msg, err := conn.ReadMessage()
-				if err != nil {
-					break
-				}
-				if _, err := w.Write(msg); err != nil {
-					break
-				}
-			}
-			r.Close()
-			w.Close()
-		}()
-
-		return w, nil
+		return stream, nil
 	}
 
 	// 启动SOCKS5代理服务器
@@ -227,6 +218,9 @@ func main() {
 	close(tokenRefreshStop)
 	socksListener.Close()
 	httpListener.Close()
+	muxSession.Close()
+	wsConn.StopObfuscation()
+	wsConn.Close()
 	connManager.Disconnect()
 	fmt.Println("Goodbye!")
 }
