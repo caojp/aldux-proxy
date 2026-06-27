@@ -209,3 +209,64 @@ func Handshake(conn net.Conn) error {
 	_, err := conn.Write([]byte{Version, NoAuth})
 	return err
 }
+
+type Socks5Proxy struct {
+	forward func(network, addr string) (net.Conn, error)
+}
+
+func NewSocks5Proxy(forward func(network, addr string) (net.Conn, error)) *Socks5Proxy {
+	return &Socks5Proxy{
+		forward: forward,
+	}
+}
+
+func (sp *Socks5Proxy) Handle(conn net.Conn) {
+	defer conn.Close()
+
+	if err := Handshake(conn); err != nil {
+		return
+	}
+
+	req, err := ReadRequest(conn)
+	if err != nil {
+		return
+	}
+
+	if req.Command != Connect {
+		WriteResponse(conn, &Response{
+			Version: Version,
+			Reply:   CommandNotSupported,
+			BndAddr: "0.0.0.0",
+			BndPort: 0,
+		})
+		return
+	}
+
+	targetAddr := fmt.Sprintf("%s:%d", req.DstAddr, req.DstPort)
+	targetConn, err := sp.forward("tcp", targetAddr)
+	if err != nil {
+		WriteResponse(conn, &Response{
+			Version: Version,
+			Reply:   ConnectionRefused,
+			BndAddr: "0.0.0.0",
+			BndPort: 0,
+		})
+		return
+	}
+	defer targetConn.Close()
+
+	WriteResponse(conn, &Response{
+		Version: Version,
+		Reply:   Succeeded,
+		BndAddr: "0.0.0.0",
+		BndPort: 0,
+	})
+
+	go func() {
+		io.Copy(targetConn, conn)
+		targetConn.Close()
+		conn.Close()
+	}()
+
+	io.Copy(conn, targetConn)
+}

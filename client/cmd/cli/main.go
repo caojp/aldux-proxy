@@ -4,11 +4,15 @@ import (
 	"aldux-proxy/client/internal/config"
 	"aldux-proxy/client/internal/connection"
 	"aldux-proxy/client/internal/manager"
+	"aldux-proxy/pkg/proxy"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/gorilla/websocket"
 )
 
 func main() {
@@ -124,9 +128,95 @@ func main() {
 	// 启动Token自动刷新
 	tokenRefreshStop := apiClient.StartTokenRefresh()
 
+	// 创建代理转发函数
+	forward := func(network, addr string) (net.Conn, error) {
+		conn := connManager.GetConnection()
+		if conn == nil {
+			return nil, fmt.Errorf("not connected")
+		}
+
+		// 创建一个双向管道
+		r, w := net.Pipe()
+
+		// 从代理连接读取数据并写入WebSocket
+		go func() {
+			buf := make([]byte, 65536)
+			for {
+				n, err := r.Read(buf)
+				if err != nil {
+					break
+				}
+				if err := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); err != nil {
+					break
+				}
+			}
+			r.Close()
+			w.Close()
+		}()
+
+		// 从WebSocket读取数据并写入代理连接
+		go func() {
+			for {
+				_, msg, err := conn.ReadMessage()
+				if err != nil {
+					break
+				}
+				if _, err := w.Write(msg); err != nil {
+					break
+				}
+			}
+			r.Close()
+			w.Close()
+		}()
+
+		return w, nil
+	}
+
+	// 启动SOCKS5代理服务器
+	socksListener, err := net.Listen("tcp", cfg.SocksAddress)
+	if err != nil {
+		fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
+		os.Exit(1)
+	}
+	defer socksListener.Close()
+
+	go func() {
+		fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+		for {
+			conn, err := socksListener.Accept()
+			if err != nil {
+				break
+			}
+			go func(conn net.Conn) {
+				pr := proxy.NewSocks5Proxy(forward)
+				pr.Handle(conn)
+			}(conn)
+		}
+	}()
+
+	// 启动HTTP代理服务器
+	httpListener, err := net.Listen("tcp", cfg.HTTPAddress)
+	if err != nil {
+		fmt.Printf("Failed to start HTTP proxy on %s: %v\n", cfg.HTTPAddress, err)
+		os.Exit(1)
+	}
+	defer httpListener.Close()
+
+	go func() {
+		fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
+		for {
+			conn, err := httpListener.Accept()
+			if err != nil {
+				break
+			}
+			go func(conn net.Conn) {
+				pr := proxy.NewHTTPProxy(cfg.HTTPAddress, forward)
+				pr.Handle(conn)
+			}(conn)
+		}
+	}()
+
 	fmt.Println("\nConnected successfully!")
-	fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
-	fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
 	fmt.Println("\nPress Ctrl+C to exit")
 
 	sigChan := make(chan os.Signal, 1)
@@ -135,6 +225,8 @@ func main() {
 
 	fmt.Println("\nDisconnecting...")
 	close(tokenRefreshStop)
+	socksListener.Close()
+	httpListener.Close()
 	connManager.Disconnect()
 	fmt.Println("Goodbye!")
 }

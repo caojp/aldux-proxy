@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -250,12 +251,24 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 				if !connected {
 					if strings.Contains(line, "Connected") && (strings.Contains(line, "successfully") || strings.Contains(line, "to node")) {
 						addLog("INFO", fmt.Sprintf("Connection success detected for line: %s", line))
-						connected = true
-						clientMutex.Lock()
-						isConnected = true
-						currentServer = req.ServerName
-						currentServerID = req.ServerId
-						clientMutex.Unlock()
+						addLog("INFO", fmt.Sprintf("Waiting for proxy ports %d and %d to be ready...", req.SocksPort, req.HttpPort))
+						
+						socksReady := waitForPort(req.SocksPort, 5*time.Second)
+						httpReady := waitForPort(req.HttpPort, 5*time.Second)
+						
+						if socksReady && httpReady {
+							addLog("INFO", fmt.Sprintf("Proxy ports %d and %d are ready", req.SocksPort, req.HttpPort))
+							connected = true
+							clientMutex.Lock()
+							isConnected = true
+							currentServer = req.ServerName
+							currentServerID = req.ServerId
+							clientMutex.Unlock()
+						} else {
+							addLog("ERROR", fmt.Sprintf("Proxy ports not ready: SOCKS5=%v, HTTP=%v", socksReady, httpReady))
+							connectionError = "Proxy ports failed to start listening"
+							connected = true
+						}
 					}
 					if strings.Contains(line, "Login failed") ||
 						strings.Contains(line, "Token authentication failed") ||
@@ -434,6 +447,19 @@ func extractBearerToken(r *http.Request) string {
 		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 	}
 	return ""
+}
+
+func waitForPort(port int, timeout time.Duration) bool {
+	start := time.Now()
+	for time.Since(start) < timeout {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }
 
 func getClientPath() string {
