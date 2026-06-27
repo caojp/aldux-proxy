@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -180,11 +181,21 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer clientMutex.Unlock()
 	
 	if isConnected {
-		json.NewEncoder(w).Encode(ConnectResponse{
-			Success: false,
-			Message: "Already connected",
-		})
-		return
+		if clientCmd != nil && clientCmd.Process != nil {
+			if err := clientCmd.Process.Signal(syscall.Signal(0)); err == nil {
+				addLog("INFO", fmt.Sprintf("Already connected to %s, skipping connection", currentServer))
+				json.NewEncoder(w).Encode(ConnectResponse{
+					Success: true,
+					Message: "Already connected",
+				})
+				return
+			}
+		}
+		addLog("WARN", "Client process not running, resetting connection state")
+		isConnected = false
+		clientCmd = nil
+		currentServer = ""
+		currentServerID = ""
 	}
 	
 	serverName := req.ServerName
