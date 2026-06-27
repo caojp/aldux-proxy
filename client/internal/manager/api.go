@@ -396,7 +396,7 @@ func (c *APIClient) StartTokenRefresh() chan struct{} {
 					if err := c.RefreshToken(); err != nil {
 						fmt.Printf("Failed to refresh token: %v\n", err)
 					} else {
-						fmt.Printf("Token refreshed, new expires at: %s\n", c.config.TokenExpires.Format(time.RFC3339))
+						fmt.Printf("Token refreshed, new token: %s, expires at: %s\n", c.config.Token, c.config.TokenExpires.Format(time.RFC3339))
 					}
 				}
 			}

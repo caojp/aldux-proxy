@@ -341,6 +341,17 @@ export async function getLogs(): Promise<{ logs: string[] }> {
   }
 }
 
+// 获取刷新后的 token（通过本地 API）
+export async function getRefreshedToken(): Promise<{ success: boolean; token?: string }> {
+  try {
+    const response = await api.get(`${LOCAL_API_URL}/token`);
+    return response.data;
+  } catch (error) {
+    console.error('Get refreshed token error:', error);
+    return { success: false };
+  }
+}
+
 // 修改密码（直接调用 Node API）
 export async function changePassword(
   oldPassword: string,

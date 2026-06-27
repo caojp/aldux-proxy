@@ -21,7 +21,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, fetchDashboardData } from '../utils/api';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, fetchDashboardData, getRefreshedToken } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
 
@@ -247,6 +247,16 @@ export default function Dashboard() {
       if (result.success) {
         addLog('info', `成功连接到: ${selectedServer.name}`);
         updateConfig({ selectedServer: selectedServer.id });
+        
+        try {
+          const tokenResult = await getRefreshedToken();
+          if (tokenResult.success && tokenResult.token && tokenResult.token !== token) {
+            addLog('info', 'Token 已更新');
+            localStorage.setItem('aldux-proxy-token', tokenResult.token);
+          }
+        } catch (err) {
+          console.warn('Failed to check refreshed token:', err);
+        }
         
         try {
           if (window.electronAPI?.setSystemProxy) {

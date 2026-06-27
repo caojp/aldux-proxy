@@ -48,6 +48,7 @@ var (
 	isConnected     bool
 	currentServer   string
 	currentServerID string
+	currentToken    string
 )
 
 const maxLogs = 500
@@ -100,6 +101,7 @@ func main() {
 	http.HandleFunc("/api/disconnect", handleDisconnect)
 	http.HandleFunc("/api/status", handleStatus)
 	http.HandleFunc("/api/logs", handleLogs)
+	http.HandleFunc("/api/token", handleToken)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		setCORSHeaders(w)
@@ -139,6 +141,27 @@ func addLog(level, message string) {
 	if len(logBuffer) > maxLogs {
 		logBuffer = logBuffer[1:]
 	}
+}
+
+func handleToken(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+	
+	if r.Method != "GET" {
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"message": "Method not allowed",
+		})
+		return
+	}
+	
+	clientMutex.Lock()
+	token := currentToken
+	clientMutex.Unlock()
+	
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"token":   token,
+	})
 }
 
 func handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +316,17 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(line, "Connected") && (strings.Contains(line, "successfully") || strings.Contains(line, "to node")) {
 					addLog("INFO", fmt.Sprintf("Connection success detected, signaling... (line: %s)", line))
 					connectedChan <- true
+				}
+				// 检测 token 刷新
+				if strings.Contains(line, "Token refreshed") {
+					parts := strings.SplitN(line, "new token: ", 2)
+					if len(parts) > 1 {
+						newToken := strings.TrimSpace(strings.Split(parts[1], ",")[0])
+						clientMutex.Lock()
+						currentToken = newToken
+						clientMutex.Unlock()
+						addLog("INFO", fmt.Sprintf("Token refreshed, updating stored token: %s", maskToken(newToken)))
+					}
 				}
 				// 检测登录或连接错误
 				if strings.Contains(line, "Login failed") ||
