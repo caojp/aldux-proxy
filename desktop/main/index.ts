@@ -93,8 +93,28 @@ function updateTrayMenu() {
 }
 
 function createTray() {
+  let trayIcon: Electron.NativeImage;
+  
   const iconPath = path.join(__dirname, '../renderer/public/icon.png');
-  const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  
+  if (fs.existsSync(iconPath)) {
+    trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  } else {
+    // 创建一个简单的默认图标（16x16像素的蓝色方块）
+    trayIcon = nativeImage.createEmpty();
+    const size = 16;
+    const buffer = Buffer.alloc(size * size * 4);
+    
+    for (let i = 0; i < size * size; i++) {
+      // RGBA格式，蓝色
+      buffer[i * 4] = 66;     // R
+      buffer[i * 4 + 1] = 133;  // G
+      buffer[i * 4 + 2] = 244;  // B
+      buffer[i * 4 + 3] = 255;  // A
+    }
+    
+    trayIcon = nativeImage.createFromBuffer(buffer, { width: size, height: size });
+  }
   
   tray = new Tray(trayIcon);
   updateTrayMenu();

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -153,22 +152,13 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	clientMutex.Lock()
 
 	if isConnected {
-		if clientCmd != nil && clientCmd.Process != nil {
-			if err := clientCmd.Process.Signal(syscall.Signal(0)); err == nil {
-				addLog("INFO", fmt.Sprintf("Already connected to %s, skipping connection", currentServer))
-				clientMutex.Unlock()
-				json.NewEncoder(w).Encode(ConnectResponse{
-					Success: true,
-					Message: "Already connected",
-				})
-				return
-			}
-		}
-		addLog("WARN", "Client process not running, resetting connection state")
-		isConnected = false
-		clientCmd = nil
-		currentServer = ""
-		currentServerID = ""
+		addLog("INFO", fmt.Sprintf("Already connected to %s, skipping connection", currentServer))
+		clientMutex.Unlock()
+		json.NewEncoder(w).Encode(ConnectResponse{
+			Success: true,
+			Message: "Already connected",
+		})
+		return
 	}
 
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", req.ServerName, req.ServerAddress, req.ServerPort))
@@ -307,12 +297,20 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		cmd.Wait()
 		clientMutex.Lock()
+		wasConnected := isConnected
 		if !connected {
 			connectionError = "Client process exited unexpectedly"
 		}
-		isConnected = false
-		currentServer = ""
-		currentServerID = ""
+		// 只有在非主动断开连接的情况下才清除状态
+		// 如果之前已经连接成功，进程退出说明连接异常断开
+		if wasConnected {
+			addLog("WARN", "Client process exited unexpectedly while connected")
+			// 不立即清除状态，让前端轮询检测到异常后处理
+		} else {
+			isConnected = false
+			currentServer = ""
+			currentServerID = ""
+		}
 		clientCmd = nil
 		clientMutex.Unlock()
 		addLog("INFO", "Client process exited")
@@ -384,11 +382,17 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	if clientCmd != nil && clientCmd.Process != nil {
 		addLog("INFO", "Disconnecting client...")
 		clientCmd.Process.Kill()
+		clientCmd.Wait()
 		clientCmd = nil
 		isConnected = false
 		currentServer = ""
 		currentServerID = ""
-		addLog("INFO", "Client disconnected")
+		addLog("INFO", "Client disconnected successfully")
+	} else {
+		addLog("INFO", "No active connection to disconnect")
+		isConnected = false
+		currentServer = ""
+		currentServerID = ""
 	}
 
 	json.NewEncoder(w).Encode(ConnectResponse{
@@ -403,14 +407,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	clientMutex.Lock()
 	connected := isConnected
 	server := currentServer
-	clientCmdCopy := clientCmd
 	clientMutex.Unlock()
-
-	if clientCmdCopy != nil && clientCmdCopy.Process != nil {
-		if err := clientCmdCopy.Process.Signal(syscall.Signal(0)); err != nil {
-			connected = false
-		}
-	}
 
 	json.NewEncoder(w).Encode(StatusResponse{
 		Connected:  connected,
