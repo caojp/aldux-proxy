@@ -87,11 +87,6 @@ func (ph *ProxyHandler) handleStream(stream net.Conn, username, connectionID str
 		sessionMgr:   ph.sessionManager,
 	}
 
-	if err := proxy.Handshake(trafficStream); err != nil {
-		ph.logger.Warn(fmt.Sprintf("SOCKS5 handshake failed: %v", err), username, connectionID, "Proxy")
-		return
-	}
-
 	req, err := proxy.ReadRequest(trafficStream)
 	if err != nil {
 		ph.logger.Warn(fmt.Sprintf("Failed to read request: %v", err), username, connectionID, "Proxy")

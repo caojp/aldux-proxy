@@ -255,12 +255,53 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	}
 	defer targetConn.Close()
 
-	WriteResponse(conn, &Response{
-		Version: Version,
-		Reply:   Succeeded,
-		BndAddr: "0.0.0.0",
-		BndPort: 0,
-	})
+	// 将完整的SOCKS5请求转发到节点端
+	requestBytes := make([]byte, 0, 10+len(req.DstAddr))
+	requestBytes = append(requestBytes, Version)
+	requestBytes = append(requestBytes, req.Command)
+	requestBytes = append(requestBytes, 0x00)
+
+	if ip := net.ParseIP(req.DstAddr); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			requestBytes = append(requestBytes, IPv4)
+			requestBytes = append(requestBytes, ip4...)
+		} else {
+			requestBytes = append(requestBytes, IPv6)
+			requestBytes = append(requestBytes, ip...)
+		}
+	} else {
+		requestBytes = append(requestBytes, DomainName)
+		requestBytes = append(requestBytes, byte(len(req.DstAddr)))
+		requestBytes = append(requestBytes, []byte(req.DstAddr)...)
+	}
+
+	port := make([]byte, 2)
+	binary.BigEndian.PutUint16(port, req.DstPort)
+	requestBytes = append(requestBytes, port...)
+
+	if _, err := targetConn.Write(requestBytes); err != nil {
+		WriteResponse(conn, &Response{
+			Version: Version,
+			Reply:   ConnectionRefused,
+			BndAddr: "0.0.0.0",
+			BndPort: 0,
+		})
+		return
+	}
+
+	// 读取节点端的响应
+	resp, err := ReadResponse(targetConn)
+	if err != nil {
+		WriteResponse(conn, &Response{
+			Version: Version,
+			Reply:   GeneralFailure,
+			BndAddr: "0.0.0.0",
+			BndPort: 0,
+		})
+		return
+	}
+
+	WriteResponse(conn, resp)
 
 	go func() {
 		io.Copy(targetConn, conn)
