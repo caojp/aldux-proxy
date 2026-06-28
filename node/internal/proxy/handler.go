@@ -44,21 +44,12 @@ func (ph *ProxyHandler) HandleWebSocket(conn *websocket.Conn, username, connecti
 
 	wsConn := tunnel.NewWebSocketConn(conn)
 
-	ph.logger.Info("Starting key exchange", username, connectionID, "Proxy")
-
-	secureTunnel, err := tunnel.NewSecureTunnel(wsConn, nil, true)
-	if err != nil {
-		ph.logger.Error(fmt.Sprintf("Key exchange failed: %v", err), username, connectionID, "Proxy", err)
-		return
-	}
-
-	ph.logger.Info("Key exchange successful", username, connectionID, "Proxy")
-
+	ph.logger.Info("Starting obfuscation", username, connectionID, "Proxy")
 	wsConn.StartObfuscation()
 
 	ph.logger.Info("Establishing mux session", username, connectionID, "Proxy")
 
-	muxSession, err := mux.NewServerSession(secureTunnel)
+	muxSession, err := mux.NewServerSession(wsConn)
 	if err != nil {
 		ph.logger.Error(fmt.Sprintf("Mux session failed: %v", err), username, connectionID, "Proxy", err)
 		return

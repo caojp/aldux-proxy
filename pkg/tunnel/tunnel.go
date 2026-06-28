@@ -190,6 +190,10 @@ func (wsc *WebSocketConn) RemoteAddr() net.Addr {
 	return wsc.conn.RemoteAddr()
 }
 
+func (wsc *WebSocketConn) LocalAddr() net.Addr {
+	return wsc.conn.LocalAddr()
+}
+
 func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 	if wsc.local != nil {
 		n, err := wsc.local.Read(p)
@@ -285,8 +289,11 @@ func (wsc *WebSocketConn) SetWriteDeadline(t time.Time) error {
 	return wsc.conn.SetWriteDeadline(t)
 }
 
-func (wsc *WebSocketConn) SetPongHandler(h func(appData string) error) {
-	wsc.conn.SetPongHandler(h)
+func (wsc *WebSocketConn) SetDeadline(t time.Time) error {
+	if err := wsc.SetReadDeadline(t); err != nil {
+		return err
+	}
+	return wsc.SetWriteDeadline(t)
 }
 
 func (t *Tunnel) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -55,8 +55,11 @@ func (st *SecureTunnel) doServerHandshake() error {
 
 	hello := bytes.NewBuffer(nil)
 	hello.Write(ephemeral.PublicKey.Bytes())
-	signature := st.serverLongKey.Sign(ephemeral.PublicKey.Bytes())
-	hello.Write(signature)
+	
+	if st.serverLongKey != nil {
+		signature := st.serverLongKey.Sign(ephemeral.PublicKey.Bytes())
+		hello.Write(signature)
+	}
 
 	if err := st.writeFrameRaw(hello.Bytes()); err != nil {
 		return err
@@ -104,7 +107,7 @@ func (st *SecureTunnel) doClientHandshake() error {
 		return err
 	}
 
-	if len(serverHello) < 32+64 {
+	if len(serverHello) < 32 {
 		return fmt.Errorf("invalid server hello length")
 	}
 

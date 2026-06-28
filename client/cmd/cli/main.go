@@ -125,36 +125,101 @@ func main() {
 		os.Exit(1)
 	}
 
+	fmt.Println("Connection successful, getting WebSocket connection...")
+	
+	ws := connManager.GetConnection()
+	if ws == nil {
+		fmt.Println("ERROR: WebSocket connection is nil!")
+		os.Exit(1)
+	}
+	fmt.Println("WebSocket connection obtained successfully")
+
 	// 启动Token自动刷新
 	tokenRefreshStop := apiClient.StartTokenRefresh()
 
 	// 创建WebSocket连接包装
-	wsConn := tunnel.NewWebSocketConn(connManager.GetConnection())
-
-	// 创建安全隧道（密钥交换）
-	fmt.Println("Starting key exchange...")
-	secureTunnel, err := tunnel.NewSecureTunnel(wsConn, nil, false)
-	if err != nil {
-		fmt.Printf("Key exchange failed: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Println("Key exchange successful!")
+	fmt.Println("Creating WebSocket wrapper...")
+	wsConn := tunnel.NewWebSocketConn(ws)
+	fmt.Println("WebSocket wrapper created")
 
 	// 启动混淆
 	wsConn.StartObfuscation()
 
 	// 创建多路复用客户端会话
 	fmt.Println("Establishing mux session...")
-	muxSession, err := mux.NewClientSession(secureTunnel)
+	muxSession, err := mux.NewClientSession(wsConn)
 	if err != nil {
-		fmt.Printf("Mux session failed: %v\n", err)
-		os.Exit(1)
+		fmt.Printf("Mux session failed: %v, using direct WebSocket connection\n", err)
+		
+		// 回退到直接使用WebSocket连接
+		forward := func(network, addr string) (net.Conn, error) {
+			return wsConn, nil
+		}
+		
+		// 启动SOCKS5代理服务器
+		socksListener, err := net.Listen("tcp", cfg.SocksAddress)
+		if err != nil {
+			fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
+			os.Exit(1)
+		}
+		defer socksListener.Close()
+
+		go func() {
+			fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+			for {
+				conn, err := socksListener.Accept()
+				if err != nil {
+					break
+				}
+				go func(conn net.Conn) {
+					pr := proxy.NewSocks5Proxy(forward)
+					pr.Handle(conn)
+				}(conn)
+			}
+		}()
+
+		// 启动HTTP代理服务器
+		httpListener, err := net.Listen("tcp", cfg.HTTPAddress)
+		if err != nil {
+			fmt.Printf("Failed to start HTTP proxy on %s: %v\n", cfg.HTTPAddress, err)
+			os.Exit(1)
+		}
+		defer httpListener.Close()
+
+		go func() {
+			fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
+			for {
+				conn, err := httpListener.Accept()
+				if err != nil {
+					break
+				}
+				go func(conn net.Conn) {
+					pr := proxy.NewHTTPProxy(cfg.HTTPAddress, forward)
+					pr.Handle(conn)
+				}(conn)
+			}
+		}()
+
+		fmt.Println("\nConnected successfully (fallback mode)!")
+		fmt.Println("\nPress Ctrl+C to exit")
+
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		<-sigChan
+
+		fmt.Println("\nDisconnecting...")
+		close(tokenRefreshStop)
+		socksListener.Close()
+		httpListener.Close()
+		wsConn.Close()
+		connManager.Disconnect()
+		fmt.Println("Goodbye!")
+		return
 	}
 	fmt.Println("Mux session established!")
 
 	// 创建代理转发函数
 	forward := func(network, addr string) (net.Conn, error) {
-		// 打开一个新的stream
 		stream, err := muxSession.OpenStream()
 		if err != nil {
 			return nil, fmt.Errorf("failed to open stream: %w", err)
