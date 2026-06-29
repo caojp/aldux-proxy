@@ -176,6 +176,7 @@ type WebSocketConn struct {
 	remote     io.Reader
 	obfuscator *Obfuscator
 	stopChan   chan struct{}
+	writeMu    sync.Mutex
 }
 
 func NewWebSocketConn(conn *websocket.Conn) *WebSocketConn {
@@ -230,6 +231,8 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 }
 
 func (wsc *WebSocketConn) Write(p []byte) (int, error) {
+	wsc.writeMu.Lock()
+	defer wsc.writeMu.Unlock()
 	err := wsc.conn.WriteMessage(websocket.BinaryMessage, p)
 	if err != nil {
 		return 0, err
@@ -238,6 +241,8 @@ func (wsc *WebSocketConn) Write(p []byte) (int, error) {
 }
 
 func (wsc *WebSocketConn) WriteText(data string) error {
+	wsc.writeMu.Lock()
+	defer wsc.writeMu.Unlock()
 	return wsc.conn.WriteMessage(websocket.TextMessage, []byte(data))
 }
 
