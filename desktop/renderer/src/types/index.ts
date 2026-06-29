@@ -39,6 +39,7 @@ export interface AppConfig {
   autoLogin: boolean;
   socksPort: number;
   httpPort: number;
+  proxyType: 'http' | 'socks5';
   selectedServer: string;
   autoConnect: boolean;
   managerApiUrl: string;

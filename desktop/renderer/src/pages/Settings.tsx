@@ -22,6 +22,7 @@ export default function Settings() {
 
   const [socksPort, setSocksPort] = useState(config.socksPort);
   const [httpPort, setHttpPort] = useState(config.httpPort);
+  const [proxyType, setProxyType] = useState<'http' | 'socks5'>(config.proxyType);
   const [autoConnect, setAutoConnect] = useState(config.autoConnect);
   const [managerApiUrl, setManagerApiUrl] = useState(config.managerApiUrl);
   const [systemProxySupported, setSystemProxySupported] = useState(true);
@@ -75,6 +76,7 @@ export default function Settings() {
     updateConfig({
       socksPort,
       httpPort,
+      proxyType,
       autoConnect,
       managerApiUrl,
       rememberPassword,
@@ -106,7 +108,8 @@ export default function Settings() {
     if (window.electronAPI?.setSystemProxy) {
       try {
         setSystemProxyLoading(true);
-        const success = await window.electronAPI.setSystemProxy(enabled, httpPort, socksPort);
+        const port: number = proxyType === 'http' ? httpPort : socksPort;
+        const success = await window.electronAPI.setSystemProxy(enabled, port, proxyType);
         if (success) {
           setSystemProxyEnabled(enabled);
           addLog('info', `系统代理已${enabled ? '启用' : '禁用'}`);
@@ -202,6 +205,20 @@ export default function Settings() {
             </div>
 
             <div className="space-y-5">
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  代理类型
+                </label>
+                <select
+                  value={proxyType}
+                  onChange={(e) => setProxyType(e.target.value as 'http' | 'socks5')}
+                  className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                >
+                  <option value="http">HTTP</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-300 mb-2">

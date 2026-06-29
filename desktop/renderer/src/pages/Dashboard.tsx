@@ -260,9 +260,11 @@ export default function Dashboard() {
         
         try {
           if (window.electronAPI?.setSystemProxy) {
-            const proxyResult = await window.electronAPI.setSystemProxy(true, config.httpPort, config.socksPort);
+            const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+            const proxyType: 'http' | 'socks5' = config.proxyType;
+            const proxyResult = await window.electronAPI.setSystemProxy(true, proxyPort, proxyType);
             if (proxyResult) {
-              addLog('info', '系统代理已启用');
+              addLog('info', `系统代理已启用 (${config.proxyType.toUpperCase()} 127.0.0.1:${proxyPort})`);
             } else {
               addLog('warn', '系统代理配置失败，请手动配置代理');
             }
@@ -289,7 +291,9 @@ export default function Dashboard() {
     try {
       try {
         if (window.electronAPI?.setSystemProxy) {
-          await window.electronAPI.setSystemProxy(false, config.httpPort, config.socksPort);
+          const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+          const proxyType: 'http' | 'socks5' = config.proxyType;
+          await window.electronAPI.setSystemProxy(false, proxyPort, proxyType);
           addLog('info', '系统代理已关闭');
         }
       } catch (err) {
@@ -633,16 +637,22 @@ export default function Dashboard() {
                     </div>
                     <div className="space-y-2">
                       <div className="flex justify-between">
-                        <span className="text-gray-400 text-sm">SOCKS5 端口</span>
-                        <span className="text-white text-sm">{config.socksPort}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-gray-400 text-sm">HTTP 端口</span>
-                        <span className="text-white text-sm">{config.httpPort}</span>
-                      </div>
-                      <div className="flex justify-between">
                         <span className="text-gray-400 text-sm">代理类型</span>
-                        <span className="text-white text-sm">SOCKS5 / HTTP</span>
+                        <select
+                          value={config.proxyType}
+                          onChange={(e) => updateConfig({ proxyType: e.target.value as 'http' | 'socks5' })}
+                          disabled={connection.connected}
+                          className="bg-white/10 text-white text-sm px-2 py-1 rounded border border-white/20 disabled:opacity-50"
+                        >
+                          <option value="http">HTTP</option>
+                          <option value="socks5">SOCKS5</option>
+                        </select>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-gray-400 text-sm">本地端口</span>
+                        <span className="text-white text-sm">
+                          {config.proxyType === 'http' ? config.httpPort : config.socksPort}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-gray-400 text-sm">加密协议</span>
@@ -689,13 +699,13 @@ export default function Dashboard() {
                       <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
                         <span className="text-blue-400 text-xs font-bold">2</span>
                       </div>
-                      <p>配置浏览器或系统代理：SOCKS5 代理地址为 127.0.0.1:{config.socksPort}</p>
+                      <p>系统代理会在连接成功后自动启用，无需手动配置浏览器代理</p>
                     </div>
                     <div className="flex items-start gap-3">
                       <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
                         <span className="text-blue-400 text-xs font-bold">3</span>
                       </div>
-                      <p>HTTP 代理地址为 127.0.0.1:{config.httpPort}，也可用于浏览器代理配置</p>
+                      <p>可以在"代理配置"中选择HTTP或SOCKS5代理类型</p>
                     </div>
                     <div className="flex items-start gap-3">
                       <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">

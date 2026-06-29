@@ -8,8 +8,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   closeWindow: () => ipcRenderer.invoke('close-window'),
   updateConnectionStatus: (connected: boolean, serverName: string) => 
     ipcRenderer.invoke('update-connection-status', connected, serverName),
-  setSystemProxy: (enabled: boolean, httpPort: number, socksPort: number) => 
-    ipcRenderer.invoke('set-system-proxy', enabled, httpPort, socksPort),
+  setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => 
+    ipcRenderer.invoke('set-system-proxy', enabled, port, proxyType),
   getSystemProxyStatus: () => ipcRenderer.invoke('get-system-proxy-status'),
 });
 
@@ -22,7 +22,7 @@ declare global {
       maximizeWindow: () => Promise<void>;
       closeWindow: () => Promise<void>;
       updateConnectionStatus: (connected: boolean, serverName: string) => Promise<void>;
-      setSystemProxy: (enabled: boolean, httpPort: number, socksPort: number) => Promise<boolean>;
+      setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
       getSystemProxyStatus: () => Promise<{ enabled: boolean; supported: boolean }>;
     };
   }

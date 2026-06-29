@@ -3,7 +3,7 @@
 export interface ElectronAPI {
   updateConnectionStatus?: (connected: boolean, serverName: string) => void;
   getSystemProxyStatus?: () => Promise<{ supported: boolean; enabled: boolean }>;
-  setSystemProxy?: (enabled: boolean, httpPort: number, socksPort: number) => Promise<boolean>;
+  setSystemProxy?: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
 }
 
 declare global {

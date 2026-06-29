@@ -289,7 +289,7 @@ app.on('before-quit', async () => {
   (app as any).isQuiting = true;
   stopBackend();
   // 退出时恢复系统代理设置
-  await setSystemProxy(false, 8080, 1080);
+  await setSystemProxy(false, 8080, 'http');
 });
 
 // IPC Handlers
@@ -336,9 +336,9 @@ ipcMain.handle('update-connection-status', (event, connected: boolean, serverNam
 });
 
 // Windows 系统代理配置
-async function setWindowsProxy(enabled: boolean, httpPort: number, socksPort: number): Promise<boolean> {
+async function setWindowsProxy(enabled: boolean, port: number, proxyType: 'http' | 'socks5'): Promise<boolean> {
   try {
-    const proxyServer = `127.0.0.1:${httpPort}`;
+    const proxyServer = `127.0.0.1:${port}`;
     
     if (enabled) {
       // 启用代理
@@ -366,7 +366,7 @@ async function setWindowsProxy(enabled: boolean, httpPort: number, socksPort: nu
 }
 
 // macOS 系统代理配置
-async function setMacOSProxy(enabled: boolean, httpPort: number, socksPort: number): Promise<boolean> {
+async function setMacOSProxy(enabled: boolean, port: number, proxyType: 'http' | 'socks5'): Promise<boolean> {
   try {
     // 获取主要网络服务
     const { stdout: networkServices } = await execAsync('networksetup -listallnetworkservices');
@@ -383,25 +383,25 @@ async function setMacOSProxy(enabled: boolean, httpPort: number, socksPort: numb
 
       try {
         if (enabled) {
-          // 设置 HTTP 代理
-          await execAsync(`networksetup -setwebproxy "${serviceName}" 127.0.0.1 ${httpPort}`);
-          await execAsync(`networksetup -setwebproxystate "${serviceName}" on`);
-          
-          // 设置 HTTPS 代理
-          await execAsync(`networksetup -setsecurewebproxy "${serviceName}" 127.0.0.1 ${httpPort}`);
-          await execAsync(`networksetup -setsecurewebproxystate "${serviceName}" on`);
-          
-          // 设置 SOCKS 代理
-          await execAsync(`networksetup -setsocksfirewallproxy "${serviceName}" 127.0.0.1 ${socksPort}`);
-          await execAsync(`networksetup -setsocksfirewallproxystate "${serviceName}" on`);
+          if (proxyType === 'http') {
+            // 设置 HTTP 代理
+            await execAsync(`networksetup -setwebproxy "${serviceName}" 127.0.0.1 ${port}`);
+            await execAsync(`networksetup -setwebproxystate "${serviceName}" on`);
+            
+            // 设置 HTTPS 代理
+            await execAsync(`networksetup -setsecurewebproxy "${serviceName}" 127.0.0.1 ${port}`);
+            await execAsync(`networksetup -setsecurewebproxystate "${serviceName}" on`);
+          } else {
+            // 设置 SOCKS 代理
+            await execAsync(`networksetup -setsocksfirewallproxy "${serviceName}" 127.0.0.1 ${port}`);
+            await execAsync(`networksetup -setsocksfirewallproxystate "${serviceName}" on`);
+          }
           
           // 设置绕过代理的域名
           await execAsync(`networksetup -setproxybypassdomains "${serviceName}" "localhost" "127.0.0.1" "*.local"`);
         } else {
-          // 关闭 HTTP 代理
+          // 关闭 HTTP/HTTPS 代理
           await execAsync(`networksetup -setwebproxystate "${serviceName}" off`);
-          
-          // 关闭 HTTPS 代理
           await execAsync(`networksetup -setsecurewebproxystate "${serviceName}" off`);
           
           // 关闭 SOCKS 代理
@@ -421,21 +421,22 @@ async function setMacOSProxy(enabled: boolean, httpPort: number, socksPort: numb
 }
 
 // Linux 系统代理配置 (GNOME/KDE)
-async function setLinuxProxy(enabled: boolean, httpPort: number, socksPort: number): Promise<boolean> {
+async function setLinuxProxy(enabled: boolean, port: number, proxyType: 'http' | 'socks5'): Promise<boolean> {
   try {
-    const proxyURL = `http://127.0.0.1:${httpPort}`;
-    const socksURL = `socks://127.0.0.1:${socksPort}`;
+    const proxyURL = `http://127.0.0.1:${port}`;
+    const socksURL = `socks://127.0.0.1:${port}`;
+    const selectedProxy = proxyType === 'http' ? proxyURL : socksURL;
     
     if (enabled) {
       // 尝试设置 GNOME 代理
       try {
         await execAsync(`gsettings set org.gnome.system.proxy mode 'manual'`);
         await execAsync(`gsettings set org.gnome.system.proxy.http host '127.0.0.1'`);
-        await execAsync(`gsettings set org.gnome.system.proxy.http port ${httpPort}`);
+        await execAsync(`gsettings set org.gnome.system.proxy.http port ${port}`);
         await execAsync(`gsettings set org.gnome.system.proxy.https host '127.0.0.1'`);
-        await execAsync(`gsettings set org.gnome.system.proxy.https port ${httpPort}`);
+        await execAsync(`gsettings set org.gnome.system.proxy.https port ${port}`);
         await execAsync(`gsettings set org.gnome.system.proxy.socks host '127.0.0.1'`);
-        await execAsync(`gsettings set org.gnome.system.proxy.socks port ${socksPort}`);
+        await execAsync(`gsettings set org.gnome.system.proxy.socks port ${port}`);
         await execAsync(`gsettings set org.gnome.system.proxy ignore-hosts "['localhost', '127.0.0.0/8', '*.local']"`);
         console.log('GNOME proxy settings applied');
       } catch (err) {
@@ -492,16 +493,16 @@ async function setLinuxProxy(enabled: boolean, httpPort: number, socksPort: numb
 }
 
 // 跨平台系统代理配置
-async function setSystemProxy(enabled: boolean, httpPort: number, socksPort: number): Promise<boolean> {
+async function setSystemProxy(enabled: boolean, port: number, proxyType: 'http' | 'socks5'): Promise<boolean> {
   const platform = os.platform();
   
   switch (platform) {
     case 'win32':
-      return await setWindowsProxy(enabled, httpPort, socksPort);
+      return await setWindowsProxy(enabled, port, proxyType);
     case 'darwin':
-      return await setMacOSProxy(enabled, httpPort, socksPort);
+      return await setMacOSProxy(enabled, port, proxyType);
     case 'linux':
-      return await setLinuxProxy(enabled, httpPort, socksPort);
+      return await setLinuxProxy(enabled, port, proxyType);
     default:
       console.log(`System proxy configuration is not supported on ${platform}`);
       return false;
@@ -579,8 +580,8 @@ async function getSystemProxyStatus(): Promise<{ enabled: boolean; supported: bo
   }
 }
 
-ipcMain.handle('set-system-proxy', async (event, enabled: boolean, httpPort: number, socksPort: number) => {
-  return await setSystemProxy(enabled, httpPort, socksPort);
+ipcMain.handle('set-system-proxy', async (event, enabled: boolean, port: number, proxyType: 'http' | 'socks5') => {
+  return await setSystemProxy(enabled, port, proxyType);
 });
 
 ipcMain.handle('get-system-proxy-status', async () => {

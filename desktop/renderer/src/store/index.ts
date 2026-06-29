@@ -61,6 +61,7 @@ const defaultConfig: AppConfig = {
   autoLogin: true,
   socksPort: 1080,
   httpPort: 8080,
+  proxyType: 'http',
   selectedServer: '',
   autoConnect: false,
   managerApiUrl: 'http://www.aldus.cn:8090',
