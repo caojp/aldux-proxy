@@ -32,6 +32,8 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		return
 	}
 
+	fmt.Printf("[HTTP Proxy] Received request: %s %s Host: %s\n", req.Method, req.URL.String(), req.URL.Host)
+
 	host := req.URL.Host
 	if !strings.Contains(host, ":") {
 		if req.URL.Scheme == "https" {
@@ -41,8 +43,11 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		}
 	}
 
+	fmt.Printf("[HTTP Proxy] Forwarding to: %s\n", host)
+
 	targetConn, err := hp.forward("tcp", host)
 	if err != nil {
+		fmt.Printf("[HTTP Proxy] Failed to forward: %v\n", err)
 		resp := &http.Response{
 			StatusCode: http.StatusBadGateway,
 			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
@@ -80,6 +85,7 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 	requestBytes = append(requestBytes, port...)
 
 	if _, err := targetConn.Write(requestBytes); err != nil {
+		fmt.Printf("[HTTP Proxy] Failed to write SOCKS5 request: %v\n", err)
 		resp := &http.Response{
 			StatusCode: http.StatusBadGateway,
 			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
@@ -90,6 +96,7 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 
 	socksResp, err := ReadResponse(targetConn)
 	if err != nil {
+		fmt.Printf("[HTTP Proxy] Failed to read SOCKS5 response: %v\n", err)
 		resp := &http.Response{
 			StatusCode: http.StatusBadGateway,
 			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
@@ -99,6 +106,7 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 	}
 
 	if socksResp.Reply != Succeeded {
+		fmt.Printf("[HTTP Proxy] SOCKS5 response failed: %d\n", socksResp.Reply)
 		resp := &http.Response{
 			StatusCode: http.StatusBadGateway,
 			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
@@ -123,19 +131,24 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 
 		io.Copy(conn, targetConn)
 	} else {
-		req.Write(targetConn)
+		if req.ContentLength > 0 {
+			req.Body = io.NopCloser(reader)
+		}
 
-		go func() {
-			io.Copy(targetConn, reader)
-			targetConn.Close()
-			conn.Close()
-		}()
+		if err := req.Write(targetConn); err != nil {
+			fmt.Printf("[HTTP Proxy] Failed to write HTTP request: %v\n", err)
+			return
+		}
 
 		resp, err := http.ReadResponse(bufio.NewReader(targetConn), req)
 		if err != nil {
+			fmt.Printf("[HTTP Proxy] Failed to read HTTP response: %v\n", err)
 			return
 		}
-		resp.Write(conn)
+
+		if err := resp.Write(conn); err != nil {
+			fmt.Printf("[HTTP Proxy] Failed to write HTTP response: %v\n", err)
+		}
 	}
 }
 
