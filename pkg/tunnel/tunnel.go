@@ -247,6 +247,8 @@ func (wsc *WebSocketConn) WriteText(data string) error {
 }
 
 func (wsc *WebSocketConn) WritePing() error {
+	wsc.writeMu.Lock()
+	defer wsc.writeMu.Unlock()
 	return wsc.conn.WriteMessage(websocket.PingMessage, nil)
 }
 

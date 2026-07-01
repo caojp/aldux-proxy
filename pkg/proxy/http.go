@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -53,6 +55,61 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		return
 	}
 	defer targetConn.Close()
+
+	hostParts := strings.Split(host, ":")
+	dstAddr := hostParts[0]
+	dstPort, _ := strconv.Atoi(hostParts[1])
+
+	requestBytes := make([]byte, 0, 10+len(dstAddr))
+	requestBytes = append(requestBytes, Version)
+	requestBytes = append(requestBytes, Connect)
+	requestBytes = append(requestBytes, 0x00)
+
+	if ip := net.ParseIP(dstAddr); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			requestBytes = append(requestBytes, IPv4)
+			requestBytes = append(requestBytes, ip4...)
+		} else {
+			requestBytes = append(requestBytes, IPv6)
+			requestBytes = append(requestBytes, ip...)
+		}
+	} else {
+		requestBytes = append(requestBytes, DomainName)
+		requestBytes = append(requestBytes, byte(len(dstAddr)))
+		requestBytes = append(requestBytes, []byte(dstAddr)...)
+	}
+
+	port := make([]byte, 2)
+	binary.BigEndian.PutUint16(port, uint16(dstPort))
+	requestBytes = append(requestBytes, port...)
+
+	if _, err := targetConn.Write(requestBytes); err != nil {
+		resp := &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
+		}
+		resp.Write(conn)
+		return
+	}
+
+	socksResp, err := ReadResponse(targetConn)
+	if err != nil {
+		resp := &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
+		}
+		resp.Write(conn)
+		return
+	}
+
+	if socksResp.Reply != Succeeded {
+		resp := &http.Response{
+			StatusCode: http.StatusBadGateway,
+			Body:       io.NopCloser(strings.NewReader("Bad Gateway")),
+		}
+		resp.Write(conn)
+		return
+	}
 
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
