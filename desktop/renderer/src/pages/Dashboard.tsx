@@ -239,6 +239,7 @@ export default function Dashboard() {
         managerApiUrl: config.managerApiUrl,
         socksPort: config.socksPort,
         httpPort: config.httpPort,
+        proxyType: config.proxyType,
       });
       
       clearTimeout(timeoutId);

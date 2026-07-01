@@ -26,23 +26,19 @@ func NewHTTPProxy(listenAddr string, forward func(network, addr string) (net.Con
 func (hp *HTTPProxy) Handle(conn net.Conn) {
 	defer conn.Close()
 
-	req, err := http.ReadRequest(bufio.NewReader(conn))
+	reader := bufio.NewReader(conn)
+	req, err := http.ReadRequest(reader)
 	if err != nil {
-		return
-	}
-
-	if req.Method != http.MethodConnect {
-		resp := &http.Response{
-			StatusCode: http.StatusMethodNotAllowed,
-			Body:       io.NopCloser(strings.NewReader("Method Not Allowed")),
-		}
-		resp.Write(conn)
 		return
 	}
 
 	host := req.URL.Host
 	if !strings.Contains(host, ":") {
-		host += ":443"
+		if req.URL.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
 	}
 
 	targetConn, err := hp.forward("tcp", host)
@@ -111,20 +107,36 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		return
 	}
 
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		ProtoMajor: 1,
-		ProtoMinor: 1,
+	if req.Method == http.MethodConnect {
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			ProtoMajor: 1,
+			ProtoMinor: 1,
+		}
+		resp.Write(conn)
+
+		go func() {
+			io.Copy(targetConn, conn)
+			targetConn.Close()
+			conn.Close()
+		}()
+
+		io.Copy(conn, targetConn)
+	} else {
+		req.Write(targetConn)
+
+		go func() {
+			io.Copy(targetConn, reader)
+			targetConn.Close()
+			conn.Close()
+		}()
+
+		resp, err := http.ReadResponse(bufio.NewReader(targetConn), req)
+		if err != nil {
+			return
+		}
+		resp.Write(conn)
 	}
-	resp.Write(conn)
-
-	go func() {
-		io.Copy(targetConn, conn)
-		targetConn.Close()
-		conn.Close()
-	}()
-
-	io.Copy(conn, targetConn)
 }
 
 func (hp *HTTPProxy) Listen() (net.Listener, error) {

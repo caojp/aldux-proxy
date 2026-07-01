@@ -24,6 +24,7 @@ type ConnectRequest struct {
 	ManagerApiUrl string `json:"managerApiUrl"`
 	SocksPort     int    `json:"socksPort"`
 	HttpPort      int    `json:"httpPort"`
+	ProxyType     string `json:"proxyType"`
 }
 
 type ConnectResponse struct {
@@ -166,6 +167,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	addLog("INFO", fmt.Sprintf("Request parameters: ServerId=%s, ServerName=%s, ServerAddress=%s, ServerPort=%d", req.ServerId, req.ServerName, req.ServerAddress, req.ServerPort))
 	addLog("INFO", fmt.Sprintf("Request parameters: ServerWsPath=%s, NodeApiUrl=%s, ManagerApiUrl=%s", req.ServerWsPath, req.NodeApiUrl, req.ManagerApiUrl))
 	addLog("INFO", fmt.Sprintf("Request parameters: SocksPort=%d, HttpPort=%d", req.SocksPort, req.HttpPort))
+	addLog("INFO", fmt.Sprintf("Request parameters: ProxyType=%s", req.ProxyType))
 	addLog("INFO", fmt.Sprintf("Token provided: %s", maskToken(token)))
 
 	clientPath := getClientPath()
@@ -251,13 +253,32 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 				if !connected {
 					if strings.Contains(line, "Connected") && (strings.Contains(line, "successfully") || strings.Contains(line, "to node")) {
 						addLog("INFO", fmt.Sprintf("Connection success detected for line: %s", line))
-						addLog("INFO", fmt.Sprintf("Waiting for proxy ports %d and %d to be ready...", req.SocksPort, req.HttpPort))
 						
-						socksReady := waitForPort(req.SocksPort, 5*time.Second)
-						httpReady := waitForPort(req.HttpPort, 5*time.Second)
+						checkSocks := false
+						checkHttp := false
+						if req.ProxyType == "socks5" {
+							checkSocks = true
+							addLog("INFO", fmt.Sprintf("Waiting for SOCKS5 port %d to be ready...", req.SocksPort))
+						} else {
+							checkHttp = true
+							addLog("INFO", fmt.Sprintf("Waiting for HTTP port %d to be ready...", req.HttpPort))
+						}
+						
+						socksReady := true
+						httpReady := true
+						if checkSocks {
+							socksReady = waitForPort(req.SocksPort, 5*time.Second)
+						}
+						if checkHttp {
+							httpReady = waitForPort(req.HttpPort, 5*time.Second)
+						}
 						
 						if socksReady && httpReady {
-							addLog("INFO", fmt.Sprintf("Proxy ports %d and %d are ready", req.SocksPort, req.HttpPort))
+							if req.ProxyType == "socks5" {
+								addLog("INFO", fmt.Sprintf("SOCKS5 port %d is ready", req.SocksPort))
+							} else {
+								addLog("INFO", fmt.Sprintf("HTTP port %d is ready", req.HttpPort))
+							}
 							connected = true
 							clientMutex.Lock()
 							isConnected = true

@@ -72,6 +72,7 @@ export interface ConnectRequest {
   managerApiUrl: string;
   socksPort: number;
   httpPort: number;
+  proxyType: 'http' | 'socks5';
 }
 
 export interface ConnectResponse {

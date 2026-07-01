@@ -341,23 +341,32 @@ async function setWindowsProxy(enabled: boolean, port: number, proxyType: 'http'
     const proxyServer = `127.0.0.1:${port}`;
     
     if (enabled) {
-      // 启用代理
-      await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f`);
-      await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "${proxyServer}" /f`);
-      await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+      if (proxyType === 'http') {
+        // HTTP 代理设置
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f`);
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "${proxyServer}" /f`);
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+      } else {
+        // SOCKS5 代理设置
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksEnable /t REG_DWORD /d 1 /f`);
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksServer /t REG_SZ /d "${proxyServer}" /f`);
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+      }
       
       // 刷新系统代理设置
       await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
     } else {
-      // 禁用代理
+      // 禁用所有代理
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 0 /f`);
+      await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksEnable /t REG_DWORD /d 0 /f`);
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "" /f`);
+      await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksServer /t REG_SZ /d "" /f`);
       
       // 刷新系统代理设置
       await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
     }
     
-    console.log(`Windows system proxy ${enabled ? 'enabled' : 'disabled'} successfully`);
+    console.log(`Windows system proxy ${enabled ? 'enabled' : 'disabled'} successfully (${proxyType})`);
     return true;
   } catch (error) {
     console.error('Failed to set Windows system proxy:', error);
