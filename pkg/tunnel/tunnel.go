@@ -272,14 +272,6 @@ func (wsc *WebSocketConn) obfuscationLoop() {
 			if wsc.obfuscator.ShouldSendHeartbeat() {
 				wsc.WritePing()
 			}
-
-			if time.Now().Unix()%30 == 0 {
-				wsc.WriteText(GenerateFakeJSON())
-			}
-
-			if time.Now().Unix()%45 == 0 {
-				wsc.WriteText(GenerateIdleFrame())
-			}
 		}
 	}
 }

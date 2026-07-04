@@ -1,14 +1,12 @@
 package proxy
 
 import (
-	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 type HTTPProxy struct {
@@ -26,9 +24,8 @@ func NewHTTPProxy(listenAddr string, forward func(network, addr string) (net.Con
 func (hp *HTTPProxy) Handle(conn net.Conn) {
 	defer conn.Close()
 
-	reader := bufio.NewReader(conn)
 	buf := make([]byte, 4096)
-	n, err := reader.Read(buf)
+	n, err := conn.Read(buf)
 	if err != nil || n == 0 {
 		return
 	}
@@ -81,7 +78,7 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		fmt.Fprintf(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 
 		go func() {
-			io.Copy(targetConn, reader)
+			io.Copy(targetConn, conn)
 			targetConn.Close()
 		}()
 
@@ -126,28 +123,11 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 
 	targetConn.Write(data)
 
-	for {
-		n, err := reader.Read(buf)
-		if err != nil {
-			break
-		}
-		targetConn.Write(buf[:n])
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
 	go func() {
-		defer wg.Done()
-		io.Copy(targetConn, reader)
+		io.Copy(targetConn, conn)
 	}()
 
-	go func() {
-		defer wg.Done()
-		io.Copy(conn, targetConn)
-	}()
-
-	wg.Wait()
+	io.Copy(conn, targetConn)
 }
 
 func (hp *HTTPProxy) sendSOCKS5Request(conn net.Conn, host string, port int) {
