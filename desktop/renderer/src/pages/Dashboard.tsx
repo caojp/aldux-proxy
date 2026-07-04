@@ -260,17 +260,34 @@ export default function Dashboard() {
         }
         
         try {
+          console.log('[DEBUG] Setting system proxy...');
+          console.log('[DEBUG] electronAPI available:', !!window.electronAPI);
+          console.log('[DEBUG] setSystemProxy function:', typeof window.electronAPI?.setSystemProxy);
+          console.log('[DEBUG] config.proxyType:', config.proxyType);
+          console.log('[DEBUG] config.httpPort:', config.httpPort);
+          console.log('[DEBUG] config.socksPort:', config.socksPort);
+          
           if (window.electronAPI?.setSystemProxy) {
             const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
             const proxyType: 'http' | 'socks5' = config.proxyType;
+            
+            console.log('[DEBUG] Calling setSystemProxy with:', { enabled: true, port: proxyPort, proxyType });
+            
             const proxyResult = await window.electronAPI.setSystemProxy(true, proxyPort, proxyType);
+            
+            console.log('[DEBUG] setSystemProxy result:', proxyResult);
+            
             if (proxyResult) {
               addLog('info', `系统代理已启用 (${config.proxyType.toUpperCase()} 127.0.0.1:${proxyPort})`);
             } else {
               addLog('warn', '系统代理配置失败，请手动配置代理');
             }
+          } else {
+            console.log('[DEBUG] setSystemProxy is not available');
+            addLog('warn', '系统代理配置不可用');
           }
         } catch (err) {
+          console.error('[DEBUG] setSystemProxy error:', err);
           addLog('warn', '系统代理配置失败: ' + (err as Error).message);
         }
       } else {

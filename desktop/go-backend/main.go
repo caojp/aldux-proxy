@@ -187,8 +187,28 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addLog("INFO", fmt.Sprintf("Using client executable: %s", clientPath))
-	addLog("INFO", fmt.Sprintf("Building client command: %s -manager %s -node %s -socks :%d -http :%d -tls-skip-verify",
-		filepath.Base(clientPath), managerUrl, req.ServerId, req.SocksPort, req.HttpPort))
+
+	if req.ProxyType == "socks5" && !isPortAvailable(req.SocksPort) {
+		addLog("ERROR", fmt.Sprintf("SOCKS5 port %d is already in use", req.SocksPort))
+		clientMutex.Unlock()
+		json.NewEncoder(w).Encode(ConnectResponse{
+			Success: false,
+			Message: fmt.Sprintf("Port %d is already in use", req.SocksPort),
+		})
+		return
+	}
+	if req.ProxyType == "http" && !isPortAvailable(req.HttpPort) {
+		addLog("ERROR", fmt.Sprintf("HTTP port %d is already in use", req.HttpPort))
+		clientMutex.Unlock()
+		json.NewEncoder(w).Encode(ConnectResponse{
+			Success: false,
+			Message: fmt.Sprintf("Port %d is already in use", req.HttpPort),
+		})
+		return
+	}
+
+	addLog("INFO", fmt.Sprintf("Building client command: %s -manager %s -node %s -socks :%d -http :%d -proxy-type %s -tls-skip-verify",
+		filepath.Base(clientPath), managerUrl, req.ServerId, req.SocksPort, req.HttpPort, req.ProxyType))
 
 	cmd := exec.Command(
 		clientPath,
@@ -196,6 +216,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		"-node", req.ServerId,
 		"-socks", fmt.Sprintf(":%d", req.SocksPort),
 		"-http", fmt.Sprintf(":%d", req.HttpPort),
+		"-proxy-type", req.ProxyType,
 		"-tls-skip-verify",
 	)
 	cmd.Env = append(os.Environ(), "ALDUX_PROXY_TOKEN="+token)
@@ -468,6 +489,15 @@ func extractBearerToken(r *http.Request) string {
 		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 	}
 	return ""
+}
+
+func isPortAvailable(port int) bool {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
 }
 
 func waitForPort(port int, timeout time.Duration) bool {

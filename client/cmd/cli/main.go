@@ -20,6 +20,7 @@ func main() {
 	managerAddr := flag.String("manager", "http://localhost:8080", "Manager server address")
 	socksAddr := flag.String("socks", ":1080", "SOCKS5 proxy address")
 	httpAddr := flag.String("http", ":8080", "HTTP proxy address")
+	proxyType := flag.String("proxy-type", "http", "Proxy type: http or socks5")
 	username := flag.String("username", "", "Username")
 	password := flag.String("password", "", "Password")
 	token := flag.String("token", "", "JWT token (preferred, skips password login)")
@@ -228,29 +229,46 @@ func main() {
 		return stream, nil
 	}
 
-	// 启动SOCKS5代理服务器
-	socksListener, err := net.Listen("tcp", cfg.SocksAddress)
-	if err != nil {
-		fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
-		os.Exit(1)
-	}
-	defer socksListener.Close()
-
-	go func() {
-		fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
-		for {
-			conn, err := socksListener.Accept()
-			if err != nil {
-				break
-			}
-			go func(conn net.Conn) {
-				pr := proxy.NewSocks5Proxy(forward)
-				pr.Handle(conn)
-			}(conn)
+	if *proxyType == "socks5" {
+		socksListener, err := net.Listen("tcp", cfg.SocksAddress)
+		if err != nil {
+			fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
+			os.Exit(1)
 		}
-	}()
+		defer socksListener.Close()
 
-	// 启动HTTP代理服务器
+		go func() {
+			fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+			for {
+				conn, err := socksListener.Accept()
+				if err != nil {
+					break
+				}
+				go func(conn net.Conn) {
+					pr := proxy.NewSocks5Proxy(forward)
+					pr.Handle(conn)
+				}(conn)
+			}
+		}()
+
+		fmt.Println("\nConnected successfully!")
+		fmt.Println("\nPress Ctrl+C to exit")
+
+		sigChan := make(chan os.Signal, 1)
+		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+		<-sigChan
+
+		fmt.Println("\nDisconnecting...")
+		close(tokenRefreshStop)
+		socksListener.Close()
+		muxSession.Close()
+		wsConn.StopObfuscation()
+		wsConn.Close()
+		connManager.Disconnect()
+		fmt.Println("Goodbye!")
+		return
+	}
+
 	httpListener, err := net.Listen("tcp", cfg.HTTPAddress)
 	if err != nil {
 		fmt.Printf("Failed to start HTTP proxy on %s: %v\n", cfg.HTTPAddress, err)
@@ -281,7 +299,6 @@ func main() {
 
 	fmt.Println("\nDisconnecting...")
 	close(tokenRefreshStop)
-	socksListener.Close()
 	httpListener.Close()
 	muxSession.Close()
 	wsConn.StopObfuscation()

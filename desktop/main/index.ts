@@ -340,36 +340,50 @@ async function setWindowsProxy(enabled: boolean, port: number, proxyType: 'http'
   try {
     const proxyServer = `127.0.0.1:${port}`;
     
+    console.log(`[DEBUG] setWindowsProxy called: enabled=${enabled}, port=${port}, proxyType=${proxyType}`);
+    console.log(`[DEBUG] proxyServer: ${proxyServer}`);
+    
     if (enabled) {
       if (proxyType === 'http') {
-        // HTTP 代理设置
+        console.log('[DEBUG] Setting HTTP proxy');
+        console.log('[DEBUG] Executing: reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f');
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f`);
+        console.log('[DEBUG] ProxyEnable set successfully');
+        
+        console.log(`[DEBUG] Executing: reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "${proxyServer}" /f`);
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "${proxyServer}" /f`);
+        console.log('[DEBUG] ProxyServer set successfully');
+        
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+        console.log('[DEBUG] ProxyOverride set successfully');
       } else {
-        // SOCKS5 代理设置
+        console.log('[DEBUG] Setting SOCKS5 proxy');
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksEnable /t REG_DWORD /d 1 /f`);
+        console.log('[DEBUG] SocksEnable set successfully');
+        
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksServer /t REG_SZ /d "${proxyServer}" /f`);
+        console.log('[DEBUG] SocksServer set successfully');
+        
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+        console.log('[DEBUG] ProxyOverride set successfully');
       }
       
-      // 刷新系统代理设置
       await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
+      console.log('[DEBUG] System proxy refreshed');
     } else {
-      // 禁用所有代理
+      console.log('[DEBUG] Disabling proxy');
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 0 /f`);
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksEnable /t REG_DWORD /d 0 /f`);
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "" /f`);
       await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksServer /t REG_SZ /d "" /f`);
       
-      // 刷新系统代理设置
       await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
     }
     
     console.log(`Windows system proxy ${enabled ? 'enabled' : 'disabled'} successfully (${proxyType})`);
     return true;
-  } catch (error) {
-    console.error('Failed to set Windows system proxy:', error);
+  } catch (error: any) {
+    console.error('Failed to set Windows system proxy:', error.message || error);
     return false;
   }
 }
