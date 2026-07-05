@@ -358,6 +358,9 @@ async function setWindowsProxy(enabled: boolean, port: number, proxyType: 'http'
         console.log('[DEBUG] ProxyOverride set successfully');
       } else {
         console.log('[DEBUG] Setting SOCKS5 proxy');
+        await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f`);
+        console.log('[DEBUG] ProxyEnable set to 1 for SOCKS5');
+        
         await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v SocksEnable /t REG_DWORD /d 1 /f`);
         console.log('[DEBUG] SocksEnable set successfully');
         

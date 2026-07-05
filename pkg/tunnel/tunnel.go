@@ -210,7 +210,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			return 0, err
 		}
 
-		if messageType == websocket.PongMessage || messageType == websocket.PingMessage || messageType == websocket.TextMessage {
+		if messageType == websocket.PongMessage || messageType == websocket.PingMessage {
 			io.Copy(io.Discard, reader)
 			continue
 		}

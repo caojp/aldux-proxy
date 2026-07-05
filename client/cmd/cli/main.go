@@ -237,8 +237,9 @@ func main() {
 		}
 		defer socksListener.Close()
 
+		fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+
 		go func() {
-			fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
 			for {
 				conn, err := socksListener.Accept()
 				if err != nil {
@@ -276,8 +277,9 @@ func main() {
 	}
 	defer httpListener.Close()
 
+	fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
+
 	go func() {
-		fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
 		for {
 			conn, err := httpListener.Accept()
 			if err != nil {
