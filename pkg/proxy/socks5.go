@@ -44,9 +44,12 @@ type Response struct {
 
 func ReadRequest(conn net.Conn) (*Request, error) {
 	header := make([]byte, 4)
-	if _, err := io.ReadFull(conn, header); err != nil {
+	n, err := io.ReadFull(conn, header)
+	if err != nil {
 		return nil, err
 	}
+
+	fmt.Printf("[Proxy] ReadRequest: header bytes: %v (read: %d bytes)\n", header[:n], n)
 
 	if header[0] != Version {
 		return nil, fmt.Errorf("unsupported socks version: %d", header[0])

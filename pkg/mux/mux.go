@@ -27,6 +27,8 @@ func DefaultConfig() *smux.Config {
 	config := smux.DefaultConfig()
 	config.KeepAliveInterval = 10 * time.Second
 	config.KeepAliveTimeout = 30 * time.Second
+	config.MaxFrameSize = 64 * 1024
+	config.MaxReceiveBuffer = 256 * 1024
 	return config
 }
 
