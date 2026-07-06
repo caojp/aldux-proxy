@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -28,20 +30,54 @@ func NewHTTPProxy(listenAddr string, forward func(network, addr string) (net.Con
 	}
 }
 
+// readHTTPHeader 循环读取直到完整的 HTTP 请求头（以 \r\n\r\n 结尾）
+// 返回完整的请求头字符串，reader 中可能还缓冲了请求体数据
+func readHTTPHeader(reader *bufio.Reader) (string, error) {
+	var buf bytes.Buffer
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		buf.WriteString(line)
+		// 空行表示请求头结束
+		if line == "\r\n" || line == "\n" {
+			break
+		}
+		// 防止过大的请求头导致内存耗尽
+		if buf.Len() > 64*1024 {
+			return "", fmt.Errorf("request header too large")
+		}
+	}
+	return buf.String(), nil
+}
+
+// parseHostPort 解析 host:port，正确处理 IPv6 地址（如 [::1]:443）
+func parseHostPort(hostPort string, defaultPort int) (string, int, error) {
+	if h, p, err := net.SplitHostPort(hostPort); err == nil {
+		port, err := strconv.Atoi(p)
+		if err != nil || port <= 0 {
+			port = defaultPort
+		}
+		return h, port, nil
+	}
+	return hostPort, defaultPort, nil
+}
+
 func (hp *HTTPProxy) Handle(conn net.Conn) {
 	defer conn.Close()
 
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil || n == 0 {
+	// 使用 bufio.Reader 包装 conn，支持循环读取完整请求头
+	// 后续数据转发必须使用 reader 而非 conn，因为 reader 可能已缓冲部分请求体
+	reader := bufio.NewReaderSize(conn, 8192)
+
+	requestStr, err := readHTTPHeader(reader)
+	if err != nil {
 		fmt.Printf("[HTTP Proxy] Failed to read request: %v\n", err)
 		return
 	}
 
-	data := buf[:n]
-	requestStr := string(data)
-
-	fmt.Printf("[HTTP Proxy] Received request (%d bytes): %s\n", n, requestStr[:min(n, 100)])
+	fmt.Printf("[HTTP Proxy] Received request (%d bytes): %s\n", len(requestStr), requestStr[:min(len(requestStr), 100)])
 
 	lines := strings.SplitN(requestStr, "\r\n", 2)
 	if len(lines) == 0 {
@@ -65,14 +101,8 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 	var port int
 
 	if method == "CONNECT" {
-		host = requestURI
-		if strings.Contains(host, ":") {
-			hp := strings.Split(host, ":")
-			host = hp[0]
-			port, _ = strconv.Atoi(hp[1])
-		} else {
-			port = 443
-		}
+		// 使用 net.SplitHostPort 正确处理 IPv6 地址（如 [::1]:443）
+		host, port, _ = parseHostPort(requestURI, 443)
 
 		fmt.Printf("[HTTP Proxy] CONNECT to: %s:%d\n", host, port)
 
@@ -104,7 +134,8 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 
 		fmt.Printf("[HTTP Proxy] Starting data relay...\n")
 		go func() {
-			io.Copy(targetConn, conn)
+			// 使用 reader 而非 conn，确保 reader 中缓冲的数据被正确转发
+			io.Copy(targetConn, reader)
 			targetConn.Close()
 		}()
 
@@ -113,6 +144,7 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		return
 	}
 
+	// 非 CONNECT 请求：解析绝对 URI 中的 host:port
 	hostStart := strings.Index(requestURI, "//")
 	if hostStart == -1 {
 		return
@@ -124,14 +156,8 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 	}
 
 	hostPort := requestURI[hostStart+2 : hostStart+2+hostEnd]
-	if strings.Contains(hostPort, ":") {
-		hp := strings.Split(hostPort, ":")
-		host = hp[0]
-		port, _ = strconv.Atoi(hp[1])
-	} else {
-		host = hostPort
-		port = 80
-	}
+	// 使用 net.SplitHostPort 正确处理 IPv6 地址
+	host, port, _ = parseHostPort(hostPort, 80)
 
 	targetConn, err := hp.forward("tcp", fmt.Sprintf("%s:%d", host, port))
 	if err != nil {
@@ -148,10 +174,12 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		return
 	}
 
-	targetConn.Write(data)
+	// 转发完整的请求头
+	targetConn.Write([]byte(requestStr))
 
 	go func() {
-		io.Copy(targetConn, conn)
+		// 使用 reader 而非 conn，确保 reader 中缓冲的请求体数据被正确转发
+		io.Copy(targetConn, reader)
 	}()
 
 	io.Copy(conn, targetConn)

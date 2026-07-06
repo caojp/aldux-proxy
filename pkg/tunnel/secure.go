@@ -26,6 +26,7 @@ type SecureTunnel struct {
 	closed        bool
 	serverLongKey *kex.Ed25519Keypair
 	mu            sync.Mutex
+	readBuf       []byte // 保存未读取的解密数据
 }
 
 func NewSecureTunnel(conn *WebSocketConn, serverLongKey *kex.Ed25519Keypair, isServer bool) (*SecureTunnel, error) {
@@ -186,20 +187,13 @@ func (st *SecureTunnel) writeFrameRaw(data []byte) error {
 		return fmt.Errorf("frame too large: %d", len(data))
 	}
 
-	header := make([]byte, 2)
-	binary.BigEndian.PutUint16(header, uint16(len(data)))
+	// 合并 header 和 data 到一次 Write，避免分成两个 WebSocket 消息
+	frame := make([]byte, 2+len(data))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(data)))
+	copy(frame[2:], data)
 
-	_, err := st.conn.Write(header)
-	if err != nil {
-		return err
-	}
-
-	_, err = st.conn.Write(data)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	_, err := st.conn.Write(frame)
+	return err
 }
 
 func (st *SecureTunnel) writeFrameWithPadding(data []byte) error {
@@ -223,6 +217,17 @@ func (st *SecureTunnel) Read(p []byte) (int, error) {
 	readAEAD := st.readAEAD
 	st.mu.Unlock()
 
+	// 优先返回之前未读完的解密数据
+	if len(st.readBuf) > 0 {
+		n := copy(p, st.readBuf)
+		if n < len(st.readBuf) {
+			st.readBuf = st.readBuf[n:]
+		} else {
+			st.readBuf = nil
+		}
+		return n, nil
+	}
+
 	packet, err := st.readFrame()
 	if err != nil {
 		return 0, err
@@ -245,11 +250,11 @@ func (st *SecureTunnel) Read(p []byte) (int, error) {
 		return 0, fmt.Errorf("decryption failed: %w", err)
 	}
 
-	n := len(plaintext)
-	if n > len(p) {
-		n = len(p)
+	// 如果解密后的数据大于读取缓冲区，保存剩余数据供下次 Read 使用
+	n := copy(p, plaintext)
+	if n < len(plaintext) {
+		st.readBuf = plaintext[n:]
 	}
-	copy(p[:n], plaintext[:n])
 	return n, nil
 }
 
