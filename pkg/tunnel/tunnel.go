@@ -177,6 +177,7 @@ type WebSocketConn struct {
 	obfuscator *Obfuscator
 	stopChan   chan struct{}
 	writeMu    sync.Mutex
+	curReader  io.Reader
 }
 
 func NewWebSocketConn(conn *websocket.Conn) *WebSocketConn {
@@ -204,6 +205,19 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 		wsc.local = nil
 	}
 
+	// Continue reading from the current reader if it still has data
+	if wsc.curReader != nil {
+		n, err := wsc.curReader.Read(p)
+		if err == io.EOF {
+			wsc.curReader = nil
+			if n > 0 {
+				return n, nil
+			}
+		} else {
+			return n, err
+		}
+	}
+
 	for {
 		messageType, reader, err := wsc.conn.NextReader()
 		if err != nil {
@@ -215,18 +229,20 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			continue
 		}
 
-		total := 0
-		for total < len(p) {
-			n, err := reader.Read(p[total:])
-			if err != nil {
-				if err == io.EOF && total > 0 {
-					return total, nil
-				}
-				return total, err
+		n, err := reader.Read(p)
+		if err == io.EOF {
+			if n > 0 {
+				wsc.curReader = nil
+				return n, nil
 			}
-			total += n
+			continue // empty message, try next
+		} else if err != nil {
+			return n, err
 		}
-		return total, nil
+
+		// Message has more data, save reader for next Read() call
+		wsc.curReader = reader
+		return n, nil
 	}
 }
 
