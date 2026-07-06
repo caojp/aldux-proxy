@@ -85,6 +85,7 @@ func main() {
 	http.HandleFunc("/api/disconnect", handleDisconnect)
 	http.HandleFunc("/api/status", handleStatus)
 	http.HandleFunc("/api/logs", handleLogs)
+	http.HandleFunc("/api/logs/clear", handleClearLogs)
 	http.HandleFunc("/api/token", handleToken)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +482,17 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(LogResponse{
 		Logs: logs,
 	})
+}
+
+func handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+
+	logMutex.Lock()
+	logBuffer = logBuffer[:0]
+	logMutex.Unlock()
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]bool{"success": true})
 }
 
 func extractBearerToken(r *http.Request) string {

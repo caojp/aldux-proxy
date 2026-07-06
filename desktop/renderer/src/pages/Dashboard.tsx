@@ -19,9 +19,11 @@ import {
   Check,
   AlertCircle,
   Loader2,
+  ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, fetchDashboardData, getRefreshedToken } from '../utils/api';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
 
@@ -67,7 +69,9 @@ export default function Dashboard() {
   const [activeTab, setActiveTab] = useState<'overview' | 'logs'>('overview');
   const [connectionDuration, setConnectionDuration] = useState(0);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [autoScroll, setAutoScroll] = useState(true);
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const logsContainerRef = useRef<HTMLDivElement>(null);
 
   const serversArray = servers || [];
 
@@ -198,10 +202,17 @@ export default function Dashboard() {
   }, [connection.connected, connection.startTime]);
 
   useEffect(() => {
-    if (logsEndRef.current) {
+    if (autoScroll && logsEndRef.current) {
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [localLogs, logs]);
+  }, [localLogs, logs, autoScroll]);
+
+  const handleLogsScroll = () => {
+    if (!logsContainerRef.current) return;
+    const { scrollTop, scrollHeight, clientHeight } = logsContainerRef.current;
+    const isAtBottom = scrollHeight - scrollTop - clientHeight < 50;
+    setAutoScroll(isAtBottom);
+  };
 
   const handleConnect = async () => {
     if (!selectedServer || !user) {
@@ -747,7 +758,8 @@ export default function Dashboard() {
                       {copied ? '已复制' : '复制'}
                     </button>
                     <button
-                      onClick={() => {
+                      onClick={async () => {
+                        await clearLogsAPI();
                         clearLogs();
                         setLocalLogs([]);
                       }}
@@ -756,10 +768,22 @@ export default function Dashboard() {
                       <Trash2 size={14} />
                       清空
                     </button>
+                    <button
+                      onClick={() => setAutoScroll(!autoScroll)}
+                      className={`px-3 py-1.5 rounded-lg text-sm flex items-center gap-2 transition-all ${autoScroll ? 'bg-blue-500/30 hover:bg-blue-500/40 text-blue-300' : 'bg-white/10 hover:bg-white/20 text-gray-300'}`}
+                      title={autoScroll ? '点击停止自动滚动' : '点击恢复自动滚动'}
+                    >
+                      {autoScroll ? <ArrowDown size={14} /> : <ArrowUp size={14} />}
+                      {autoScroll ? '自动滚动' : '已暂停'}
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex-1 glass rounded-xl p-4 overflow-y-auto font-mono text-sm">
+                <div
+                  ref={logsContainerRef}
+                  onScroll={handleLogsScroll}
+                  className="flex-1 glass rounded-xl p-4 overflow-y-auto font-mono text-sm"
+                >
                   {localLogs.length === 0 && logs.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-gray-500">
                       <p>暂无日志</p>

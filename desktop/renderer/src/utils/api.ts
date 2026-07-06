@@ -341,6 +341,17 @@ export async function getLogs(): Promise<{ logs: string[] }> {
   }
 }
 
+// 清空日志（通过本地 API）
+export async function clearLogsAPI(): Promise<boolean> {
+  try {
+    await api.post(`${LOCAL_API_URL}/logs/clear`);
+    return true;
+  } catch (error) {
+    console.error('Clear logs error:', error);
+    return false;
+  }
+}
+
 // 获取刷新后的 token（通过本地 API）
 export async function getRefreshedToken(): Promise<{ success: boolean; token?: string }> {
   try {
