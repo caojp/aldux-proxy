@@ -27,8 +27,9 @@ func DefaultConfig() *smux.Config {
 	config := smux.DefaultConfig()
 	config.KeepAliveInterval = 10 * time.Second
 	config.KeepAliveTimeout = 30 * time.Second
-	config.MaxFrameSize = 64 * 1024
-	config.MaxReceiveBuffer = 256 * 1024
+	// 使用 smux 默认值，避免缓冲区过小导致流阻塞和连接超时
+	// config.MaxFrameSize = 32768       // 32KB（smux 默认）
+	// config.MaxReceiveBuffer = 4194304 // 4MB（smux 默认）
 	return config
 }
 

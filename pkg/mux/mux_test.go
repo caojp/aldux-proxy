@@ -20,11 +20,12 @@ func TestDefaultConfig(t *testing.T) {
 		t.Errorf("expected KeepAliveTimeout 30s, got %v", config.KeepAliveTimeout)
 	}
 
-	if config.MaxFrameSize != 64*1024 {
-		t.Errorf("expected MaxFrameSize 65536, got %d", config.MaxFrameSize)
+	// 使用 smux 默认值，不修改 MaxFrameSize 和 MaxReceiveBuffer
+	if config.MaxFrameSize != 32768 {
+		t.Errorf("expected MaxFrameSize 32768, got %d", config.MaxFrameSize)
 	}
 
-	if config.MaxReceiveBuffer != 256*1024 {
-		t.Errorf("expected MaxReceiveBuffer 262144, got %d", config.MaxReceiveBuffer)
+	if config.MaxReceiveBuffer != 4194304 {
+		t.Errorf("expected MaxReceiveBuffer 4194304, got %d", config.MaxReceiveBuffer)
 	}
 }

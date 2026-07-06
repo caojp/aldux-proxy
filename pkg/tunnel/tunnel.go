@@ -199,10 +199,15 @@ func (wsc *WebSocketConn) LocalAddr() net.Addr {
 func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 	if wsc.local != nil {
 		n, err := wsc.local.Read(p)
-		if err != io.EOF {
+		if err == io.EOF {
+			wsc.local = nil
+			// 关键修复：即使 EOF，也要返回已读取的数据，否则数据会被后续读取覆盖
+			if n > 0 {
+				return n, nil
+			}
+		} else {
 			return n, err
 		}
-		wsc.local = nil
 	}
 
 	// Continue reading from the current reader if it still has data
@@ -213,9 +218,10 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			if n > 0 {
 				return n, nil
 			}
-		} else {
+		} else if err != nil {
 			return n, err
 		}
+		// n=0, err=nil: reader 暂时无数据但未 EOF，继续读取下一条消息
 	}
 
 	for {

@@ -161,21 +161,28 @@ func (ph *ProxyHandler) handleCONNECT(stream net.Conn, req *proxy.Request, usern
 	var wg sync.WaitGroup
 	wg.Add(2)
 
+	// 上传方向：从 stream 读取，写入 targetConn
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(targetConn, stream)
 		if err != nil && err != io.EOF {
 			ph.logger.Warn(fmt.Sprintf("Relay upload error: %v", err), username, connectionID, "Proxy")
 		}
+		// 关闭两个连接，通知另一个方向退出
 		targetConn.Close()
+		stream.Close()
 	}()
 
+	// 下载方向：从 targetConn 读取，写入 stream
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(stream, targetConn)
 		if err != nil && err != io.EOF {
 			ph.logger.Warn(fmt.Sprintf("Relay download error: %v", err), username, connectionID, "Proxy")
 		}
+		// 关闭两个连接，通知另一个方向退出
+		targetConn.Close()
+		stream.Close()
 	}()
 
 	wg.Wait()

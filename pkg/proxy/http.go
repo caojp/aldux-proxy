@@ -136,7 +136,9 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 		go func() {
 			// 使用 reader 而非 conn，确保 reader 中缓冲的数据被正确转发
 			io.Copy(targetConn, reader)
+			// 关闭两个连接，通知另一个方向退出
 			targetConn.Close()
+			conn.Close()
 		}()
 
 		io.Copy(conn, targetConn)
@@ -180,6 +182,9 @@ func (hp *HTTPProxy) Handle(conn net.Conn) {
 	go func() {
 		// 使用 reader 而非 conn，确保 reader 中缓冲的请求体数据被正确转发
 		io.Copy(targetConn, reader)
+		// 关闭两个连接，通知另一个方向退出
+		targetConn.Close()
+		conn.Close()
 	}()
 
 	io.Copy(conn, targetConn)
