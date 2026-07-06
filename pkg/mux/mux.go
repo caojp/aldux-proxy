@@ -112,6 +112,11 @@ func (ms *MuxSession) Close() error {
 	return ms.session.Close()
 }
 
+// IsClosed 检查 mux session 是否已关闭
+func (ms *MuxSession) IsClosed() bool {
+	return ms.session.IsClosed()
+}
+
 func (ms *MuxSession) NumStreams() int {
 	return ms.session.NumStreams()
 }

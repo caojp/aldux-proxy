@@ -251,6 +251,7 @@ func (wsc *WebSocketConn) Write(p []byte) (int, error) {
 	defer wsc.writeMu.Unlock()
 	err := wsc.conn.WriteMessage(websocket.BinaryMessage, p)
 	if err != nil {
+		fmt.Printf("[WebSocket] Write error: %v\n", err)
 		return 0, err
 	}
 	return len(p), nil
@@ -265,7 +266,11 @@ func (wsc *WebSocketConn) WriteText(data string) error {
 func (wsc *WebSocketConn) WritePing() error {
 	wsc.writeMu.Lock()
 	defer wsc.writeMu.Unlock()
-	return wsc.conn.WriteMessage(websocket.PingMessage, nil)
+	err := wsc.conn.WriteMessage(websocket.PingMessage, nil)
+	if err != nil {
+		fmt.Printf("[WebSocket] WritePing error: %v\n", err)
+	}
+	return err
 }
 
 func (wsc *WebSocketConn) StartObfuscation() {
@@ -286,7 +291,10 @@ func (wsc *WebSocketConn) obfuscationLoop() {
 			return
 		case <-ticker.C:
 			if wsc.obfuscator.ShouldSendHeartbeat() {
-				wsc.WritePing()
+				if err := wsc.WritePing(); err != nil {
+					fmt.Printf("[Obfuscation] Ping failed: %v, stopping obfuscation loop\n", err)
+					return
+				}
 			}
 		}
 	}

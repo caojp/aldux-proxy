@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -221,13 +222,29 @@ func main() {
 
 	// 创建代理转发函数
 	forward := func(network, addr string) (net.Conn, error) {
+		if muxSession.IsClosed() {
+			fmt.Println("[ERROR] Mux session is closed, cannot open stream")
+			return nil, fmt.Errorf("mux session is closed")
+		}
 		stream, err := muxSession.OpenStream()
 		if err != nil {
+			fmt.Printf("[ERROR] Failed to open stream: %v\n", err)
 			return nil, fmt.Errorf("failed to open stream: %w", err)
 		}
 
 		return stream, nil
 	}
+
+	// 启动连接状态监控
+	go func() {
+		for {
+			if muxSession.IsClosed() {
+				fmt.Println("[ERROR] Mux session is closed! Connection may be lost.")
+				break
+			}
+			time.Sleep(1 * time.Second)
+		}
+	}()
 
 	if *proxyType == "socks5" {
 		socksListener, err := net.Listen("tcp", cfg.SocksAddress)
