@@ -16,7 +16,12 @@ import (
 	"time"
 )
 
+// buildVersion 用于标识客户端构建版本，可通过 ldflags 设置
+// 默认值包含固定标记，方便用户确认运行的二进制是否为最新编译
+var buildVersion = "dev-20260707-fix1"
+
 func main() {
+	fmt.Printf("=== Aldux Proxy Client (build: %s) ===\n", buildVersion)
 	configPath := flag.String("config", "", "Path to configuration file")
 	managerAddr := flag.String("manager", "http://localhost:8080", "Manager server address")
 	socksAddr := flag.String("socks", ":1080", "SOCKS5 proxy address")

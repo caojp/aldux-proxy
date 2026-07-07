@@ -132,8 +132,10 @@ func ReadResponse(conn net.Conn) (*Response, error) {
 		return nil, err
 	}
 
+	fmt.Printf("[Proxy] ReadResponse: header bytes: %v\n", header)
+
 	if header[0] != Version {
-		return nil, fmt.Errorf("unsupported socks version: %d", header[0])
+		return nil, fmt.Errorf("unsupported socks version: %d (expected %d), raw bytes: %v", header[0], Version, header)
 	}
 
 	resp := &Response{

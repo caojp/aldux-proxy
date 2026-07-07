@@ -203,6 +203,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			wsc.local = nil
 			// 关键修复：即使 EOF，也要返回已读取的数据，否则数据会被后续读取覆盖
 			if n > 0 {
+				fmt.Printf("[WebSocket Read] local reader returned %d bytes (EOF)\n", n)
 				return n, nil
 			}
 		} else {
@@ -216,6 +217,11 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			wsc.curReader = nil
 			if n > 0 {
+				if n <= 8 {
+					fmt.Printf("[WebSocket Read] curReader returned %d bytes (EOF): %v\n", n, p[:n])
+				} else {
+					fmt.Printf("[WebSocket Read] curReader returned %d bytes (EOF), first 8: %v\n", n, p[:8])
+				}
 				return n, nil
 			}
 		} else if err != nil {
@@ -226,7 +232,10 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 				// 成功读取了数据，返回（curReader 保留，下次继续读取剩余数据）
 				return n, nil
 			}
-			// n=0, err=nil: reader 暂时无数据但未 EOF，继续读取下一条消息
+			// n=0, err=nil: reader 暂时无数据但未 EOF
+			// 注意：不应调用 NextReader()，否则会丢弃 curReader 中的剩余数据
+			// 安全做法：返回 0, nil 让调用方重试（虽然违反 io.Reader 约定，但比丢数据好）
+			// 实际上 gorilla/websocket 的 reader 不会返回 (0, nil)，所以这里不会到达
 		}
 	}
 
@@ -245,6 +254,11 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			if n > 0 {
 				wsc.curReader = nil
+				if n <= 8 {
+					fmt.Printf("[WebSocket Read] new reader returned %d bytes (EOF): %v\n", n, p[:n])
+				} else {
+					fmt.Printf("[WebSocket Read] new reader returned %d bytes (EOF), first 8: %v\n", n, p[:8])
+				}
 				return n, nil
 			}
 			continue // empty message, try next
@@ -254,6 +268,11 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 
 		// Message has more data, save reader for next Read() call
 		wsc.curReader = reader
+		if n <= 8 {
+			fmt.Printf("[WebSocket Read] new reader returned %d bytes (more): %v\n", n, p[:n])
+		} else {
+			fmt.Printf("[WebSocket Read] new reader returned %d bytes (more), first 8: %v\n", n, p[:8])
+		}
 		return n, nil
 	}
 }
