@@ -220,8 +220,14 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			}
 		} else if err != nil {
 			return n, err
+		} else {
+			// err == nil
+			if n > 0 {
+				// 成功读取了数据，返回（curReader 保留，下次继续读取剩余数据）
+				return n, nil
+			}
+			// n=0, err=nil: reader 暂时无数据但未 EOF，继续读取下一条消息
 		}
-		// n=0, err=nil: reader 暂时无数据但未 EOF，继续读取下一条消息
 	}
 
 	for {
