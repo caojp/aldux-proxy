@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification } from 'electron';
-import { spawn, ChildProcess, exec } from 'child_process';
+import { spawn, ChildProcess, exec, execSync } from 'child_process';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -22,12 +22,19 @@ let tray: Tray | null = null;
 let backendProcess: ChildProcess | null = null;
 let isConnected: boolean = false;
 let currentServerName: string = '';
+// 关闭到托盘：true=点击X最小化到托盘，false=直接退出
+let closeToTray: boolean = true;
 
 const isDev = !app.isPackaged;
 
 (app as any).isQuiting = false;
 
 function createWindow() {
+  // 打包后隐藏顶部菜单栏，开发阶段保留（方便调试）
+  if (!isDev) {
+    Menu.setApplicationMenu(null);
+  }
+
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -52,10 +59,12 @@ function createWindow() {
   }
 
   mainWindow.on('close', (event) => {
-    if (!(app as any).isQuiting) {
+    if (closeToTray && !(app as any).isQuiting) {
+      // 最小化到托盘
       event.preventDefault();
       mainWindow?.hide();
     }
+    // closeToTray=false 或从托盘菜单退出时，正常关闭
   });
 
   mainWindow.on('closed', () => {
@@ -241,9 +250,18 @@ async function startBackend(): Promise<boolean> {
 
 function stopBackend() {
   if (backendProcess) {
-    console.log('Stopping backend...');
-    backendProcess.kill();
+    const pid = backendProcess.pid;
+    console.log(`Stopping backend and child processes (PID: ${pid})...`);
     backendProcess = null;
+    if (pid) {
+      // taskkill /T /F 杀死进程树：backend 及其子进程（client）
+      try {
+        execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' });
+        console.log(`[Backend] Process tree killed (PID: ${pid})`);
+      } catch (e) {
+        console.error('[Backend] Failed to kill process tree:', e);
+      }
+    }
   }
 }
 
@@ -281,13 +299,18 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    // app.quit();
+    app.quit();
   }
 });
 
 app.on('before-quit', async () => {
   (app as any).isQuiting = true;
   stopBackend();
+  // 销毁托盘图标
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   // 退出时恢复系统代理设置
   await setSystemProxy(false, 8080, 'http');
 });
@@ -317,6 +340,11 @@ ipcMain.handle('close-window', () => {
   mainWindow?.close();
 });
 
+ipcMain.handle('set-close-to-tray', (event, enabled: boolean) => {
+  closeToTray = enabled;
+  console.log(`[Settings] closeToTray = ${closeToTray}`);
+});
+
 ipcMain.handle('update-connection-status', (event, connected: boolean, serverName: string) => {
   isConnected = connected;
   currentServerName = serverName;
@@ -343,9 +371,9 @@ async function setWindowsProxy(enabled: boolean, port: number, proxyType: 'http'
     console.log(`[DEBUG] setWindowsProxy: enabled=${enabled}, port=${port}, proxyType=${proxyType}`);
 
     if (enabled) {
-      // Windows 标准 ProxyServer 格式：HTTP 直接写地址，SOCKS5 需要前缀 socks=
-      const proxyServerValue = proxyType === 'socks5' ? `socks=127.0.0.1:${port}` : `127.0.0.1:${port}`;
-      console.log(`[DEBUG] ProxyServer value: ${proxyServerValue}`);
+      // 统一使用 HTTP 格式，混合代理端口自动检测 SOCKS5/HTTP 协议
+      const proxyServerValue = `127.0.0.1:${port}`;
+      console.log(`[DEBUG] ProxyServer value: ${proxyServerValue} (type=${proxyType})`);
 
       // 设置 ProxyEnable=1
       await execAsync(`reg add "${regBase}" /v ProxyEnable /t REG_DWORD /d 1 /f`);

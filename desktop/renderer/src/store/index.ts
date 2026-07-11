@@ -66,6 +66,7 @@ const defaultConfig: AppConfig = {
   autoConnect: false,
   managerApiUrl: 'http://www.aldus.cn:8090',
   nodeApiUrl: 'https://www.aldus.cn:8443',
+  closeToTray: true,
   token: '',
 };
 

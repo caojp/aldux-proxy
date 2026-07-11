@@ -12,6 +12,7 @@ import {
   Check,
   AlertCircle,
   Globe,
+  Monitor,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { changePassword, getUserPreferences, updateUserPreferences } from '../utils/api';
@@ -24,6 +25,7 @@ export default function Settings() {
   const [httpPort, setHttpPort] = useState(config.httpPort);
   const [proxyType, setProxyType] = useState<'http' | 'socks5'>(config.proxyType);
   const [autoConnect, setAutoConnect] = useState(config.autoConnect);
+  const [closeToTray, setCloseToTray] = useState(config.closeToTray);
   const [managerApiUrl, setManagerApiUrl] = useState(config.managerApiUrl);
   const [systemProxySupported, setSystemProxySupported] = useState(true);
   const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
@@ -81,6 +83,7 @@ export default function Settings() {
       managerApiUrl,
       rememberPassword,
       autoLogin,
+      closeToTray,
     });
     
     // 同步到后端
@@ -447,6 +450,29 @@ export default function Settings() {
                 )}
               </button>
             </form>
+          </div>
+
+          {/* 窗口设置 */}
+          <div className="glass rounded-xl p-6">
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-10 h-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
+                <Monitor size={20} className="text-purple-400" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">窗口设置</h2>
+            </div>
+
+            <label className="flex items-center justify-between cursor-pointer">
+              <div>
+                <span className="text-gray-300 block">关闭时最小化到系统托盘</span>
+                <span className="text-sm text-gray-500">关闭后应用将后台运行，可从托盘恢复窗口</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={closeToTray}
+                onChange={(e) => setCloseToTray(e.target.checked)}
+                className="w-5 h-5 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+              />
+            </label>
           </div>
 
           {/* 通知设置 */}

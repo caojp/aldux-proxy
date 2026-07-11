@@ -471,18 +471,13 @@ func classifyLogLevel(line string) string {
 }
 
 // setWindowsProxy 配置 Windows 系统代理
-// SOCKS5: ProxyServer=socks=127.0.0.1:port
-// HTTP:   ProxyServer=127.0.0.1:port
+// 统一使用 HTTP 格式（127.0.0.1:port），混合代理端口自动检测 SOCKS5/HTTP 协议
 func setWindowsProxy(enabled bool, port int, proxyType string) {
 	regBase := `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
 	if enabled {
-		var proxyServer string
-		if proxyType == "socks5" {
-			proxyServer = fmt.Sprintf("socks=127.0.0.1:%d", port)
-		} else {
-			proxyServer = fmt.Sprintf("127.0.0.1:%d", port)
-		}
+		// 统一使用 HTTP 格式，避免浏览器不识别 socks= 前缀
+		proxyServer := fmt.Sprintf("127.0.0.1:%d", port)
 		addLog("INFO", fmt.Sprintf("Setting system proxy: %s (type=%s)", proxyServer, proxyType))
 
 		exec.Command("reg", "add", regBase, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f").Run()

@@ -44,6 +44,7 @@ export interface AppConfig {
   autoConnect: boolean;
   managerApiUrl: string;
   nodeApiUrl: string;
+  closeToTray: boolean;
   token?: string;
 }
 

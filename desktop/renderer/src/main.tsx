@@ -11,6 +11,7 @@ import { useAppStore } from './store';
 function App() {
   const isLoggedIn = useAppStore((state) => state.isLoggedIn);
   const initFromStorage = useAppStore((state) => state.initFromStorage);
+  const closeToTray = useAppStore((state) => state.config.closeToTray);
 
   useEffect(() => {
     console.log('App useEffect - isLoggedIn:', isLoggedIn);
@@ -19,6 +20,13 @@ function App() {
   useEffect(() => {
     initFromStorage();
   }, []);
+
+  // 同步 closeToTray 设置到主进程
+  useEffect(() => {
+    if (window.electronAPI?.setCloseToTray) {
+      window.electronAPI.setCloseToTray(closeToTray);
+    }
+  }, [closeToTray]);
 
   return (
     <Router>
