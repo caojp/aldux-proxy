@@ -18,7 +18,7 @@ import (
 
 // buildVersion 用于标识客户端构建版本，可通过 ldflags 设置
 // 默认值包含固定标记，方便用户确认运行的二进制是否为最新编译
-var buildVersion = "dev-20260707-fix1"
+var buildVersion = "dev-20260710-mixed-proxy"
 
 func main() {
 	fmt.Printf("=== Aldux Proxy Client (build: %s) ===\n", buildVersion)
@@ -26,7 +26,8 @@ func main() {
 	managerAddr := flag.String("manager", "http://localhost:8080", "Manager server address")
 	socksAddr := flag.String("socks", ":1080", "SOCKS5 proxy address")
 	httpAddr := flag.String("http", ":8080", "HTTP proxy address")
-	proxyType := flag.String("proxy-type", "http", "Proxy type: http or socks5")
+	proxyType := flag.String("proxy-type", "http", "Proxy type: http or socks5 (deprecated, both proxies are always started)")
+	_ = proxyType // 保留 flag 兼容桌面后端，但现在同时启动两种代理
 	username := flag.String("username", "", "Username")
 	password := flag.String("password", "", "Password")
 	token := flag.String("token", "", "JWT token (preferred, skips password login)")
@@ -163,23 +164,23 @@ func main() {
 			return wsConn, nil
 		}
 		
-		// 启动SOCKS5代理服务器
+		// 启动混合代理服务器（SOCKS5+HTTP）
 		socksListener, err := net.Listen("tcp", cfg.SocksAddress)
 		if err != nil {
-			fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
+			fmt.Printf("Failed to start mixed proxy on %s: %v\n", cfg.SocksAddress, err)
 			os.Exit(1)
 		}
 		defer socksListener.Close()
 
 		go func() {
-			fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+			fmt.Printf("Mixed proxy (SOCKS5+HTTP) listening on %s\n", cfg.SocksAddress)
 			for {
 				conn, err := socksListener.Accept()
 				if err != nil {
 					break
 				}
 				go func(conn net.Conn) {
-					pr := proxy.NewSocks5Proxy(forward)
+					pr := proxy.NewMixedProxy(cfg.SocksAddress, forward)
 					pr.Handle(conn)
 				}(conn)
 			}
@@ -251,15 +252,15 @@ func main() {
 		}
 	}()
 
-	if *proxyType == "socks5" {
-		socksListener, err := net.Listen("tcp", cfg.SocksAddress)
-		if err != nil {
-			fmt.Printf("Failed to start SOCKS5 proxy on %s: %v\n", cfg.SocksAddress, err)
-			os.Exit(1)
-		}
+	// 端口 1080 使用混合代理（同时支持 SOCKS5 和 HTTP），端口 8080 使用纯 HTTP 代理
+	// 这样无论浏览器向 1080 发送 SOCKS5 还是 HTTP 请求，都能正确处理
+	// 单个端口绑定失败不会退出进程，另一个代理仍可正常工作
+	socksListener, err := net.Listen("tcp", cfg.SocksAddress)
+	if err != nil {
+		fmt.Printf("Warning: Mixed proxy on %s failed: %v (HTTP proxy still works)\n", cfg.SocksAddress, err)
+	} else {
 		defer socksListener.Close()
-
-		fmt.Printf("SOCKS5 proxy listening on %s\n", cfg.SocksAddress)
+		fmt.Printf("Mixed proxy (SOCKS5+HTTP) listening on %s\n", cfg.SocksAddress)
 
 		go func() {
 			for {
@@ -268,51 +269,38 @@ func main() {
 					break
 				}
 				go func(conn net.Conn) {
-					pr := proxy.NewSocks5Proxy(forward)
+					pr := proxy.NewMixedProxy(cfg.SocksAddress, forward)
 					pr.Handle(conn)
 				}(conn)
 			}
 		}()
-
-		fmt.Println("\nConnected successfully!")
-		fmt.Println("\nPress Ctrl+C to exit")
-
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		<-sigChan
-
-		fmt.Println("\nDisconnecting...")
-		close(tokenRefreshStop)
-		socksListener.Close()
-		muxSession.Close()
-		wsConn.StopObfuscation()
-		wsConn.Close()
-		connManager.Disconnect()
-		fmt.Println("Goodbye!")
-		return
 	}
 
 	httpListener, err := net.Listen("tcp", cfg.HTTPAddress)
 	if err != nil {
-		fmt.Printf("Failed to start HTTP proxy on %s: %v\n", cfg.HTTPAddress, err)
+		fmt.Printf("Warning: HTTP proxy on %s failed: %v\n", cfg.HTTPAddress, err)
+	} else {
+		defer httpListener.Close()
+		fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
+
+		go func() {
+			for {
+				conn, err := httpListener.Accept()
+				if err != nil {
+					break
+				}
+				go func(conn net.Conn) {
+					pr := proxy.NewHTTPProxy(cfg.HTTPAddress, forward)
+					pr.Handle(conn)
+				}(conn)
+			}
+		}()
+	}
+
+	if socksListener == nil && httpListener == nil {
+		fmt.Println("Both proxies failed to start, exiting")
 		os.Exit(1)
 	}
-	defer httpListener.Close()
-
-	fmt.Printf("HTTP proxy listening on %s\n", cfg.HTTPAddress)
-
-	go func() {
-		for {
-			conn, err := httpListener.Accept()
-			if err != nil {
-				break
-			}
-			go func(conn net.Conn) {
-				pr := proxy.NewHTTPProxy(cfg.HTTPAddress, forward)
-				pr.Handle(conn)
-			}(conn)
-		}
-	}()
 
 	fmt.Println("\nConnected successfully!")
 	fmt.Println("\nPress Ctrl+C to exit")
@@ -323,7 +311,12 @@ func main() {
 
 	fmt.Println("\nDisconnecting...")
 	close(tokenRefreshStop)
-	httpListener.Close()
+	if socksListener != nil {
+		socksListener.Close()
+	}
+	if httpListener != nil {
+		httpListener.Close()
+	}
 	muxSession.Close()
 	wsConn.StopObfuscation()
 	wsConn.Close()

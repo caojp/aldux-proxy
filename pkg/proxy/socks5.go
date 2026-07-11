@@ -185,8 +185,11 @@ func ReadResponse(conn net.Conn) (*Response, error) {
 func Handshake(conn net.Conn) error {
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
+		fmt.Printf("[SOCKS5] Handshake: failed to read header: %v\n", err)
 		return err
 	}
+
+	fmt.Printf("[SOCKS5] Handshake: version=%d, nMethods=%d\n", header[0], header[1])
 
 	if header[0] != Version {
 		return fmt.Errorf("unsupported socks version: %d", header[0])
@@ -195,8 +198,11 @@ func Handshake(conn net.Conn) error {
 	nMethods := int(header[1])
 	methods := make([]byte, nMethods)
 	if _, err := io.ReadFull(conn, methods); err != nil {
+		fmt.Printf("[SOCKS5] Handshake: failed to read methods: %v\n", err)
 		return err
 	}
+
+	fmt.Printf("[SOCKS5] Handshake: methods=%v\n", methods)
 
 	hasNoAuth := false
 	for _, m := range methods {
@@ -212,6 +218,10 @@ func Handshake(conn net.Conn) error {
 	}
 
 	_, err := conn.Write([]byte{Version, NoAuth})
+	if err != nil {
+		fmt.Printf("[SOCKS5] Handshake: failed to write response: %v\n", err)
+	}
+	fmt.Printf("[SOCKS5] Handshake: success, selected NoAuth\n")
 	return err
 }
 
@@ -229,15 +239,20 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	defer conn.Close()
 
 	if err := Handshake(conn); err != nil {
+		fmt.Printf("[SOCKS5] Handle: handshake failed: %v\n", err)
 		return
 	}
 
 	req, err := ReadRequest(conn)
 	if err != nil {
+		fmt.Printf("[SOCKS5] Handle: failed to read request: %v\n", err)
 		return
 	}
 
+	fmt.Printf("[SOCKS5] Handle: request: cmd=%d, dst=%s:%d\n", req.Command, req.DstAddr, req.DstPort)
+
 	if req.Command != Connect {
+		fmt.Printf("[SOCKS5] Handle: unsupported command: %d\n", req.Command)
 		WriteResponse(conn, &Response{
 			Version: Version,
 			Reply:   CommandNotSupported,
@@ -250,6 +265,7 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	targetAddr := fmt.Sprintf("%s:%d", req.DstAddr, req.DstPort)
 	targetConn, err := sp.forward("tcp", targetAddr)
 	if err != nil {
+		fmt.Printf("[SOCKS5] Handle: forward failed: %v\n", err)
 		WriteResponse(conn, &Response{
 			Version: Version,
 			Reply:   ConnectionRefused,
@@ -284,7 +300,10 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	binary.BigEndian.PutUint16(port, req.DstPort)
 	requestBytes = append(requestBytes, port...)
 
+	fmt.Printf("[SOCKS5] Handle: sending SOCKS5 request to node: %v (length: %d)\n", requestBytes, len(requestBytes))
+
 	if _, err := targetConn.Write(requestBytes); err != nil {
+		fmt.Printf("[SOCKS5] Handle: failed to write request to node: %v\n", err)
 		WriteResponse(conn, &Response{
 			Version: Version,
 			Reply:   ConnectionRefused,
@@ -297,6 +316,7 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	// 读取节点端的响应
 	resp, err := ReadResponse(targetConn)
 	if err != nil {
+		fmt.Printf("[SOCKS5] Handle: failed to read node response: %v\n", err)
 		WriteResponse(conn, &Response{
 			Version: Version,
 			Reply:   GeneralFailure,
@@ -306,13 +326,22 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 		return
 	}
 
-	WriteResponse(conn, resp)
+	fmt.Printf("[SOCKS5] Handle: node response: reply=%d, sending to client\n", resp.Reply)
+
+	if err := WriteResponse(conn, resp); err != nil {
+		fmt.Printf("[SOCKS5] Handle: failed to write response to client: %v\n", err)
+		return
+	}
+
+	fmt.Printf("[SOCKS5] Handle: starting data relay for %s:%d\n", req.DstAddr, req.DstPort)
 
 	go func() {
-		io.Copy(targetConn, conn)
+		n, _ := io.Copy(targetConn, conn)
+		fmt.Printf("[SOCKS5] Handle: upload relay done: %d bytes for %s:%d\n", n, req.DstAddr, req.DstPort)
 		targetConn.Close()
 		conn.Close()
 	}()
 
-	io.Copy(conn, targetConn)
+	n, _ := io.Copy(conn, targetConn)
+	fmt.Printf("[SOCKS5] Handle: download relay done: %d bytes for %s:%d\n", n, req.DstAddr, req.DstPort)
 }

@@ -214,8 +214,8 @@ export default function Settings() {
                   onChange={(e) => setProxyType(e.target.value as 'http' | 'socks5')}
                   className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
                 >
-                  <option value="http">HTTP</option>
-                  <option value="socks5">SOCKS5</option>
+                  <option value="http" className="bg-gray-800 text-white">HTTP</option>
+                  <option value="socks5" className="bg-gray-800 text-white">SOCKS5</option>
                 </select>
               </div>
 

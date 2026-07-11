@@ -673,8 +673,8 @@ export default function Dashboard() {
                           disabled={connection.connected}
                           className="bg-white/10 text-white text-sm px-2 py-1 rounded border border-white/20 disabled:opacity-50"
                         >
-                          <option value="http">HTTP</option>
-                          <option value="socks5">SOCKS5</option>
+                          <option value="http" className="bg-gray-800 text-white">HTTP</option>
+                          <option value="socks5" className="bg-gray-800 text-white">SOCKS5</option>
                         </select>
                       </div>
                       <div className="flex justify-between">

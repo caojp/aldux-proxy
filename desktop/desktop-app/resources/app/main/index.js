@@ -198,7 +198,7 @@ electron_1.app.on('before-quit', async () => {
     electron_1.app.isQuiting = true;
     stopBackend();
     // 退出时恢复系统代理设置
-    await setSystemProxy(false, 8080, 1080);
+    await setSystemProxy(false, 8080, 'http');
 });
 // IPC Handlers
 electron_1.ipcMain.handle('get-app-version', () => {
@@ -239,25 +239,29 @@ electron_1.ipcMain.handle('update-connection-status', (event, connected, serverN
     }
 });
 // Windows 系统代理配置
-async function setWindowsProxy(enabled, httpPort, socksPort) {
+async function setWindowsProxy(enabled, port, proxyType) {
     try {
-        const proxyServer = `127.0.0.1:${httpPort}`;
+        const regBase = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
         if (enabled) {
-            // 启用代理
-            await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 1 /f`);
-            await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "${proxyServer}" /f`);
-            await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
-            // 刷新系统代理设置
+            // SOCKS5 需要 socks= 前缀，HTTP 直接写地址
+            const proxyServerValue = proxyType === 'socks5' ? `socks=127.0.0.1:${port}` : `127.0.0.1:${port}`;
+            console.log(`[DEBUG] setWindowsProxy: enabled=${enabled}, port=${port}, proxyType=${proxyType}, value=${proxyServerValue}`);
+            await execAsync(`reg add "${regBase}" /v ProxyEnable /t REG_DWORD /d 1 /f`);
+            await execAsync(`reg add "${regBase}" /v ProxyServer /t REG_SZ /d "${proxyServerValue}" /f`);
+            await execAsync(`reg add "${regBase}" /v ProxyOverride /t REG_SZ /d "localhost;127.0.0.1;<local>" /f`);
+            // 清理之前错误设置的非标准键
+            try { await execAsync(`reg delete "${regBase}" /v SocksEnable /f`); } catch (e) {}
+            try { await execAsync(`reg delete "${regBase}" /v SocksServer /f`); } catch (e) {}
             await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
         }
         else {
-            // 禁用代理
-            await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable /t REG_DWORD /d 0 /f`);
-            await execAsync(`reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer /t REG_SZ /d "" /f`);
-            // 刷新系统代理设置
+            await execAsync(`reg add "${regBase}" /v ProxyEnable /t REG_DWORD /d 0 /f`);
+            await execAsync(`reg add "${regBase}" /v ProxyServer /t REG_SZ /d "" /f`);
+            try { await execAsync(`reg delete "${regBase}" /v SocksEnable /f`); } catch (e) {}
+            try { await execAsync(`reg delete "${regBase}" /v SocksServer /f`); } catch (e) {}
             await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`);
         }
-        console.log(`Windows system proxy ${enabled ? 'enabled' : 'disabled'} successfully`);
+        console.log(`Windows system proxy ${enabled ? 'enabled' : 'disabled'} successfully (${proxyType})`);
         return true;
     }
     catch (error) {
@@ -384,15 +388,15 @@ async function setLinuxProxy(enabled, httpPort, socksPort) {
     }
 }
 // 跨平台系统代理配置
-async function setSystemProxy(enabled, httpPort, socksPort) {
+async function setSystemProxy(enabled, port, proxyType) {
     const platform = os_1.default.platform();
     switch (platform) {
         case 'win32':
-            return await setWindowsProxy(enabled, httpPort, socksPort);
+            return await setWindowsProxy(enabled, port, proxyType);
         case 'darwin':
-            return await setMacOSProxy(enabled, httpPort, socksPort);
+            return await setMacOSProxy(enabled, port, proxyType);
         case 'linux':
-            return await setLinuxProxy(enabled, httpPort, socksPort);
+            return await setLinuxProxy(enabled, port, proxyType);
         default:
             console.log(`System proxy configuration is not supported on ${platform}`);
             return false;
@@ -465,8 +469,8 @@ async function getSystemProxyStatus() {
             return { enabled: false, supported: false };
     }
 }
-electron_1.ipcMain.handle('set-system-proxy', async (event, enabled, httpPort, socksPort) => {
-    return await setSystemProxy(enabled, httpPort, socksPort);
+electron_1.ipcMain.handle('set-system-proxy', async (event, enabled, port, proxyType) => {
+    return await setSystemProxy(enabled, port, proxyType);
 });
 electron_1.ipcMain.handle('get-system-proxy-status', async () => {
     return await getSystemProxyStatus();

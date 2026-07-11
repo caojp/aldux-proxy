@@ -155,7 +155,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	clientMutex.Lock()
 
 	if isConnected {
-		addLog("INFO", fmt.Sprintf("Already connected to %s, skipping connection", currentServer))
+		addLog("WARN", fmt.Sprintf("Already connected to %s, skipping connection", currentServer))
 		clientMutex.Unlock()
 		json.NewEncoder(w).Encode(ConnectResponse{
 			Success: true,
@@ -189,21 +189,21 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	addLog("INFO", fmt.Sprintf("Using client executable: %s", clientPath))
 
-	if req.ProxyType == "socks5" && !isPortAvailable(req.SocksPort) {
+	if !isPortAvailable(req.SocksPort) {
 		addLog("ERROR", fmt.Sprintf("SOCKS5 port %d is already in use", req.SocksPort))
 		clientMutex.Unlock()
 		json.NewEncoder(w).Encode(ConnectResponse{
 			Success: false,
-			Message: fmt.Sprintf("Port %d is already in use", req.SocksPort),
+			Message: fmt.Sprintf("SOCKS5 port %d is already in use", req.SocksPort),
 		})
 		return
 	}
-	if req.ProxyType == "http" && !isPortAvailable(req.HttpPort) {
+	if !isPortAvailable(req.HttpPort) {
 		addLog("ERROR", fmt.Sprintf("HTTP port %d is already in use", req.HttpPort))
 		clientMutex.Unlock()
 		json.NewEncoder(w).Encode(ConnectResponse{
 			Success: false,
-			Message: fmt.Sprintf("Port %d is already in use", req.HttpPort),
+			Message: fmt.Sprintf("HTTP port %d is already in use", req.HttpPort),
 		})
 		return
 	}
@@ -271,42 +271,34 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line != "" {
-				addLog("INFO", line)
+				// 根据内容自动判断日志级别
+				level := classifyLogLevel(line)
+				addLog(level, line)
 				if !connected {
 					if strings.Contains(line, "Connected") && (strings.Contains(line, "successfully") || strings.Contains(line, "to node")) {
 						addLog("INFO", fmt.Sprintf("Connection success detected for line: %s", line))
-						
-						checkSocks := false
-						checkHttp := false
-						if req.ProxyType == "socks5" {
-							checkSocks = true
-							addLog("INFO", fmt.Sprintf("Waiting for SOCKS5 port %d to be ready...", req.SocksPort))
-						} else {
-							checkHttp = true
-							addLog("INFO", fmt.Sprintf("Waiting for HTTP port %d to be ready...", req.HttpPort))
-						}
-						
-						socksReady := true
-						httpReady := true
-						if checkSocks {
-							socksReady = waitForPort(req.SocksPort, 5*time.Second)
-						}
-						if checkHttp {
-							httpReady = waitForPort(req.HttpPort, 5*time.Second)
-						}
-						
+
+						addLog("INFO", fmt.Sprintf("Waiting for SOCKS5 port %d and HTTP port %d to be ready...", req.SocksPort, req.HttpPort))
+
+						socksReady := waitForPort(req.SocksPort, 5*time.Second)
+						httpReady := waitForPort(req.HttpPort, 5*time.Second)
+
 						if socksReady && httpReady {
-							if req.ProxyType == "socks5" {
-								addLog("INFO", fmt.Sprintf("SOCKS5 port %d is ready", req.SocksPort))
-							} else {
-								addLog("INFO", fmt.Sprintf("HTTP port %d is ready", req.HttpPort))
-							}
+							addLog("INFO", fmt.Sprintf("SOCKS5 port %d and HTTP port %d are ready", req.SocksPort, req.HttpPort))
 							connected = true
 							clientMutex.Lock()
 							isConnected = true
 							currentServer = req.ServerName
 							currentServerID = req.ServerId
 							clientMutex.Unlock()
+
+							// 设置系统代理
+							// 默认使用 SOCKS5（能处理所有流量类型），除非明确指定 http
+							if req.ProxyType == "http" {
+								setWindowsProxy(true, req.HttpPort, "http")
+							} else {
+								setWindowsProxy(true, req.SocksPort, "socks5")
+							}
 						} else {
 							addLog("ERROR", fmt.Sprintf("Proxy ports not ready: SOCKS5=%v, HTTP=%v", socksReady, httpReady))
 							connectionError = "Proxy ports failed to start listening"
@@ -341,11 +333,12 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		for stderrScanner.Scan() {
 			line := strings.TrimSpace(stderrScanner.Text())
 			if line != "" {
-				if strings.Contains(line, "ERROR") || strings.Contains(line, "error") {
-					addLog("ERROR", line)
-				} else if strings.Contains(line, "WARN") || strings.Contains(line, "warn") {
-					addLog("WARN", line)
+				level := classifyLogLevel(line)
+				// stderr 默认至少为 WARN
+				if level == "INFO" {
+					level = "WARN"
 				}
+				addLog(level, line)
 			}
 		}
 	}()
@@ -357,16 +350,13 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		if !connected {
 			connectionError = "Client process exited unexpectedly"
 		}
-		// 只有在非主动断开连接的情况下才清除状态
-		// 如果之前已经连接成功，进程退出说明连接异常断开
 		if wasConnected {
 			addLog("WARN", "Client process exited unexpectedly while connected")
-			// 不立即清除状态，让前端轮询检测到异常后处理
-		} else {
-			isConnected = false
-			currentServer = ""
-			currentServerID = ""
 		}
+		// 始终清除状态，确保可以重新连接
+		isConnected = false
+		currentServer = ""
+		currentServerID = ""
 		clientCmd = nil
 		clientMutex.Unlock()
 		addLog("INFO", "Client process exited")
@@ -435,6 +425,9 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	clientMutex.Lock()
 	defer clientMutex.Unlock()
 
+	// 禁用系统代理
+	setWindowsProxy(false, 0, "")
+
 	if clientCmd != nil && clientCmd.Process != nil {
 		addLog("INFO", "Disconnecting client...")
 		clientCmd.Process.Kill()
@@ -455,6 +448,59 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		Success: true,
 		Message: "Disconnected",
 	})
+}
+
+// classifyLogLevel 根据日志内容自动判断级别
+func classifyLogLevel(line string) string {
+	upper := strings.ToUpper(line)
+	// ERROR 级别：包含错误、失败、异常等关键词
+	if strings.Contains(upper, "ERROR") || strings.Contains(upper, "FAILED") ||
+		strings.Contains(upper, "FAIL") || strings.Contains(upper, "PANIC") ||
+		strings.Contains(upper, "UNSUPPORTED") || strings.Contains(upper, "REFUSED") ||
+		strings.Contains(upper, "TIMEOUT") || strings.Contains(upper, "CONNECTION LOST") ||
+		strings.Contains(upper, "NOT FOUND") || strings.Contains(upper, "CANNOT") ||
+		strings.Contains(upper, "UNABLE TO") || strings.Contains(upper, "EXCEPTION") {
+		return "ERROR"
+	}
+	// WARN 级别：包含警告、意外退出等
+	if strings.Contains(upper, "WARN") || strings.Contains(upper, "UNEXPECTED") ||
+		strings.Contains(upper, "ALREADY IN USE") || strings.Contains(upper, "DEPRECATED") {
+		return "WARN"
+	}
+	return "INFO"
+}
+
+// setWindowsProxy 配置 Windows 系统代理
+// SOCKS5: ProxyServer=socks=127.0.0.1:port
+// HTTP:   ProxyServer=127.0.0.1:port
+func setWindowsProxy(enabled bool, port int, proxyType string) {
+	regBase := `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+
+	if enabled {
+		var proxyServer string
+		if proxyType == "socks5" {
+			proxyServer = fmt.Sprintf("socks=127.0.0.1:%d", port)
+		} else {
+			proxyServer = fmt.Sprintf("127.0.0.1:%d", port)
+		}
+		addLog("INFO", fmt.Sprintf("Setting system proxy: %s (type=%s)", proxyServer, proxyType))
+
+		exec.Command("reg", "add", regBase, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f").Run()
+		exec.Command("reg", "add", regBase, "/v", "ProxyServer", "/t", "REG_SZ", "/d", proxyServer, "/f").Run()
+		exec.Command("reg", "add", regBase, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", "localhost;127.0.0.1;<local>", "/f").Run()
+		// 清理旧的非标准键
+		exec.Command("reg", "delete", regBase, "/v", "SocksEnable", "/f").Run()
+		exec.Command("reg", "delete", regBase, "/v", "SocksServer", "/f").Run()
+	} else {
+		addLog("INFO", "Disabling system proxy")
+		exec.Command("reg", "add", regBase, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f").Run()
+		exec.Command("reg", "add", regBase, "/v", "ProxyServer", "/t", "REG_SZ", "/d", "", "/f").Run()
+		exec.Command("reg", "delete", regBase, "/v", "SocksEnable", "/f").Run()
+		exec.Command("reg", "delete", regBase, "/v", "SocksServer", "/f").Run()
+	}
+
+	// 刷新系统代理设置
+	exec.Command("rundll32.exe", "user32.dll,UpdatePerUserSystemParameters").Run()
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
