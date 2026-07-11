@@ -52,6 +52,9 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 		AuthEnabled: true,
 		AuthRate:    rate.Limit(5), // 每秒5次
 		AuthBurst:   10,
+
+		WhitelistIPs:   []string{},
+		WhitelistUsers: []string{},
 	}
 }
 

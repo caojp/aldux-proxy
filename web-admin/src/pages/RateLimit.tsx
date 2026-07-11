@@ -41,7 +41,13 @@ export function RateLimit() {
       }
       const response = await rateLimitAPI.getConfig();
       if (response.success && response.data) {
-        setConfig(response.data);
+        // 确保白名单数组不为 null（后端 nil 切片会序列化为 null）
+        const data = {
+          ...response.data,
+          WhitelistIPs: response.data.WhitelistIPs || [],
+          WhitelistUsers: response.data.WhitelistUsers || [],
+        };
+        setConfig(data);
         if (showToast) {
           successToast('配置已刷新');
         }
