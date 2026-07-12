@@ -31,8 +31,12 @@ const iconMap: Record<string, LucideIcon> = {
   user: User,
 };
 
-export function Sidebar() {
-  const [collapsed, setCollapsed] = useState(false);
+interface SidebarProps {
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}
+
+export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
   const [menuGroups, setMenuGroups] = useState<MenuGroup[]>([]);
   const location = useLocation();
 
@@ -70,7 +74,7 @@ export function Sidebar() {
           </div>
         )}
         <button
-          onClick={() => setCollapsed(!collapsed)}
+          onClick={onToggleCollapse}
           className="p-2 rounded-lg hover:bg-dark-800 transition-colors"
         >
           {collapsed ? (

@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { Users, Server, Activity, Clock, ArrowUpRight, RefreshCw, HardDrive, Shield, Monitor, Key } from 'lucide-react';
+import { Users, Server, Activity, Clock, RefreshCw, HardDrive, Shield, Monitor, Key, LayoutDashboard, FileText, AlertTriangle, Gauge, User, type LucideIcon } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
-import { dashboardAPI, nodeAPI, userAPI } from '@/api/client';
+import { dashboardAPI, menuAPI, type MenuGroup } from '@/api/client';
 import { infoToast, errorToast } from '@/components/Toast';
 import { useAuthStore } from '@/stores/useAuthStore';
 
@@ -49,12 +49,27 @@ const formatTimestamp = (timestamp: number): string => {
   });
 };
 
+// 菜单图标映射
+const menuIconMap: Record<string, LucideIcon> = {
+  dashboard: LayoutDashboard,
+  users: Users,
+  server: Server,
+  'file-text': FileText,
+  'alert-triangle': AlertTriangle,
+  shield: Shield,
+  gauge: Gauge,
+  monitor: Monitor,
+  key: Key,
+  user: User,
+};
+
 export function Dashboard() {
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const [stats, setStats] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [menuGroups, setMenuGroups] = useState<MenuGroup[]>([]);
 
   // 判断是否为管理员（有用户管理或节点管理权限）
   const isAdmin = user?.role === 'admin' || user?.role === 'viewer';
@@ -81,9 +96,23 @@ export function Dashboard() {
     }
   };
 
+  // 获取用户有权限的菜单
   useEffect(() => {
+    menuAPI.getMenus().then((res) => {
+      if (res.success && res.data) {
+        setMenuGroups(res.data);
+      }
+    }).catch((err) => {
+      console.error('Failed to fetch menus:', err);
+    });
     fetchData();
   }, []);
+
+  // 从菜单数据生成快捷操作（排除仪表盘本身，最多显示8个）
+  const quickActions = menuGroups
+    .flatMap(group => group.items)
+    .filter(item => item.path !== '/dashboard')
+    .slice(0, 8);
 
   // 管理员统计卡片
   const adminStatsCards = [
@@ -350,72 +379,26 @@ export function Dashboard() {
           </div>
         )}
 
-        {/* Quick Actions - 根据角色显示不同操作 */}
+        {/* Quick Actions - 根据用户权限菜单动态生成 */}
         <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
           <h3 className="text-lg font-semibold text-white mb-4">快捷操作</h3>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            {isAdmin ? (
-              <>
-                <button
-                  onClick={() => navigate('/users')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Users className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">用户管理</span>
-                </button>
-                <button
-                  onClick={() => navigate('/nodes')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Server className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">节点管理</span>
-                </button>
-                <button
-                  onClick={() => navigate('/logs/audit')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Activity className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">查看日志</span>
-                </button>
-                <button
-                  onClick={() => navigate('/settings/security')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Shield className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">系统设置</span>
-                </button>
-              </>
+            {quickActions.length > 0 ? (
+              quickActions.map((item) => {
+                const Icon = menuIconMap[item.icon] || Shield;
+                return (
+                  <button
+                    key={item.path}
+                    onClick={() => navigate(item.path)}
+                    className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+                  >
+                    <Icon className="w-6 h-6 text-primary-400" />
+                    <span className="text-white text-sm">{item.label}</span>
+                  </button>
+                );
+              })
             ) : (
-              <>
-                <button
-                  onClick={() => navigate('/sessions')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Monitor className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">会话管理</span>
-                </button>
-                <button
-                  onClick={() => navigate('/totp')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Key className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">双因素认证</span>
-                </button>
-                <button
-                  onClick={() => navigate('/profile')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Users className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">个人中心</span>
-                </button>
-                <button
-                  onClick={() => navigate('/profile')}
-                  className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
-                >
-                  <Shield className="w-6 h-6 text-primary-400" />
-                  <span className="text-white text-sm">修改密码</span>
-                </button>
-              </>
+              <p className="text-dark-400 text-sm col-span-4 text-center py-4">暂无可用操作</p>
             )}
           </div>
         </div>
