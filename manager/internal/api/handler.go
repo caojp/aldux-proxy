@@ -191,6 +191,7 @@ var allMenus = []MenuGroup{
 			{Path: "/settings/security", Label: "安全设置", Icon: "shield", Permission: model.PermSystemConfig},
 			{Path: "/sessions", Label: "会话管理", Icon: "monitor"},
 			{Path: "/totp", Label: "双因素认证", Icon: "key"},
+			{Path: "/notifications", Label: "通知消息", Icon: "bell"},
 			{Path: "/profile", Label: "个人中心", Icon: "user"},
 		},
 	},

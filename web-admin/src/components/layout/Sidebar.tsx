@@ -11,6 +11,7 @@ import {
   Monitor,
   Key,
   User,
+  Bell,
   ChevronLeft,
   ChevronRight,
   type LucideIcon,
@@ -29,6 +30,7 @@ const iconMap: Record<string, LucideIcon> = {
   monitor: Monitor,
   key: Key,
   user: User,
+  bell: Bell,
 };
 
 interface SidebarProps {

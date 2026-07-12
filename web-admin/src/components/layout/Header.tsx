@@ -229,11 +229,11 @@ export function Header({ onToggleSidebar }: HeaderProps) {
                     onClick={() => {
                       setShowNotifications(false);
                       setSelectedNotification(null);
-                      navigate('/logs/audit');
+                      navigate('/notifications');
                     }}
                     className="w-full text-center text-xs text-primary-400 hover:text-primary-300 transition-colors py-1"
                   >
-                    查看所有日志
+                    查看全部通知
                   </button>
                 </div>
               )}

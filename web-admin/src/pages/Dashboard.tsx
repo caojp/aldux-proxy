@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { Users, Server, Activity, Clock, RefreshCw, HardDrive, Shield, Monitor, Key, LayoutDashboard, FileText, AlertTriangle, Gauge, User, type LucideIcon } from 'lucide-react';
+import { Users, Server, Activity, Clock, RefreshCw, HardDrive, Shield, Monitor, Key, LayoutDashboard, FileText, AlertTriangle, Gauge, User, Bell, type LucideIcon } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
 import { dashboardAPI, menuAPI, type MenuGroup } from '@/api/client';
@@ -61,6 +61,7 @@ const menuIconMap: Record<string, LucideIcon> = {
   monitor: Monitor,
   key: Key,
   user: User,
+  bell: Bell,
 };
 
 export function Dashboard() {
