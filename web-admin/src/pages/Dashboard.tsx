@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { Users, Server, Activity, Clock, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
@@ -34,6 +35,7 @@ interface DashboardData {
 }
 
 export function Dashboard() {
+  const navigate = useNavigate();
   const [stats, setStats] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -224,19 +226,31 @@ export function Dashboard() {
         <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
           <h3 className="text-lg font-semibold text-white mb-4">快捷操作</h3>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <button className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors">
+            <button
+              onClick={() => navigate('/users')}
+              className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+            >
               <Users className="w-6 h-6 text-primary-400" />
               <span className="text-white text-sm">添加用户</span>
             </button>
-            <button className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors">
+            <button
+              onClick={() => navigate('/nodes')}
+              className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+            >
               <Server className="w-6 h-6 text-primary-400" />
               <span className="text-white text-sm">添加节点</span>
             </button>
-            <button className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors">
+            <button
+              onClick={() => navigate('/logs/audit')}
+              className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+            >
               <Activity className="w-6 h-6 text-primary-400" />
               <span className="text-white text-sm">查看日志</span>
             </button>
-            <button className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors">
+            <button
+              onClick={() => navigate('/settings/security')}
+              className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+            >
               <Clock className="w-6 h-6 text-primary-400" />
               <span className="text-white text-sm">系统设置</span>
             </button>

@@ -162,7 +162,7 @@ func (r *NodeRepository) Update(node *model.Node) error {
 
 // Delete 删除节点
 func (r *NodeRepository) Delete(id string) error {
-	return r.db.Delete(&model.Node{}, id).Error
+	return r.db.Where("id = ?", id).Delete(&model.Node{}).Error
 }
 
 // GetByID 根据ID获取节点

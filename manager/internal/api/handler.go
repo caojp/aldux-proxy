@@ -16,17 +16,17 @@ import (
 
 // APIHandler HTTP API处理器
 type APIHandler struct {
-	userService         *service.UserService
-	nodeService         *service.NodeService
-	authService         *service.AuthService
-	auditService        *service.AuditService
-	metricsService      *service.MetricsService
-	securityService     *service.SecurityService
-	sessionService      *service.SessionService
-	totpService         *service.TOTPService
-	errorLogRepo        *repository.ErrorLogRepository
-	rateLimiter         *utils.APIRateLimiter
-	userPreferenceRepo  *repository.UserPreferenceRepository
+	userService        *service.UserService
+	nodeService        *service.NodeService
+	authService        *service.AuthService
+	auditService       *service.AuditService
+	metricsService     *service.MetricsService
+	securityService    *service.SecurityService
+	sessionService     *service.SessionService
+	totpService        *service.TOTPService
+	errorLogRepo       *repository.ErrorLogRepository
+	rateLimiter        *utils.APIRateLimiter
+	userPreferenceRepo *repository.UserPreferenceRepository
 }
 
 // NewAPIHandler 创建API处理器
@@ -72,7 +72,7 @@ type LoginRequest struct {
 	CaptchaID      string `json:"captcha_id"`
 	CaptchaSliderX int    `json:"captcha_slider_x"`
 	CaptchaToken   string `json:"captcha_token"` // 滑块验证token
-	TOTPCode       string `json:"totp_code"` // TOTP双因素验证码
+	TOTPCode       string `json:"totp_code"`     // TOTP双因素验证码
 }
 
 // LoginResponse 登录响应
@@ -145,6 +145,81 @@ func (h *APIHandler) Register(mux *http.ServeMux) {
 
 	// 仪表盘接口
 	mux.HandleFunc("/api/v1/dashboard/stats", h.AuthMiddleware(h.RateLimitMiddleware(h.GetDashboardStats, false)))
+
+	// 菜单接口（根据用户权限返回可见菜单）
+	mux.HandleFunc("/api/v1/user/menus", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserMenus, false)))
+}
+
+// MenuItem 菜单项
+type MenuItem struct {
+	Path       string `json:"path"`
+	Label      string `json:"label"`
+	Icon       string `json:"icon"`
+	Permission string `json:"permission,omitempty"`
+}
+
+// MenuGroup 菜单分组
+type MenuGroup struct {
+	Group string     `json:"group"`
+	Items []MenuItem `json:"items"`
+}
+
+// allMenus 所有菜单项定义（permission 为空表示所有登录用户可见）
+var allMenus = []MenuGroup{
+	{
+		Group: "主菜单",
+		Items: []MenuItem{
+			{Path: "/dashboard", Label: "仪表盘", Icon: "dashboard", Permission: model.PermStatsView},
+			{Path: "/users", Label: "用户管理", Icon: "users", Permission: model.PermUserManage},
+			{Path: "/nodes", Label: "节点管理", Icon: "server", Permission: model.PermNodeManage},
+		},
+	},
+	{
+		Group: "日志",
+		Items: []MenuItem{
+			{Path: "/logs/audit", Label: "审计日志", Icon: "file-text", Permission: model.PermAuditView},
+			{Path: "/logs/errors", Label: "错误日志", Icon: "alert-triangle", Permission: model.PermLogView},
+		},
+	},
+	{
+		Group: "设置",
+		Items: []MenuItem{
+			{Path: "/settings/rate-limit", Label: "限流配置", Icon: "gauge", Permission: model.PermSystemConfig},
+			{Path: "/settings/security", Label: "安全设置", Icon: "shield", Permission: model.PermSystemConfig},
+			{Path: "/sessions", Label: "会话管理", Icon: "monitor"},
+			{Path: "/totp", Label: "双因素认证", Icon: "key"},
+			{Path: "/profile", Label: "个人中心", Icon: "user"},
+		},
+	},
+}
+
+// GetUserMenus 根据用户权限返回可见菜单
+func (h *APIHandler) GetUserMenus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	userRole := r.Header.Get("X-User-Role")
+
+	// 根据用户角色过滤菜单
+	var visibleMenus []MenuGroup
+	for _, group := range allMenus {
+		var visibleItems []MenuItem
+		for _, item := range group.Items {
+			if item.Permission == "" || model.HasPermission(userRole, item.Permission) {
+				visibleItems = append(visibleItems, item)
+			}
+		}
+		if len(visibleItems) > 0 {
+			visibleMenus = append(visibleMenus, MenuGroup{
+				Group: group.Group,
+				Items: visibleItems,
+			})
+		}
+	}
+
+	h.writeSuccess(w, visibleMenus)
 }
 
 // HealthCheck 健康检查
@@ -986,11 +1061,11 @@ func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 	_, totalNodes, _ := h.nodeService.ListNodes(1, 1)
 
 	stats := map[string]interface{}{
-		"online_users":  len(onlineUsers),
-		"total_users":   totalUsers,
-		"online_nodes":  len(onlineNodes),
-		"total_nodes":   totalNodes,
-		"server_time":   time.Now().Unix(),
+		"online_users": len(onlineUsers),
+		"total_users":  totalUsers,
+		"online_nodes": len(onlineNodes),
+		"total_nodes":  totalNodes,
+		"server_time":  time.Now().Unix(),
 	}
 
 	h.writeSuccess(w, stats)
@@ -1177,7 +1252,7 @@ func (h *APIHandler) ResetRateLimit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Type     string `json:"type"`      // all, ip, user
+		Type     string `json:"type"` // all, ip, user
 		IP       string `json:"ip"`
 		Username string `json:"username"`
 	}
@@ -1341,10 +1416,10 @@ func (h *APIHandler) ListAllSessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.writeSuccess(w, map[string]interface{}{
-		"sessions":   sessions,
-		"total":      total,
-		"page":       page,
-		"page_size":  pageSize,
+		"sessions":  sessions,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
 	})
 }
 

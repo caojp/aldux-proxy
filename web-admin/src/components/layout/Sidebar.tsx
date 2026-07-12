@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -6,47 +6,45 @@ import {
   Server,
   FileText,
   AlertTriangle,
-  Settings,
-  User,
-  ChevronLeft,
-  ChevronRight,
   Shield,
   Gauge,
   Monitor,
   Key,
+  User,
+  ChevronLeft,
+  ChevronRight,
+  type LucideIcon,
 } from 'lucide-react';
+import { menuAPI, type MenuGroup } from '@/api/client';
 
-const menuItems = [
-  {
-    group: '主菜单',
-    items: [
-      { path: '/dashboard', icon: LayoutDashboard, label: '仪表盘' },
-      { path: '/users', icon: Users, label: '用户管理' },
-      { path: '/nodes', icon: Server, label: '节点管理' },
-    ],
-  },
-  {
-    group: '日志',
-    items: [
-      { path: '/logs/audit', icon: FileText, label: '审计日志' },
-      { path: '/logs/errors', icon: AlertTriangle, label: '错误日志' },
-    ],
-  },
-  {
-    group: '设置',
-    items: [
-      { path: '/settings/rate-limit', icon: Gauge, label: '限流配置' },
-      { path: '/settings/security', icon: Shield, label: '安全设置' },
-      { path: '/sessions', icon: Monitor, label: '会话管理' },
-      { path: '/totp', icon: Key, label: '双因素认证' },
-      { path: '/profile', icon: User, label: '个人中心' },
-    ],
-  },
-];
+// 图标名称到组件的映射
+const iconMap: Record<string, LucideIcon> = {
+  dashboard: LayoutDashboard,
+  users: Users,
+  server: Server,
+  'file-text': FileText,
+  'alert-triangle': AlertTriangle,
+  shield: Shield,
+  gauge: Gauge,
+  monitor: Monitor,
+  key: Key,
+  user: User,
+};
 
 export function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
+  const [menuGroups, setMenuGroups] = useState<MenuGroup[]>([]);
   const location = useLocation();
+
+  useEffect(() => {
+    menuAPI.getMenus().then((res) => {
+      if (res.success && res.data) {
+        setMenuGroups(res.data);
+      }
+    }).catch((err) => {
+      console.error('Failed to fetch menus:', err);
+    });
+  }, []);
 
   const isActive = (path: string) => {
     if (path === '/dashboard') {
@@ -85,7 +83,7 @@ export function Sidebar() {
 
       {/* Menu */}
       <nav className="p-3 space-y-6 overflow-y-auto h-[calc(100%-4rem)]">
-        {menuItems.map((group) => (
+        {menuGroups.map((group) => (
           <div key={group.group}>
             {!collapsed && (
               <p className="px-3 mb-2 text-xs font-medium text-dark-500 uppercase tracking-wider">
@@ -93,25 +91,28 @@ export function Sidebar() {
               </p>
             )}
             <ul className="space-y-1">
-              {group.items.map((item) => (
-                <li key={item.path}>
-                  <NavLink
-                    to={item.path}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-200 ${
-                      isActive(item.path)
-                        ? 'bg-primary-500/10 text-primary-400'
-                        : 'text-dark-400 hover:bg-dark-800 hover:text-dark-200'
-                    }`}
-                  >
-                    <item.icon className={`w-5 h-5 flex-shrink-0 ${
-                      isActive(item.path) ? 'text-primary-400' : ''
-                    }`} />
-                    {!collapsed && (
-                      <span className="text-sm font-medium">{item.label}</span>
-                    )}
-                  </NavLink>
-                </li>
-              ))}
+              {group.items.map((item) => {
+                const Icon = iconMap[item.icon] || Shield;
+                return (
+                  <li key={item.path}>
+                    <NavLink
+                      to={item.path}
+                      className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all duration-200 ${
+                        isActive(item.path)
+                          ? 'bg-primary-500/10 text-primary-400'
+                          : 'text-dark-400 hover:bg-dark-800 hover:text-dark-200'
+                      }`}
+                    >
+                      <Icon className={`w-5 h-5 flex-shrink-0 ${
+                        isActive(item.path) ? 'text-primary-400' : ''
+                      }`} />
+                      {!collapsed && (
+                        <span className="text-sm font-medium">{item.label}</span>
+                      )}
+                    </NavLink>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ))}

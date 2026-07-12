@@ -165,6 +165,23 @@ export const dashboardAPI = {
   getStats: () => get<DashboardStats>('/api/v1/dashboard/stats'),
 };
 
+// ==================== 菜单 API ====================
+export interface MenuItem {
+  path: string;
+  label: string;
+  icon: string;
+  permission?: string;
+}
+
+export interface MenuGroup {
+  group: string;
+  items: MenuItem[];
+}
+
+export const menuAPI = {
+  getMenus: () => get<MenuGroup[]>('/api/v1/user/menus'),
+};
+
 // ==================== 滑块验证码 API ====================
 export const captchaAPI = {
   getSlider: () => get<SliderCaptcha>('/api/v1/captcha/slider'),
