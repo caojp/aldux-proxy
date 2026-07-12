@@ -3,12 +3,23 @@ export interface User {
   id: number;
   username: string;
   email?: string;
+  role?: string;
   traffic_total: number;
   traffic_used: number;
   enabled: boolean;
   expires_at: number;
   created_at: string;
   updated_at: string;
+}
+
+// Notification 通知项
+export interface Notification {
+  id: number;
+  title: string;
+  message: string;
+  type: 'info' | 'warning' | 'error' | 'success';
+  created_at: string;
+  read: boolean;
 }
 
 // Node

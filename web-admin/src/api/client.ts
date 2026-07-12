@@ -1,4 +1,4 @@
-import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse } from '@/types';
+import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse, Notification } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -245,4 +245,10 @@ export const totpAPI = {
   generateSecret: () => post<TOTPSecret>('/api/v1/user/totp/generate'),
   verifySetup: (code: string) => post<TOTPVerifyResponse>('/api/v1/user/totp/verify', { code }),
   disable: () => post<void>('/api/v1/user/totp/disable'),
+};
+
+// ==================== 通知 API ====================
+
+export const notificationAPI = {
+  getNotifications: () => get<Notification[]>('/api/v1/user/notifications'),
 };

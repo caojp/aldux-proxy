@@ -148,6 +148,9 @@ func (h *APIHandler) Register(mux *http.ServeMux) {
 
 	// 菜单接口（根据用户权限返回可见菜单）
 	mux.HandleFunc("/api/v1/user/menus", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserMenus, false)))
+
+	// 通知接口（根据用户权限返回通知列表）
+	mux.HandleFunc("/api/v1/user/notifications", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserNotifications, false)))
 }
 
 // MenuItem 菜单项
@@ -220,6 +223,102 @@ func (h *APIHandler) GetUserMenus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.writeSuccess(w, visibleMenus)
+}
+
+// Notification 通知项
+type Notification struct {
+	ID        int    `json:"id"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	Type      string `json:"type"` // info, warning, error, success
+	CreatedAt string `json:"created_at"`
+	Read      bool   `json:"read"`
+}
+
+// GetUserNotifications 根据用户权限返回通知列表
+func (h *APIHandler) GetUserNotifications(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	userRole := r.Header.Get("X-User-Role")
+	username := h.getUsernameFromContext(r)
+
+	var notifications []Notification
+
+	// 管理员：获取最近的审计日志
+	if model.HasPermission(userRole, model.PermAuditView) && h.auditService != nil {
+		logs, _, err := h.auditService.Query("", "", "", time.Time{}, time.Time{}, 1, 10)
+		if err == nil {
+			for _, log := range logs {
+				notifType := "info"
+				if log.Action == "login" || log.Action == "logout" {
+					notifType = "success"
+				}
+				if strings.Contains(strings.ToLower(log.Action), "delete") || strings.Contains(strings.ToLower(log.Action), "fail") {
+					notifType = "warning"
+				}
+				msg := log.Reason
+				if msg == "" {
+					msg = log.Resource + " " + log.Action
+				}
+				notifications = append(notifications, Notification{
+					ID:        int(log.ID),
+					Title:     fmt.Sprintf("%s - %s", log.Username, log.Action),
+					Message:   msg,
+					Type:      notifType,
+					CreatedAt: log.Timestamp.Format("2006-01-02 15:04:05"),
+					Read:      false,
+				})
+			}
+		}
+	}
+
+	// 管理员：获取最近的错误日志
+	if model.HasPermission(userRole, model.PermLogView) && h.errorLogRepo != nil {
+		logs, err := h.errorLogRepo.GetRecentErrors(5)
+		if err == nil {
+			for _, log := range logs {
+				notifications = append(notifications, Notification{
+					ID:        int(log.ID) + 10000,
+					Title:     fmt.Sprintf("错误: %s", log.Level),
+					Message:   log.Message,
+					Type:      "error",
+					CreatedAt: log.CreatedAt.Format("2006-01-02 15:04:05"),
+					Read:      false,
+				})
+			}
+		}
+	}
+
+	// 普通用户：个人通知
+	if !model.HasPermission(userRole, model.PermAuditView) {
+		notifications = append(notifications, Notification{
+			ID:        1,
+			Title:     "账户安全",
+			Message:   fmt.Sprintf("您的账户当前角色: %s，请定期检查会话管理", userRole),
+			Type:      "info",
+			CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
+			Read:      false,
+		})
+		if username != "" {
+			notifications = append(notifications, Notification{
+				ID:        2,
+				Title:     "登录提醒",
+				Message:   fmt.Sprintf("用户 %s，请确保密码安全并启用双因素认证", username),
+				Type:      "success",
+				CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
+				Read:      false,
+			})
+		}
+	}
+
+	if notifications == nil {
+		notifications = []Notification{}
+	}
+
+	h.writeSuccess(w, notifications)
 }
 
 // HealthCheck 健康检查
@@ -740,6 +839,7 @@ func (h *APIHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		"id":            user.ID,
 		"username":      user.Username,
 		"email":         user.Email,
+		"role":          user.Role,
 		"traffic_total": user.TrafficTotal,
 		"traffic_used":  user.TrafficUsed,
 		"enabled":       user.Enabled,
@@ -1048,24 +1148,69 @@ func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 获取在线用户
-	onlineUsers, _ := h.userService.GetOnlineUsers()
+	userRole := r.Header.Get("X-User-Role")
+	userID := h.getUserIDFromContext(r)
 
-	// 获取在线节点
-	onlineNodes, _ := h.nodeService.GetOnlineNodes()
+	// 管理员/查看者：返回系统级统计
+	if model.HasPermission(userRole, model.PermUserManage) || model.HasPermission(userRole, model.PermNodeManage) {
+		// 获取在线用户
+		onlineUsers, _ := h.userService.GetOnlineUsers()
 
-	// 获取总用户数
-	_, totalUsers, _ := h.userService.ListUsers(1, 1)
+		// 获取在线节点
+		onlineNodes, _ := h.nodeService.GetOnlineNodes()
 
-	// 获取总节点数
-	_, totalNodes, _ := h.nodeService.ListNodes(1, 1)
+		// 获取总用户数
+		_, totalUsers, _ := h.userService.ListUsers(1, 1)
+
+		// 获取总节点数
+		_, totalNodes, _ := h.nodeService.ListNodes(1, 1)
+
+		stats := map[string]interface{}{
+			"online_users": len(onlineUsers),
+			"total_users":  totalUsers,
+			"online_nodes": len(onlineNodes),
+			"total_nodes":  totalNodes,
+			"server_time":  time.Now().Unix(),
+			"is_admin":     true,
+		}
+
+		h.writeSuccess(w, stats)
+		return
+	}
+
+	// 普通用户：返回个人统计信息
+	user, err := h.userService.GetUserByID(userID)
+	if err != nil {
+		h.writeError(w, "User not found", http.StatusNotFound)
+		return
+	}
+
+	// 获取用户活跃会话数
+	activeSessions := 0
+	if h.sessionService != nil {
+		sessions, err := h.sessionService.GetUserSessions(userID)
+		if err == nil {
+			activeSessions = len(sessions)
+		}
+	}
+
+	// 计算流量使用百分比
+	trafficPercent := 0
+	if user.TrafficTotal > 0 {
+		trafficPercent = int(float64(user.TrafficUsed) / float64(user.TrafficTotal) * 100)
+	}
 
 	stats := map[string]interface{}{
-		"online_users": len(onlineUsers),
-		"total_users":  totalUsers,
-		"online_nodes": len(onlineNodes),
-		"total_nodes":  totalNodes,
-		"server_time":  time.Now().Unix(),
+		"is_admin":          false,
+		"traffic_total":     user.TrafficTotal,
+		"traffic_used":      user.TrafficUsed,
+		"traffic_remaining": user.TrafficTotal - user.TrafficUsed,
+		"traffic_percent":   trafficPercent,
+		"active_sessions":   activeSessions,
+		"enabled":           user.Enabled,
+		"expires_at":        user.ExpiresAt.Unix(),
+		"totp_enabled":      user.TOTPEnabled,
+		"server_time":       time.Now().Unix(),
 	}
 
 	h.writeSuccess(w, stats)

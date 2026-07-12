@@ -4,13 +4,16 @@ import { sessionAPI } from '@/api/client';
 import type { UserSession } from '@/types';
 import { Monitor, Trash2, LogOut, AlertCircle, CheckCircle, Loader2 } from 'lucide-react';
 import { successToast, errorToast } from '@/components/Toast';
+import { useAuthStore } from '@/stores/useAuthStore';
 
 export function Sessions() {
+  const { user } = useAuthStore();
+  const isAdmin = user?.role === 'admin';
   const [sessions, setSessions] = useState<UserSession[]>([]);
   const [allSessions, setAllSessions] = useState<UserSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [revokingId, setRevokingId] = useState<number | null>(null);
-  const [viewMode, setViewMode] = useState<'my' | 'all'>('my');
+  const [viewMode, setViewMode] = useState<'my' | 'all'>(isAdmin ? 'my' : 'my');
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const pageSize = 20;
@@ -143,29 +146,31 @@ export function Sessions() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* 视图切换 */}
-            <div className="flex bg-dark-800 rounded-lg p-1">
-              <button
-                onClick={() => setViewMode('my')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                  viewMode === 'my'
-                    ? 'bg-primary-500 text-white'
-                    : 'text-dark-400 hover:text-white'
-                }`}
-              >
-                我的会话
-              </button>
-              <button
-                onClick={() => setViewMode('all')}
-                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                  viewMode === 'all'
-                    ? 'bg-primary-500 text-white'
-                    : 'text-dark-400 hover:text-white'
-                }`}
-              >
-                所有会话
-              </button>
-            </div>
+            {/* 视图切换 - 仅管理员可查看所有会话 */}
+            {isAdmin && (
+              <div className="flex bg-dark-800 rounded-lg p-1">
+                <button
+                  onClick={() => setViewMode('my')}
+                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                    viewMode === 'my'
+                      ? 'bg-primary-500 text-white'
+                      : 'text-dark-400 hover:text-white'
+                  }`}
+                >
+                  我的会话
+                </button>
+                <button
+                  onClick={() => setViewMode('all')}
+                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+                    viewMode === 'all'
+                      ? 'bg-primary-500 text-white'
+                      : 'text-dark-400 hover:text-white'
+                  }`}
+                >
+                  所有会话
+                </button>
+              </div>
+            )}
 
             {viewMode === 'my' && (
               <button
