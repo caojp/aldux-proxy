@@ -23,6 +23,8 @@ export default function Settings() {
 
   const [socksPort, setSocksPort] = useState(config.socksPort);
   const [httpPort, setHttpPort] = useState(config.httpPort);
+  const [backendPort, setBackendPort] = useState(config.backendPort);
+  const [backendPortStatus, setBackendPortStatus] = useState<{ type: 'idle' | 'success' | 'warning' | 'error'; message: string }>({ type: 'idle', message: '' });
   const [proxyType, setProxyType] = useState<'http' | 'socks5'>(config.proxyType);
   const [autoConnect, setAutoConnect] = useState(config.autoConnect);
   const [closeToTray, setCloseToTray] = useState(config.closeToTray);
@@ -73,7 +75,19 @@ export default function Settings() {
 
   const handleSaveNetwork = async () => {
     setPreferencesLoading(true);
-    
+
+    // Validate backend port range
+    if (!Number.isInteger(backendPort) || backendPort < 1024 || backendPort > 65535) {
+      setBackendPortStatus({ type: 'error', message: '端口必须在 1024-65535 范围内' });
+      setPreferencesLoading(false);
+      return;
+    }
+    if (backendPort === socksPort || backendPort === httpPort) {
+      setBackendPortStatus({ type: 'error', message: '后端端口不能与 SOCKS5/HTTP 端口相同' });
+      setPreferencesLoading(false);
+      return;
+    }
+
     // 保存到本地配置
     updateConfig({
       socksPort,
@@ -84,8 +98,29 @@ export default function Settings() {
       rememberPassword,
       autoLogin,
       closeToTray,
+      backendPort,
     });
-    
+
+    // 通过 IPC 同步后端端口到主进程（持久化到 config.json）
+    if (window.electronAPI?.setBackendPort) {
+      try {
+        const result = await window.electronAPI.setBackendPort(backendPort);
+        if (!result.success) {
+          setBackendPortStatus({ type: 'error', message: result.message });
+          setPreferencesLoading(false);
+          return;
+        }
+        if (result.needsRestart) {
+          setBackendPortStatus({ type: 'warning', message: `${result.message} 请重启应用使新端口生效。` });
+          addLog('warn', `后端 API 端口已更新为 ${backendPort}，重启后生效`);
+        } else {
+          setBackendPortStatus({ type: 'success', message: result.message || '后端端口已生效' });
+        }
+      } catch (e) {
+        setBackendPortStatus({ type: 'error', message: '同步端口失败: ' + String(e) });
+      }
+    }
+
     // 同步到后端
     if (token && config.nodeApiUrl) {
       const result = await updateUserPreferences(config.nodeApiUrl, {
@@ -94,7 +129,7 @@ export default function Settings() {
         auto_connect: autoConnect,
         preferred_node: config.selectedServer || '',
       });
-      
+
       if (result.success) {
         addLog('info', '设置已保存并同步到服务器');
       } else {
@@ -103,7 +138,7 @@ export default function Settings() {
     } else {
       addLog('info', '网络设置已保存');
     }
-    
+
     setPreferencesLoading(false);
   };
 
@@ -230,7 +265,7 @@ export default function Settings() {
                   <input
                     type="number"
                     value={socksPort}
-                    onChange={(e) => setSocksPort(parseInt(e.target.value) || 1080)}
+                    onChange={(e) => setSocksPort(parseInt(e.target.value) || 7891)}
                     min={1024}
                     max={65535}
                     className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
@@ -243,12 +278,47 @@ export default function Settings() {
                   <input
                     type="number"
                     value={httpPort}
-                    onChange={(e) => setHttpPort(parseInt(e.target.value) || 8080)}
+                    onChange={(e) => setHttpPort(parseInt(e.target.value) || 7890)}
                     min={1024}
                     max={65535}
                     className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  后端 API 端口
+                  <span className="ml-2 text-xs text-gray-500">(Electron ↔ Go 后端通信，修改后需重启应用生效)</span>
+                </label>
+                <input
+                  type="number"
+                  value={backendPort}
+                  onChange={(e) => {
+                    setBackendPort(parseInt(e.target.value) || 18080);
+                    setBackendPortStatus({ type: 'idle', message: '' });
+                  }}
+                  min={1024}
+                  max={65535}
+                  className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+                />
+                {backendPortStatus.type !== 'idle' && (
+                  <div
+                    className={
+                      'mt-2 text-xs flex items-center gap-1.5 ' +
+                      (backendPortStatus.type === 'success'
+                        ? 'text-green-400'
+                        : backendPortStatus.type === 'warning'
+                        ? 'text-yellow-400'
+                        : 'text-red-400')
+                    }
+                  >
+                    {backendPortStatus.type === 'success' && <Check size={12} />}
+                    {backendPortStatus.type === 'warning' && <AlertCircle size={12} />}
+                    {backendPortStatus.type === 'error' && <AlertCircle size={12} />}
+                    <span>{backendPortStatus.message}</span>
+                  </div>
+                )}
               </div>
 
               <div>

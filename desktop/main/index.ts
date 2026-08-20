@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, powerMonitor } from 'electron';
 import { spawn, ChildProcess, exec, execSync } from 'child_process';
 import path from 'path';
 import os from 'os';
@@ -24,16 +24,35 @@ let isConnected: boolean = false;
 let currentServerName: string = '';
 // 关闭到托盘：true=点击X最小化到托盘，false=直接退出
 let closeToTray: boolean = true;
+// 是否由本应用设置了系统代理（用于启动时清理残留判断）
+let didSetSystemProxy: boolean = false;
+// 最后一次系统代理配置值（断开恢复用）
+let lastProxyPort: number = 7890;
+let lastProxyType: 'http' | 'socks5' = 'http';
+// 清理互斥锁，避免重复并发清理
+let cleanupRunning: boolean = false;
 
 const isDev = !app.isPackaged;
 
 (app as any).isQuiting = false;
 
 function createWindow() {
-  // 打包后隐藏顶部菜单栏，开发阶段保留（方便调试）
+  // Hide the top menu bar in packaged builds; keep it in dev for easier debugging
   if (!isDev) {
     Menu.setApplicationMenu(null);
   }
+
+  // Resolve renderer index.html path:
+  //   Dev layout:    <project>/dist/main/index.js  →  ../renderer/index.html
+  //   Packaged:      app/resources/app/index.js     →  ./index.html (flat layout)
+  const htmlInDev = path.join(__dirname, '../renderer/index.html');
+  const htmlPackaged = path.join(__dirname, 'index.html');
+  const rendererHtml = fs.existsSync(htmlPackaged) ? htmlPackaged : htmlInDev;
+
+  // Resolve window icon: try packaged first (icon.png next to index.js), fall back to dev path
+  const iconInDev = path.join(__dirname, '../renderer/public/icon.png');
+  const iconPackaged = path.join(__dirname, 'icon.png');
+  const windowIcon = fs.existsSync(iconPackaged) ? iconPackaged : iconInDev;
 
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -48,23 +67,23 @@ function createWindow() {
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
     },
-    icon: path.join(__dirname, '../renderer/public/icon.png'),
+    icon: fs.existsSync(windowIcon) ? windowIcon : undefined,
   });
 
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
     mainWindow.webContents.openDevTools();
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+    mainWindow.loadFile(rendererHtml);
   }
 
   mainWindow.on('close', (event) => {
     if (closeToTray && !(app as any).isQuiting) {
-      // 最小化到托盘
+      // Minimize to tray instead of exiting
       event.preventDefault();
       mainWindow?.hide();
     }
-    // closeToTray=false 或从托盘菜单退出时，正常关闭
+    // When closeToTray=false or quit is requested via tray menu, exit normally
   });
 
   mainWindow.on('closed', () => {
@@ -74,21 +93,20 @@ function createWindow() {
 
 function updateTrayMenu() {
   if (!tray) return;
-
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: '显示窗口',
+      label: 'Show Window',
       click: () => {
         mainWindow?.show();
       },
     },
     {
-      label: isConnected ? `连接状态: 已连接 (${currentServerName})` : '连接状态: 未连接',
+      label: isConnected ? `Status: Connected (${currentServerName})` : 'Status: Disconnected',
       enabled: false,
     },
     { type: 'separator' },
     {
-      label: '退出',
+      label: 'Quit',
       click: () => {
         (app as any).isQuiting = true;
         stopBackend();
@@ -96,32 +114,49 @@ function updateTrayMenu() {
       },
     },
   ]);
-
   tray.setContextMenu(contextMenu);
-  tray.setToolTip(`Aldux Proxy ${isConnected ? '- 已连接' : '- 未连接'}`);
+  tray.setToolTip(`Aldux Proxy ${isConnected ? '- Connected' : '- Disconnected'}`);
 }
 
 function createTray() {
   let trayIcon: Electron.NativeImage;
-  
-  const iconPath = path.join(__dirname, '../renderer/public/icon.png');
-  
-  if (fs.existsSync(iconPath)) {
-    trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+
+  // Try packaged icon first (flat layout), fall back to dev layout
+  const iconPackaged = path.join(__dirname, 'icon.png');
+  const iconInDev = path.join(__dirname, '../renderer/public/icon.png');
+  const trayIconPackagedSmall = path.join(__dirname, 'tray-icon.png');
+  const trayIconDevSmall = path.join(__dirname, '../renderer/public/tray-icon.png');
+
+  let iconPath = '';
+  let traySize = 16;
+  if (fs.existsSync(trayIconPackagedSmall)) {
+    iconPath = trayIconPackagedSmall;
+  } else if (fs.existsSync(trayIconDevSmall)) {
+    iconPath = trayIconDevSmall;
+  } else if (fs.existsSync(iconPackaged)) {
+    iconPath = iconPackaged;
+    traySize = 32;
+  } else if (fs.existsSync(iconInDev)) {
+    iconPath = iconInDev;
+    traySize = 32;
+  }
+
+  if (iconPath) {
+    trayIcon = nativeImage.createFromPath(iconPath).resize({ width: traySize, height: traySize });
   } else {
-    // 创建一个简单的默认图标（16x16像素的蓝色方块）
+    // Build a simple default icon: 16x16 solid blue square
     trayIcon = nativeImage.createEmpty();
     const size = 16;
     const buffer = Buffer.alloc(size * size * 4);
-    
+
     for (let i = 0; i < size * size; i++) {
-      // RGBA格式，蓝色
+      // RGBA, blue
       buffer[i * 4] = 66;     // R
       buffer[i * 4 + 1] = 133;  // G
       buffer[i * 4 + 2] = 244;  // B
       buffer[i * 4 + 3] = 255;  // A
     }
-    
+
     trayIcon = nativeImage.createFromBuffer(buffer, { width: size, height: size });
   }
   
@@ -137,16 +172,57 @@ function createTray() {
   });
 }
 
-const BACKEND_PORT = 18080;
+const DEFAULT_BACKEND_PORT = 18080;
 const MAX_RETRY = 3;
 const RETRY_DELAY = 2000;
+
+// Config persisted in userData/config.json. Currently holds the backend API port.
+interface BackendConfig {
+  backendPort: number;
+}
+
+let backendPort: number = DEFAULT_BACKEND_PORT;
+
+function getConfigPath(): string {
+  return path.join(app.getPath('userData'), 'config.json');
+}
+
+function loadBackendConfig(): BackendConfig {
+  try {
+    const cfgPath = getConfigPath();
+    if (fs.existsSync(cfgPath)) {
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (typeof parsed.backendPort === 'number' && parsed.backendPort > 0 && parsed.backendPort < 65536) {
+        return { backendPort: parsed.backendPort };
+      }
+    }
+  } catch (e) {
+    console.warn('[Config] Failed to load backend config:', e);
+  }
+  return { backendPort: DEFAULT_BACKEND_PORT };
+}
+
+function saveBackendConfig(cfg: BackendConfig): void {
+  try {
+    const cfgPath = getConfigPath();
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    console.log('[Config] Saved backend config:', cfg);
+  } catch (e) {
+    console.error('[Config] Failed to save backend config:', e);
+  }
+}
+
+// Read port synchronously at startup
+backendPort = loadBackendConfig().backendPort;
 
 async function waitForBackend(): Promise<boolean> {
   return new Promise((resolve) => {
     let attempts = 0;
     const checkInterval = setInterval(() => {
       attempts++;
-      const socket = net.createConnection(BACKEND_PORT, '127.0.0.1', () => {
+      const socket = net.createConnection(backendPort, '127.0.0.1', () => {
         socket.destroy();
         clearInterval(checkInterval);
         resolve(true);
@@ -162,6 +238,30 @@ async function waitForBackend(): Promise<boolean> {
   });
 }
 
+function findBackendPath(): string {
+  const possiblePaths = [
+    path.join(process.resourcesPath, 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(process.resourcesPath, 'app', 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(path.dirname(process.execPath), 'resources', 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(path.dirname(process.execPath), 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(__dirname, 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(__dirname, '..', 'go-backend', 'aldux-proxy-backend.exe'),
+    path.join(__dirname, '..', '..', 'aldux-proxy-backend.exe'),
+    path.join(__dirname, 'aldux-proxy-backend.exe'),
+    path.join(process.cwd(), 'aldux-proxy-backend.exe'),
+  ];
+
+  for (const p of possiblePaths) {
+    if (fs.existsSync(p)) {
+      console.log('[Backend] Found backend at:', p);
+      return p;
+    }
+    console.log('[Backend] Checking path:', p);
+  }
+
+  return '';
+}
+
 async function startBackend(): Promise<boolean> {
   const platform = os.platform();
   let backendPath: string;
@@ -169,23 +269,23 @@ async function startBackend(): Promise<boolean> {
   if (isDev) {
     backendPath = path.join(__dirname, '..', '..', 'aldux-proxy-backend.exe');
   } else {
-    backendPath = path.join(process.resourcesPath, 'go-backend', 'aldux-proxy-backend.exe');
+    backendPath = findBackendPath();
   }
   
   console.log('[Backend] Starting backend from:', backendPath);
   
-  if (!fs.existsSync(backendPath)) {
-    console.error('[Backend] Backend executable not found:', backendPath);
+  if (!backendPath || !fs.existsSync(backendPath)) {
+    console.error('[Backend] Backend executable not found');
     new Notification({
       title: 'Aldux Proxy',
-      body: '后端服务文件不存在',
+      body: '后端服务文件不存在，请确保 aldux-proxy-backend.exe 在正确位置',
     }).show();
     return false;
   }
   
   for (let retry = 0; retry < MAX_RETRY; retry++) {
     try {
-      backendProcess = spawn(backendPath, [], {
+      backendProcess = spawn(backendPath, ['-port', `:${backendPort}`], {
         detached: false,
         stdio: 'pipe',
         cwd: path.dirname(backendPath),
@@ -265,6 +365,85 @@ function stopBackend() {
   }
 }
 
+// 统一清理系统代理：不管当前是否"连接"只要 set 过就还原，避免关机/掉电残留
+async function cleanupSystemProxy(): Promise<boolean> {
+  if (cleanupRunning) return false;
+  cleanupRunning = true;
+  try {
+    const platform = os.platform();
+    if (platform === 'win32') {
+      try {
+        const regBase = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+        let proxyEnable = false;
+        let proxyServer = '';
+        try {
+          const { stdout: out1 } = await execAsync(`reg query "${regBase}" /v ProxyEnable`);
+          const m = out1.match(/ProxyEnable\s+REG_DWORD\s+0x(\d+)/i);
+          proxyEnable = m ? m[1] === '1' : false;
+        } catch {}
+        try {
+          const { stdout: out2 } = await execAsync(`reg query "${regBase}" /v ProxyServer`);
+          const m2 = out2.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+          proxyServer = m2 ? m2[1].trim() : '';
+        } catch {}
+
+        // 仅当是指向本机(本应用客户端)的代理才清理，避免破坏用户原本的公司代理等设置
+        const isOurProxy = proxyEnable && /^(127\.0\.0\.1|localhost):\d+$/i.test(proxyServer);
+        if (isOurProxy || didSetSystemProxy) {
+          await setWindowsProxy(false, lastProxyPort, lastProxyType);
+          didSetSystemProxy = false;
+          console.log('[Proxy] Cleaned residual system proxy settings');
+          return true;
+        } else if (proxyEnable) {
+          console.log('[Proxy] Detected existing system proxy (not ours), skip:', proxyServer);
+        }
+      } catch (e) {
+        console.warn('[Proxy] cleanupSystemProxy error:', e);
+      }
+    } else {
+      await setSystemProxy(false, lastProxyPort, lastProxyType);
+      didSetSystemProxy = false;
+      return true;
+    }
+    return false;
+  } finally {
+    cleanupRunning = false;
+  }
+}
+
+// 启动时：检测上次关机/睡眠遗留的 ProxyEnable=1，如果是指向本机的就自动清理
+async function autoFixStaleProxyOnStartup() {
+  const platform = os.platform();
+  if (platform !== 'win32') return;
+  try {
+    const regBase = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+    let proxyEnable = false;
+    let proxyServer = '';
+    try {
+      const { stdout: out1 } = await execAsync(`reg query "${regBase}" /v ProxyEnable`);
+      const m = out1.match(/ProxyEnable\s+REG_DWORD\s+0x(\d+)/i);
+      proxyEnable = m ? m[1] === '1' : false;
+    } catch {}
+    try {
+      const { stdout: out2 } = await execAsync(`reg query "${regBase}" /v ProxyServer`);
+      const m2 = out2.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+      proxyServer = m2 ? m2[1].trim() : '';
+    } catch {}
+
+    const isLocalProxy = proxyEnable && /^(127\.0\.0\.1|localhost):\d+$/i.test(proxyServer);
+    if (isLocalProxy) {
+      console.warn('[Proxy] Stale local proxy detected on startup (ProxyEnable=1, server=', proxyServer, '). Auto-fixing.');
+      await setWindowsProxy(false, 7890, 'http');
+      new Notification({
+        title: 'Aldux Proxy',
+        body: '检测到上次未关闭的系统代理残留，已自动修复',
+      }).show();
+    }
+  } catch (e) {
+    console.warn('[Proxy] autoFixStaleProxyOnStartup error:', e);
+  }
+}
+
 // 忽略 SSL 证书错误（用于开发和自签名证书环境）
 app.commandLine.appendSwitch('ignore-certificate-errors');
 app.commandLine.appendSwitch('allow-insecure-localhost');
@@ -274,9 +453,30 @@ app.commandLine.appendSwitch('disable-web-security');
 
 app.whenReady().then(async () => {
   console.log('[App] Starting application...');
-  
+
+  // 启动第一时间先尝试修复上一次关机/睡眠留下的脏代理
+  await autoFixStaleProxyOnStartup();
+
+  // 电源事件：睡眠/锁屏/唤醒检测
+  try {
+    powerMonitor.on('suspend', async () => {
+      console.log('[Power] System will sleep, cleaning proxy');
+      await cleanupSystemProxy();
+    });
+    powerMonitor.on('lock-screen', async () => {
+      // 锁屏时若已经断开，额外清理一次避免异常
+      if (!isConnected) await cleanupSystemProxy();
+    });
+    powerMonitor.on('resume', async () => {
+      console.log('[Power] System resumed, re-checking proxy state');
+      if (!isConnected) await cleanupSystemProxy();
+    });
+  } catch (e) {
+    console.warn('[Power] monitor register failed:', e);
+  }
+
   const backendStarted = await startBackend();
-  
+
   if (backendStarted) {
     console.log('[App] Backend ready, creating window...');
     createWindow();
@@ -287,9 +487,9 @@ app.whenReady().then(async () => {
     }, 3000);
     return;
   }
-  
+
   createTray();
-  
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
@@ -303,16 +503,28 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('before-quit', async () => {
+app.on('before-quit', (e) => {
   (app as any).isQuiting = true;
-  stopBackend();
-  // 销毁托盘图标
-  if (tray) {
-    tray.destroy();
-    tray = null;
+  // 防止退出还没异步清理完就被干掉
+  if (!(app as any)._quitHeld) {
+    e.preventDefault();
+    (app as any)._quitHeld = true;
+    // 后台执行清理，完成后退出
+    (async () => {
+      try {
+        await cleanupSystemProxy();
+      } catch (err) {
+        console.warn('[Exit] cleanupSystemProxy error:', err);
+      }
+      stopBackend();
+      if (tray) {
+        tray.destroy();
+        tray = null;
+      }
+      // 真正退出
+      app.quit();
+    })();
   }
-  // 退出时恢复系统代理设置
-  await setSystemProxy(false, 8080, 'http');
 });
 
 // IPC Handlers
@@ -320,8 +532,30 @@ ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
-ipcMain.handle('show-notification', (event, title: string, body: string) => {
-  new Notification({ title, body }).show();
+// Returns the backend API port currently in use (read from config.json at startup)
+ipcMain.handle('get-backend-port', () => {
+  return backendPort;
+});
+
+// Updates the backend API port in config.json and returns whether restart is needed
+ipcMain.handle('set-backend-port', (_event, port: number) => {
+  const newPort = Number(port);
+  if (!Number.isInteger(newPort) || newPort < 1024 || newPort > 65535) {
+    return { success: false, message: 'Invalid port (must be 1024-65535)', needsRestart: false };
+  }
+  if (newPort === backendPort) {
+    return { success: true, message: 'Port unchanged', needsRestart: false };
+  }
+  // Persist for next launch; running backend keeps old port until app restart
+  saveBackendConfig({ backendPort: newPort });
+  const previous = backendPort;
+  backendPort = newPort;
+  console.log(`[Config] Backend port updated: ${previous} -> ${newPort} (restart required)`);
+  return {
+    success: true,
+    message: `Backend port set to ${newPort}. Restart the app to apply.`,
+    needsRestart: true,
+  };
 });
 
 ipcMain.handle('minimize-window', () => {
@@ -620,11 +854,401 @@ async function getSystemProxyStatus(): Promise<{ enabled: boolean; supported: bo
 }
 
 ipcMain.handle('set-system-proxy', async (event, enabled: boolean, port: number, proxyType: 'http' | 'socks5') => {
-  return await setSystemProxy(enabled, port, proxyType);
+  // 记录最后一次使用的端口/类型，便于清理时用
+  lastProxyPort = port || 7890;
+  lastProxyType = proxyType || 'http';
+  const ok = await setSystemProxy(enabled, lastProxyPort, lastProxyType);
+  if (ok && enabled) didSetSystemProxy = true;
+  if (ok && !enabled) didSetSystemProxy = false;
+  return ok;
 });
 
 ipcMain.handle('get-system-proxy-status', async () => {
   return await getSystemProxyStatus();
+});
+
+// ========================================================================
+// 网络诊断工具：返回逐条检测结果
+// ========================================================================
+export interface NetworkCheckItem {
+  id: string;
+  name: string;
+  status: 'success' | 'warning' | 'error' | 'info';
+  value?: string;
+  message?: string;
+  durationMs?: number;
+}
+
+export interface NetworkCheckRequest {
+  // 要测试的节点列表：{ id, name, address, port }
+  nodes?: Array<{ id?: string; name?: string; address: string; port?: number }>;
+  managerApiUrl?: string;
+  nodeApiUrl?: string;
+  // DNS 测试域名列表
+  testDomains?: string[];
+  // 是否使用代理(HTTP/SOCKS)环境测试 DNS/TCP（默认 false，用直连测）
+}
+
+// 读取 Windows 代理注册表完整信息
+async function readWindowsProxyRegistry(): Promise<NetworkCheckItem[]> {
+  const items: NetworkCheckItem[] = [];
+  const platform = os.platform();
+  if (platform !== 'win32') {
+    items.push({
+      id: 'registry',
+      name: '系统代理注册表 (Windows only)',
+      status: 'info',
+      message: `当前系统为 ${platform}，跳过 Windows 注册表检查`,
+    });
+    return items;
+  }
+
+  const regBase = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+  let proxyEnable = false;
+  let proxyServer = '';
+  let proxyOverride = '';
+  const started = Date.now();
+  try {
+    try {
+      const { stdout } = await execAsync(`reg query "${regBase}" /v ProxyEnable`);
+      const m = stdout.match(/ProxyEnable\s+REG_DWORD\s+0x(\d+)/i);
+      proxyEnable = m ? m[1] === '1' : false;
+    } catch {}
+    try {
+      const { stdout } = await execAsync(`reg query "${regBase}" /v ProxyServer`);
+      const m2 = stdout.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+      proxyServer = m2 ? m2[1].trim() : '';
+    } catch {}
+    try {
+      const { stdout } = await execAsync(`reg query "${regBase}" /v ProxyOverride`);
+      const m3 = stdout.match(/ProxyOverride\s+REG_SZ\s+(.+)/i);
+      proxyOverride = m3 ? m3[1].trim() : '';
+    } catch {}
+
+    const isLocal = /^(127\.0\.0\.1|localhost):\d+$/i.test(proxyServer);
+    const status: NetworkCheckItem['status'] = !proxyEnable ? 'success'
+      : (isLocal ? 'warning' : 'info');
+    const msg = !proxyEnable ? '系统代理已关闭 ✅'
+      : isLocal ? `系统代理指向本机 ${proxyServer}，若未连接代理则可能导致无法上网 ⚠️`
+      : `系统代理已启用: ${proxyServer}`;
+    items.push({
+      id: 'registry',
+      name: '注册表: ProxyEnable / ProxyServer',
+      status,
+      value: `ProxyEnable=${proxyEnable ? 1 : 0}; ProxyServer="${proxyServer}"; Override="${proxyOverride}"`,
+      message: msg,
+      durationMs: Date.now() - started,
+    });
+  } catch (e: any) {
+    items.push({
+      id: 'registry',
+      name: '注册表: ProxyEnable / ProxyServer',
+      status: 'error',
+      message: `读取失败: ${e.message || e}`,
+      durationMs: Date.now() - started,
+    });
+  }
+  return items;
+}
+
+// DNS 解析：返回解析到的 IP 和耗时
+// 优先使用 dns.lookup (getaddrinfo, 和系统 ping/浏览器一致)
+// dns.resolve4 使用 c-ares 库，可能读不到正确的 DNS 配置导致超时
+async function resolveDNS(domain: string): Promise<{ ok: boolean; ips: string[]; durationMs: number; error?: string }> {
+  const dns = require('dns') as typeof import('dns');
+  const started = Date.now();
+
+  // 方案1: dns.lookup (getaddrinfo) — 和系统 ping/浏览器使用相同的解析器
+  const lookupResult = await new Promise<{ ok: boolean; ips: string[]; error?: string }>((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({ ok: false, ips: [], error: 'dns.lookup timeout (5s)' });
+    }, 5000);
+
+    dns.lookup(domain, { family: 4, all: true }, (err, addresses) => {
+      clearTimeout(timer);
+      if (err) {
+        resolve({ ok: false, ips: [], error: err.message });
+      } else {
+        const ips = Array.isArray(addresses)
+          ? addresses.map((a: any) => typeof a === 'string' ? a : a.address).filter(Boolean)
+          : [typeof addresses === 'string' ? addresses : (addresses as any)?.address].filter(Boolean);
+        resolve({ ok: ips.length > 0, ips, error: ips.length > 0 ? undefined : 'No addresses returned' });
+      }
+    });
+  });
+
+  if (lookupResult.ok && lookupResult.ips.length > 0) {
+    return { ok: true, ips: lookupResult.ips, durationMs: Date.now() - started };
+  }
+
+  // 方案2: dns.resolve4 (c-ares) — 作为补充，可能拿到更多记录
+  const resolveResult = await new Promise<{ ok: boolean; ips: string[]; error?: string }>((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({ ok: false, ips: [], error: 'dns.resolve4 timeout (3s)' });
+    }, 3000);
+
+    dns.resolve4(domain, (err, addresses) => {
+      clearTimeout(timer);
+      if (err) {
+        resolve({ ok: false, ips: [], error: err.message });
+      } else {
+        resolve({ ok: (addresses || []).length > 0, ips: addresses || [] });
+      }
+    });
+  });
+
+  if (resolveResult.ok && resolveResult.ips.length > 0) {
+    return { ok: true, ips: resolveResult.ips, durationMs: Date.now() - started };
+  }
+
+  // 两种方式都失败
+  return {
+    ok: false,
+    ips: [],
+    durationMs: Date.now() - started,
+    error: `DNS resolution failed: lookup=${lookupResult.error || 'N/A'}, resolve4=${resolveResult.error || 'N/A'}`,
+  };
+}
+
+// TCP 连通性测试 + RTT；Windows 下顺带通过 ping -n 1 获取 TTL
+async function tcpPing(host: string, port: number, timeout = 5000): Promise<{ ok: boolean; rttMs?: number; ttl?: number; error?: string }> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket: import('net').Socket | null = null;
+
+    const finish = (result: { ok: boolean; rttMs?: number; ttl?: number; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      try { if (socket) socket.destroy(); } catch {}
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: `连接 ${host}:${port} 超时 (${timeout}ms)` });
+    }, timeout);
+
+    socket = net.createConnection({ host, port: Number(port) || 80 }, () => {
+      const rtt = Date.now() - started;
+      clearTimeout(timer);
+      // 尝试拿 TTL
+      (async () => {
+        try {
+          let ttl: number | undefined;
+          if (os.platform() === 'win32') {
+            const { stdout } = await execAsync(`ping -n 1 -w ${timeout} "${host}"`, { timeout: timeout + 1000 });
+            const m = stdout.match(/TTL=(\d+)/i);
+            if (m) ttl = parseInt(m[1], 10);
+          } else {
+            try {
+              const { stdout } = await execAsync(`ping -c 1 -t 64 "${host}"`, { timeout: timeout + 1000 });
+              const m = stdout.match(/ttl=(\d+)/i);
+              if (m) ttl = parseInt(m[1], 10);
+            } catch {}
+          }
+          finish({ ok: true, rttMs: rtt, ttl });
+        } catch {
+          finish({ ok: true, rttMs: rtt });
+        }
+      })();
+    });
+    socket.on('error', (err) => {
+      clearTimeout(timer);
+      finish({ ok: false, error: err.message || `TCP 连接失败: ${host}:${port}` });
+    });
+  });
+}
+
+// HTTP(s) 连通性测试：对 manager/node API 做 GET /health 或简单 head 请求
+async function httpPing(urlStr: string, timeout = 8000): Promise<{ ok: boolean; statusCode?: number; durationMs: number; error?: string }> {
+  const started = Date.now();
+  const httpLib = urlStr.startsWith('https:') ? require('https') as typeof import('https') : require('http') as typeof import('http');
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(urlStr);
+      const req = httpLib.request({
+        method: 'HEAD',
+        hostname: u.hostname,
+        port: u.port ? parseInt(u.port) : (u.protocol === 'https:' ? 443 : 80),
+        path: u.pathname || '/',
+        timeout,
+        rejectUnauthorized: false,
+      }, (res) => {
+        resolve({ ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 500, statusCode: res.statusCode, durationMs: Date.now() - started });
+        res.resume();
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, durationMs: Date.now() - started, error: 'HTTP 超时' });
+      });
+      req.on('error', (e: any) => {
+        // 失败后降级为 GET 试一次，有些服务器禁用 HEAD
+        try {
+          const req2 = httpLib.get({
+            hostname: u.hostname,
+            port: u.port ? parseInt(u.port) : (u.protocol === 'https:' ? 443 : 80),
+            path: u.pathname || '/',
+            timeout,
+            rejectUnauthorized: false,
+          }, (res) => {
+            resolve({ ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 500, statusCode: res.statusCode, durationMs: Date.now() - started });
+            res.resume();
+          });
+          req2.on('error', (e2: any) => resolve({ ok: false, durationMs: Date.now() - started, error: e2.message || e.message || 'HTTP 请求失败' }));
+          req2.end();
+        } catch {
+          resolve({ ok: false, durationMs: Date.now() - started, error: e.message || 'HTTP 请求失败' });
+        }
+      });
+      req.end();
+    } catch (e: any) {
+      resolve({ ok: false, durationMs: Date.now() - started, error: e.message || 'URL 无效' });
+    }
+  });
+}
+
+ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest = {}) => {
+  const all: NetworkCheckItem[] = [];
+
+  // 1. 注册表/系统代理状态
+  all.push(...(await readWindowsProxyRegistry()));
+  {
+    const started = Date.now();
+    const s = await getSystemProxyStatus();
+    all.push({
+      id: 'system-proxy',
+      name: '系统代理当前状态',
+      status: s.enabled ? 'warning' : 'success',
+      value: s.enabled ? '已启用' : '已关闭',
+      message: s.enabled ? '检测到系统代理已开启；如果不是您手动启用的，请检查是否有代理残留 ⚠️' : '系统代理已关闭，当前网络直连 ✅',
+      durationMs: Date.now() - started,
+    });
+  }
+
+  // 2. 本机到 Manager API / Node API 的连通性
+  if (req.managerApiUrl) {
+    const r = await httpPing(req.managerApiUrl, 8000);
+    all.push({
+      id: 'manager-api',
+      name: `管理面板 API 连通性`,
+      status: r.ok ? 'success' : 'error',
+      value: r.ok ? `HTTP ${r.statusCode} - ${r.durationMs}ms` : `失败 - ${r.durationMs}ms`,
+      message: r.ok ? `${req.managerApiUrl} 可达 ✅` : `${req.managerApiUrl} 无法访问: ${r.error || '未知错误'} ❌`,
+      durationMs: r.durationMs,
+    });
+  }
+  if (req.nodeApiUrl && req.nodeApiUrl !== req.managerApiUrl) {
+    const r = await httpPing(req.nodeApiUrl, 8000);
+    all.push({
+      id: 'node-api',
+      name: `节点 API / NodeServer 连通性`,
+      status: r.ok ? 'success' : 'error',
+      value: r.ok ? `HTTP ${r.statusCode} - ${r.durationMs}ms` : `失败 - ${r.durationMs}ms`,
+      message: r.ok ? `${req.nodeApiUrl} 可达 ✅` : `${req.nodeApiUrl} 无法访问: ${r.error || '未知错误'} ❌`,
+      durationMs: r.durationMs,
+    });
+  }
+
+  // 3. DNS 解析
+  const testDomains = (req.testDomains && req.testDomains.length > 0) ? req.testDomains : ['www.baidu.com', 'www.google.com', 'www.aldus.cn'];
+  for (const domain of testDomains) {
+    const r = await resolveDNS(domain);
+    all.push({
+      id: `dns-${domain}`,
+      name: `DNS 解析: ${domain}`,
+      status: r.ok ? 'success' : 'error',
+      value: r.ok ? `${r.ips.slice(0, 3).join(', ')} - ${r.durationMs}ms` : `失败 - ${r.durationMs}ms`,
+      message: r.ok ? `解析成功 ✅（共 ${r.ips.length} 条记录）` : `解析失败: ${r.error || '未知错误'} ❌`,
+      durationMs: r.durationMs,
+    });
+  }
+
+  // 4. 节点 TCP 连通 + TTL
+  const nodes = req.nodes || [];
+  if (nodes.length === 0) {
+    all.push({
+      id: 'nodes-empty',
+      name: '节点连通性测试',
+      status: 'info',
+      message: '登录后将根据可用节点自动检测。此处为登录态诊断，请先登录后重试或手动指定节点。',
+    });
+  }
+
+  for (const n of nodes) {
+    const port = n.port || 443;
+    const label = n.name || `${n.address}:${port}`;
+    // 先解析 DNS（对 address 非 IP 的情况）
+    let ips: string[] = [];
+    const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(n.address);
+    if (!isIp) {
+      const dnsR = await resolveDNS(n.address);
+      if (!dnsR.ok) {
+        all.push({
+          id: `node-${n.id || label}-dns`,
+          name: `节点 DNS: ${label}`,
+          status: 'error',
+          value: `DNS 失败 ${dnsR.durationMs}ms`,
+          message: `节点域名解析失败: ${dnsR.error || '未知错误'} ❌`,
+          durationMs: dnsR.durationMs,
+        });
+        continue;
+      }
+      ips = dnsR.ips;
+      all.push({
+        id: `node-${n.id || label}-dns`,
+        name: `节点 DNS: ${label}`,
+        status: 'success',
+        value: `${ips.slice(0, 3).join(', ')} - ${dnsR.durationMs}ms`,
+        message: `节点域名解析成功 ✅`,
+        durationMs: dnsR.durationMs,
+      });
+    }
+    // TCP ping（使用解析出的第一个 IP 或直接用 address）
+    const targetHost = ips[0] || n.address;
+    const tcp = await tcpPing(targetHost, port, 5000);
+    all.push({
+      id: `node-${n.id || label}-tcp`,
+      name: `节点 TCP: ${label} (${targetHost}:${port})`,
+      status: tcp.ok ? (tcp.rttMs && tcp.rttMs < 150 ? 'success' : 'warning') : 'error',
+      value: tcp.ok ? `RTT=${tcp.rttMs}ms${tcp.ttl ? `, TTL=${tcp.ttl}` : ''}` : `失败`,
+      message: tcp.ok
+        ? (tcp.rttMs && tcp.rttMs < 150 ? `连接质量良好 ✅` : `能连通但延迟较高 ⚠️ (${tcp.rttMs}ms)`)
+        : `节点端口不可达: ${tcp.error || '未知错误'} ❌`,
+      durationMs: tcp.rttMs,
+    });
+  }
+
+  // 5. DNS 服务器 IP 通信（本机 DNS 的 UDP 53 连通性，通过 dns.getServers()）
+  try {
+    const dns = require('dns') as typeof import('dns');
+    const servers = dns.getServers();
+    if (servers && servers.length > 0) {
+      for (const s of servers.slice(0, 3)) {
+        const srv = s.includes(':') ? s.split(':')[0] : s;
+        const raw = await tcpPing(srv, 53, 3000).catch(() => ({ ok: false as const }));
+        const ping: { ok: boolean; rttMs?: number; ttl?: number } = raw.ok ? raw : { ok: false };
+        // DNS 主要 UDP，TCP 53 可能不开放；所以再用一次 resolve 验证此 DNS 可用性（Node 默认 DNS 会自动选择）
+        const dnsR = await resolveDNS('www.baidu.com');
+        all.push({
+          id: `dns-server-${srv}`,
+          name: `本机 DNS 服务器: ${s}`,
+          status: ping.ok || dnsR.ok ? 'success' : 'warning',
+          value: ping.ok ? `TCP/53 可达 (${ping.rttMs}ms${ping.ttl ? `, TTL=${ping.ttl}` : ''})` : (dnsR.ok ? 'UDP 解析正常 (TCP/53 未开放)' : 'DNS 服务器不可达'),
+          message: (ping.ok || dnsR.ok) ? '本机 DNS 通信正常 ✅' : '本机 DNS 无法响应 ❌',
+          durationMs: ping.rttMs || dnsR.durationMs,
+        });
+      }
+    }
+  } catch (e: any) {
+    all.push({
+      id: 'dns-servers',
+      name: '本机 DNS 服务器检测',
+      status: 'error',
+      message: `读取失败: ${e.message || e}`,
+    });
+  }
+
+  return { items: all, checkedAt: new Date().toISOString() };
 });
 
 // Prevent multiple instances

@@ -21,11 +21,13 @@ import {
   Loader2,
   ArrowDown,
   ArrowUp,
+  Activity,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken } from '../utils/api';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken, checkTokenValid } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
+import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -70,6 +72,7 @@ export default function Dashboard() {
   const [connectionDuration, setConnectionDuration] = useState(0);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [showDiagnose, setShowDiagnose] = useState(false);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const logsContainerRef = useRef<HTMLDivElement>(null);
 
@@ -230,6 +233,26 @@ export default function Dashboard() {
       } 
     });
 
+    // 连接前先检查 Token 是否有效
+    const nodeApiUrl = config.nodeApiUrl || config.managerApiUrl;
+    if (nodeApiUrl) {
+      addLog('info', '正在验证登录凭证...');
+      try {
+        const tokenCheck = await checkTokenValid(nodeApiUrl);
+        if (!tokenCheck.valid) {
+          addLog('error', `登录凭证已过期，请重新登录 (${tokenCheck.message || 'Token invalid'})`);
+          connectionFailed();
+          logout();
+          setTimeout(() => navigate('/login', { replace: true }), 500);
+          return;
+        }
+      } catch (checkErr: any) {
+        // Token 检查异常时，不直接阻断连接，只记录警告（避免网络问题影响使用）
+        console.warn('Token check failed, proceeding to connect:', checkErr);
+        addLog('warn', '凭证验证网络异常，尝试继续连接...');
+      }
+    }
+
     startConnecting(selectedServer);
     addLog('info', `正在连接到服务器: ${selectedServer.name}...`);
 
@@ -302,14 +325,39 @@ export default function Dashboard() {
           addLog('warn', '系统代理配置失败: ' + (err as Error).message);
         }
       } else {
+        // 检查连接失败消息是否涉及 token 过期
+        const msg = String(result.message || '').toLowerCase();
+        const isAuthError = msg.includes('token') && (
+          msg.includes('expired') || msg.includes('invalid') || msg.includes('unauthorized')
+        ) || msg.includes('401') || msg.includes('unauthorized') || msg.includes('认证失败');
+        
         addLog('error', `连接失败: ${result.message}`);
         connectionFailed();
+        
+        if (isAuthError) {
+          addLog('error', '登录凭证已失效，请重新登录');
+          logout();
+          setTimeout(() => navigate('/login', { replace: true }), 500);
+        }
       }
     } catch (err: any) {
       clearTimeout(timeoutId);
       console.error('handleConnect error:', err);
-      addLog('error', `连接异常: ${err.message || '未知错误'}`);
+      const errMsg = String(err.message || '');
+      addLog('error', `连接异常: ${errMsg || '未知错误'}`);
       connectionFailed();
+      
+      // 捕获 token 过期类异常
+      const lowMsg = errMsg.toLowerCase();
+      if (
+        (lowMsg.includes('token') && (lowMsg.includes('expired') || lowMsg.includes('invalid'))) ||
+        lowMsg.includes('401') ||
+        lowMsg.includes('unauthorized')
+      ) {
+        addLog('error', '登录凭证已失效，请重新登录');
+        logout();
+        setTimeout(() => navigate('/login', { replace: true }), 500);
+      }
     }
   };
 
@@ -398,6 +446,13 @@ export default function Dashboard() {
                 <span>加载中</span>
               </div>
             )}
+            <button
+              onClick={() => setShowDiagnose(true)}
+              className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
+              title="网络诊断"
+            >
+              <Activity size={20} />
+            </button>
             <button
               onClick={() => navigate('/settings')}
               className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
@@ -808,6 +863,22 @@ export default function Dashboard() {
             )}
           </div>
         </main>
+
+        {/* 网络诊断弹窗 */}
+        <NetworkDiagnoseModal
+          open={showDiagnose}
+          onClose={() => setShowDiagnose(false)}
+          request={{
+            nodes: serversArray.map((s) => ({
+              id: s.id,
+              name: s.name,
+              address: s.address,
+              port: s.port,
+            })),
+            managerApiUrl: config.managerApiUrl,
+            nodeApiUrl: config.nodeApiUrl,
+          }}
+        />
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -81,6 +82,16 @@ func setCORSHeaders(w http.ResponseWriter) {
 }
 
 func main() {
+	// Allow customizable listen port via -port flag. Default ":18080".
+	// Examples: -port :18081  /  -port 18081
+	portFlag := flag.String("port", ":18080", "Listen address for the backend API server (e.g. :18080 or 18081)")
+	flag.Parse()
+
+	addr := *portFlag
+	if !strings.HasPrefix(addr, ":") {
+		addr = ":" + addr
+	}
+
 	http.HandleFunc("/api/connect", handleConnect)
 	http.HandleFunc("/api/disconnect", handleDisconnect)
 	http.HandleFunc("/api/status", handleStatus)
@@ -95,10 +106,13 @@ func main() {
 		}
 	})
 
-	addr := ":18080"
 	addLog("INFO", fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
 	fmt.Println(fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
-	http.ListenAndServe(addr, nil)
+	if err := http.ListenAndServe(addr, nil); err != nil {
+		addLog("ERROR", fmt.Sprintf("Backend listen failed: %v", err))
+		fmt.Println(fmt.Sprintf("Backend listen failed: %v", err))
+		os.Exit(1)
+	}
 }
 
 func handleToken(w http.ResponseWriter, r *http.Request) {

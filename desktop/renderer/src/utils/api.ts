@@ -1,5 +1,44 @@
 import axios from 'axios';
 import { LoginResponse, ConnectRequest, ConnectResponse, UserInfo, ServerInfo, SliderCaptcha } from '../types';
+import { useAppStore } from '../store';
+
+// Token 过期回调（由应用入口设置）
+let onTokenExpiredCallback: (() => void) | null = null;
+
+export function setOnTokenExpired(callback: () => void) {
+  onTokenExpiredCallback = callback;
+}
+
+// 判断错误是否是 Token 过期/无效导致的
+export function isTokenExpiredError(error: any): boolean {
+  const status = error?.response?.status;
+  const message = String(
+    error?.response?.data?.message ||
+    error?.message ||
+    error?.response?.statusText ||
+    ''
+  ).toLowerCase();
+  
+  // 401 未授权
+  if (status === 401) return true;
+  // 403 可能是 token 过期被禁用
+  if (status === 403 && (
+    message.includes('token') ||
+    message.includes('expired') ||
+    message.includes('unauthorized') ||
+    message.includes('invalid')
+  )) return true;
+  // 其他包含 token 过期的消息
+  if (
+    message.includes('token') && (
+      message.includes('expired') ||
+      message.includes('invalid') ||
+      message.includes('not valid')
+    )
+  ) return true;
+  
+  return false;
+}
 
 // 创建 axios 实例
 const api = axios.create({
@@ -18,14 +57,63 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// 在 Electron 渲染进程中，SSL 证书验证由主进程处理
-// 通过设置环境变量或直接配置来跳过验证
-api.interceptors.request.use((config) => {
-  return config;
-});
+// 响应拦截器：检测 Token 过期
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (isTokenExpiredError(error)) {
+      // 只对远程 API (非本地 Go 后端) 触发过期处理
+      const url = error?.config?.url || '';
+      if (!url.includes('127.0.0.1') && !url.includes('localhost')) {
+        if (onTokenExpiredCallback) {
+          onTokenExpiredCallback();
+        }
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 // 本地 Go 后端 API（仅用于代理连接）
-const LOCAL_API_URL = 'http://127.0.0.1:18080/api';
+// 端口可在 Settings 中修改并持久化到 userData/config.json；这里动态读取最新值
+const DEFAULT_BACKEND_PORT = 18080;
+let cachedBackendPort: number | null = null;
+
+async function getBackendPort(): Promise<number> {
+  // 1) Prefer in-memory cache
+  if (cachedBackendPort !== null) return cachedBackendPort;
+  // 2) Try IPC to main process (authoritative)
+  try {
+    if (typeof window !== 'undefined' && window.electronAPI?.getBackendPort) {
+      const port = await window.electronAPI.getBackendPort();
+      if (typeof port === 'number' && port > 0) {
+        cachedBackendPort = port;
+        return port;
+      }
+    }
+  } catch (e) {
+    console.warn('[api] getBackendPort via IPC failed:', e);
+  }
+  // 3) Fallback to store config
+  const fromStore = useAppStore.getState().config.backendPort;
+  if (typeof fromStore === 'number' && fromStore > 0) {
+    cachedBackendPort = fromStore;
+    return fromStore;
+  }
+  // 4) Final fallback
+  return DEFAULT_BACKEND_PORT;
+}
+
+function localApiUrl(port: number): string {
+  return `http://127.0.0.1:${port}/api`;
+}
+
+// Synchronous accessor for code paths that already hold the port (best-effort)
+function getLocalApiUrlSync(): string {
+  const fromStore = useAppStore.getState().config.backendPort;
+  const port = (typeof fromStore === 'number' && fromStore > 0) ? fromStore : DEFAULT_BACKEND_PORT;
+  return localApiUrl(port);
+}
 
 // 验证滑块位置（通过 Node Server 代理）
 export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string, sliderX: number): Promise<{ success: boolean; token?: string; message?: string }> {
@@ -275,16 +363,18 @@ export async function fetchDashboardData(
 
 // 连接代理（通过本地 API，token 由 Authorization 头传递）
 export async function connectProxy(request: ConnectRequest): Promise<ConnectResponse> {
+  const port = await getBackendPort();
+  const url = `${localApiUrl(port)}/connect`;
   console.log('connectProxy called:', {
-    url: `${LOCAL_API_URL}/connect`,
+    url,
     serverName: request.serverName,
     serverAddress: request.serverAddress,
     serverPort: request.serverPort,
-    LOCAL_API_URL,
+    backendPort: port,
   });
 
   try {
-    const response = await api.post(`${LOCAL_API_URL}/connect`, request);
+    const response = await api.post(url, request);
     console.log('connectProxy response:', response.data);
     return response.data;
   } catch (error: any) {
@@ -307,8 +397,9 @@ export async function connectProxy(request: ConnectRequest): Promise<ConnectResp
 
 // 断开代理（通过本地 API）
 export async function disconnectProxy(): Promise<ConnectResponse> {
+  const url = `${getLocalApiUrlSync()}/disconnect`;
   try {
-    const response = await api.post(`${LOCAL_API_URL}/disconnect`);
+    const response = await api.post(url);
     return response.data;
   } catch (error: any) {
     console.error('Disconnect error:', error);
@@ -321,8 +412,9 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
 
 // 获取连接状态（通过本地 API）
 export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string }> {
+  const url = `${getLocalApiUrlSync()}/status`;
   try {
-    const response = await api.get(`${LOCAL_API_URL}/status`);
+    const response = await api.get(url);
     return response.data;
   } catch (error) {
     console.error('Get status error:', error);
@@ -332,8 +424,9 @@ export async function getConnectionStatus(): Promise<{ connected: boolean; serve
 
 // 获取日志（通过本地 API）
 export async function getLogs(): Promise<{ logs: string[] }> {
+  const url = `${getLocalApiUrlSync()}/logs`;
   try {
-    const response = await api.get(`${LOCAL_API_URL}/logs`);
+    const response = await api.get(url);
     return response.data;
   } catch (error) {
     console.error('Get logs error:', error);
@@ -343,8 +436,9 @@ export async function getLogs(): Promise<{ logs: string[] }> {
 
 // 清空日志（通过本地 API）
 export async function clearLogsAPI(): Promise<boolean> {
+  const url = `${getLocalApiUrlSync()}/logs/clear`;
   try {
-    await api.post(`${LOCAL_API_URL}/logs/clear`);
+    await api.post(url);
     return true;
   } catch (error) {
     console.error('Clear logs error:', error);
@@ -354,8 +448,9 @@ export async function clearLogsAPI(): Promise<boolean> {
 
 // 获取刷新后的 token（通过本地 API）
 export async function getRefreshedToken(): Promise<{ success: boolean; token?: string }> {
+  const url = `${getLocalApiUrlSync()}/token`;
   try {
-    const response = await api.get(`${LOCAL_API_URL}/token`);
+    const response = await api.get(url);
     return response.data;
   } catch (error) {
     console.error('Get refreshed token error:', error);
@@ -416,6 +511,40 @@ export async function updateUserPreferences(nodeApiUrl: string, preferences: Use
     return {
       success: false,
       message: error.response?.data?.message || error.message || '更新设置失败',
+    };
+  }
+}
+
+/**
+ * 检查 Token 是否有效
+ * 通过调用用户信息接口来验证 token 是否还能正常使用
+ * @param nodeApiUrl 节点/管理 API 地址
+ * @returns valid: token 是否有效，expired: 是否明确判定为过期
+ */
+export async function checkTokenValid(nodeApiUrl: string): Promise<{ valid: boolean; expired: boolean; message?: string }> {
+  const token = localStorage.getItem('aldux-proxy-token');
+  if (!token) {
+    return { valid: false, expired: true, message: 'Token 不存在' };
+  }
+
+  try {
+    const response = await fetchUserProfile(nodeApiUrl);
+    // 只要能拿到 user 信息，token 就有效
+    if (response.success && response.user && response.user.username) {
+      return { valid: true, expired: false };
+    }
+    // 返回了 success=false 或者没有 user，可能 token 过期
+    return {
+      valid: false,
+      expired: true,
+      message: response.message || 'Token 无效或已过期',
+    };
+  } catch (error: any) {
+    const expired = isTokenExpiredError(error);
+    return {
+      valid: false,
+      expired,
+      message: expired ? 'Token 已过期' : (error.message || 'Token 验证失败'),
     };
   }
 }

@@ -45,6 +45,7 @@ export interface AppConfig {
   managerApiUrl: string;
   nodeApiUrl: string;
   closeToTray: boolean;
+  backendPort: number;
   token?: string;
 }
 

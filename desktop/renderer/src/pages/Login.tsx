@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle, Check } from 'lucide-react';
+import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle, Check, Activity } from 'lucide-react';
 import { useAppStore } from '../store';
 import { login, getSliderCaptcha, verifySliderCaptcha } from '../utils/api';
 import type { SliderCaptcha } from '../types';
+import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -29,6 +30,7 @@ export default function Login() {
   const [sliderX, setSliderX] = useState(0);
   const [sliderStartX, setSliderStartX] = useState(0);
   const [isCaptchaVerified, setIsCaptchaVerified] = useState(false);
+  const [showDiagnose, setShowDiagnose] = useState(false);
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
@@ -566,6 +568,16 @@ export default function Login() {
                 '登 录'
               )}
             </button>
+
+            {/* 网络检查按钮 */}
+            <button
+              type="button"
+              onClick={() => setShowDiagnose(true)}
+              className="mt-3 w-full py-2 px-4 bg-white/5 hover:bg-white/10 text-gray-300 text-xs rounded-md border border-white/10 flex items-center justify-center gap-1.5 transition"
+            >
+              <Activity size={14} className="text-indigo-400" />
+              网络环境检查
+            </button>
           </form>
         </div>
 
@@ -575,6 +587,16 @@ export default function Login() {
           <p className="mt-0.5">Version 1.0.0</p>
         </div>
       </div>
+
+      {/* 网络诊断弹窗 */}
+      <NetworkDiagnoseModal
+        open={showDiagnose}
+        onClose={() => setShowDiagnose(false)}
+        request={{
+          managerApiUrl: config.managerApiUrl,
+          nodeApiUrl: nodeApiUrl || config.nodeApiUrl,
+        }}
+      />
     </div>
   );
 }

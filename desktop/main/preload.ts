@@ -1,8 +1,31 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+export interface NetworkDiagnoseItem {
+  id: string;
+  name: string;
+  status: 'success' | 'warning' | 'error' | 'info';
+  value?: string;
+  message?: string;
+  durationMs?: number;
+}
+
+export interface NetworkDiagnoseRequest {
+  nodes?: Array<{ id?: string; name?: string; address: string; port?: number }>;
+  managerApiUrl?: string;
+  nodeApiUrl?: string;
+  testDomains?: string[];
+}
+
+export interface NetworkDiagnoseResult {
+  items: NetworkDiagnoseItem[];
+  checkedAt: string;
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   showNotification: (title: string, body: string) => ipcRenderer.invoke('show-notification', title, body),
+  getBackendPort: () => ipcRenderer.invoke('get-backend-port') as Promise<number>,
+  setBackendPort: (port: number) => ipcRenderer.invoke('set-backend-port', port) as Promise<{ success: boolean; message: string; needsRestart: boolean }>,
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
   maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
   closeWindow: () => ipcRenderer.invoke('close-window'),
@@ -12,6 +35,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('set-system-proxy', enabled, port, proxyType),
   getSystemProxyStatus: () => ipcRenderer.invoke('get-system-proxy-status'),
   setCloseToTray: (enabled: boolean) => ipcRenderer.invoke('set-close-to-tray', enabled),
+  runNetworkDiagnose: (req?: NetworkDiagnoseRequest): Promise<NetworkDiagnoseResult> =>
+    ipcRenderer.invoke('run-network-diagnose', req || {}),
 });
 
 declare global {
@@ -19,6 +44,8 @@ declare global {
     electronAPI: {
       getAppVersion: () => Promise<string>;
       showNotification: (title: string, body: string) => Promise<void>;
+      getBackendPort: () => Promise<number>;
+      setBackendPort: (port: number) => Promise<{ success: boolean; message: string; needsRestart: boolean }>;
       minimizeWindow: () => Promise<void>;
       maximizeWindow: () => Promise<void>;
       closeWindow: () => Promise<void>;
@@ -26,6 +53,7 @@ declare global {
       setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
       getSystemProxyStatus: () => Promise<{ enabled: boolean; supported: boolean }>;
       setCloseToTray: (enabled: boolean) => Promise<void>;
+      runNetworkDiagnose: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
     };
   }
 }

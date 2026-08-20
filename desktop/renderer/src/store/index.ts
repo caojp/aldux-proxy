@@ -59,14 +59,15 @@ const defaultConfig: AppConfig = {
   password: '',
   rememberPassword: true,
   autoLogin: true,
-  socksPort: 1080,
-  httpPort: 8080,
+  socksPort: 7891,
+  httpPort: 7890,
   proxyType: 'http',
   selectedServer: '',
   autoConnect: false,
   managerApiUrl: 'http://www.aldus.cn:8090',
   nodeApiUrl: 'https://www.aldus.cn:8443',
   closeToTray: true,
+  backendPort: 18080,
   token: '',
 };
 
@@ -240,18 +241,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       const storedToken = localStorage.getItem('aldux-proxy-token');
       const storedIsLoggedIn = localStorage.getItem('aldux-proxy-isLoggedIn');
       const storedConfig = localStorage.getItem('aldux-proxy-config');
-      
+
       if (storedIsLoggedIn === 'true') {
         let user: UserInfo | null = null;
         let servers: ServerInfo[] = [];
-        
+
         if (storedUser) {
           user = JSON.parse(storedUser);
         }
         if (storedServers) {
           servers = JSON.parse(storedServers);
         }
-        
+
         set({
           user,
           servers,
@@ -259,7 +260,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           token: storedToken || '',
         });
       }
-      
+
       if (storedConfig) {
         const config = JSON.parse(storedConfig);
         set((state) => ({
@@ -268,6 +269,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch (err) {
       console.error('Failed to init from storage:', err);
+    }
+
+    // Sync backendPort from main process (authoritative source: userData/config.json)
+    if (typeof window !== 'undefined' && window.electronAPI?.getBackendPort) {
+      window.electronAPI.getBackendPort().then((port: number) => {
+        set((state) => ({
+          config: { ...state.config, backendPort: port },
+        }));
+        localStorage.setItem('aldux-proxy-config', JSON.stringify(get().config));
+      }).catch((err: unknown) => {
+        console.warn('Failed to sync backendPort from main:', err);
+      });
     }
   },
 }));
