@@ -24,6 +24,7 @@ export interface ConnectionStatus {
   disconnecting: boolean;
   currentServer: ServerInfo | null;
   startTime: number | null;
+  errorMessage?: string;
 }
 
 export interface LogEntry {

@@ -361,7 +361,20 @@ export async function fetchDashboardData(
   };
 }
 
+// Shared AbortController for the currently in-flight connect request.
+// Allows Dashboard "取消连接" / internal timeout rollback to abort the
+// HTTP call immediately (axios would otherwise wait up to 30s default).
+let connectAbortController: AbortController | null = null;
+
+export function cancelConnectRequest(): void {
+  if (connectAbortController) {
+    try { connectAbortController.abort(); } catch {}
+    connectAbortController = null;
+  }
+}
+
 // 连接代理（通过本地 API，token 由 Authorization 头传递）
+// 增强：35s 请求超时 + 可手动取消（通过 cancelConnectRequest）
 export async function connectProxy(request: ConnectRequest): Promise<ConnectResponse> {
   const port = await getBackendPort();
   const url = `${localApiUrl(port)}/connect`;
@@ -373,33 +386,57 @@ export async function connectProxy(request: ConnectRequest): Promise<ConnectResp
     backendPort: port,
   });
 
+  // Cancel any previous in-flight connect before starting a new one
+  cancelConnectRequest();
+  const controller = new AbortController();
+  connectAbortController = controller;
+  const clearRef = () => { if (connectAbortController === controller) connectAbortController = null; };
+
   try {
-    const response = await api.post(url, request);
+    const response = await api.post(url, request, {
+      // HTTP layer hard timeout slightly longer than UI 30s + backend 30s
+      // so backend response (including failure detail) has a chance to arrive.
+      timeout: 35000,
+      signal: controller.signal as any,
+    });
     console.log('connectProxy response:', response.data);
     return response.data;
   } catch (error: any) {
+    // Handle manual abort as a clear, human-readable message
+    const isAbort = error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || error?.message?.toLowerCase?.().includes('cancel');
     console.error('Connect error details:', {
       message: error.message,
       code: error.code,
+      name: error.name,
+      isAbort,
       response: error.response?.data,
       status: error.response?.status,
       config: {
         url: error.config?.url,
         method: error.config?.method,
-      }
+      },
     });
-    return {
-      success: false,
-      message: error.response?.data?.message || error.message || '连接失败',
-    };
+    const rawMsg = error.response?.data?.message;
+    let message: string;
+    if (isAbort) {
+      message = '连接已取消';
+    } else if (error?.code === 'ECONNABORTED' || /timeout/i.test(error?.message || '')) {
+      message = '连接请求超时（本地后端未在 35 秒内响应）';
+    } else {
+      message = rawMsg || error.message || '连接失败';
+    }
+    return { success: false, message };
+  } finally {
+    clearRef();
   }
 }
 
 // 断开代理（通过本地 API）
+// 增强：5s 超时，防止后端卡住时前端无限等待
 export async function disconnectProxy(): Promise<ConnectResponse> {
   const url = `${getLocalApiUrlSync()}/disconnect`;
   try {
-    const response = await api.post(url);
+    const response = await api.post(url, {}, { timeout: 5000 });
     return response.data;
   } catch (error: any) {
     console.error('Disconnect error:', error);

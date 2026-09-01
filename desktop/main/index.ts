@@ -22,6 +22,7 @@ let tray: Tray | null = null;
 let backendProcess: ChildProcess | null = null;
 let isConnected: boolean = false;
 let currentServerName: string = '';
+let lastConnectionErrorMessage: string = '';
 // 关闭到托盘：true=点击X最小化到托盘，false=直接退出
 let closeToTray: boolean = true;
 // 是否由本应用设置了系统代理（用于启动时清理残留判断）
@@ -115,7 +116,20 @@ function updateTrayMenu() {
     },
   ]);
   tray.setContextMenu(contextMenu);
-  tray.setToolTip(`Aldux Proxy ${isConnected ? '- Connected' : '- Disconnected'}`);
+  const base = 'Aldux Proxy';
+  let tip: string;
+  if (isConnected) {
+    tip = `${base} - Connected${currentServerName ? ` to ${currentServerName}` : ''}`;
+  } else if (lastConnectionErrorMessage) {
+    // Keep tray tooltip compact — Windows tooltip has a soft limit of ~128 chars
+    const clipped = lastConnectionErrorMessage.length > 96
+      ? lastConnectionErrorMessage.slice(0, 96) + '...'
+      : lastConnectionErrorMessage;
+    tip = `${base} - Disconnected (Last error: ${clipped})`;
+  } else {
+    tip = `${base} - Disconnected`;
+  }
+  tray.setToolTip(tip);
 }
 
 function createTray() {
@@ -532,6 +546,20 @@ ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
+// Cross-platform desktop notification (native system toast).
+// Renderer triggers this explicitly for connection errors / generic hints.
+ipcMain.handle('show-notification', (_event, title: unknown, body: unknown) => {
+  try {
+    const safeTitle = typeof title === 'string' && title.length > 0 ? title : 'Aldux Proxy';
+    const safeBody = typeof body === 'string' ? body : '';
+    new Notification({ title: safeTitle, body: safeBody }).show();
+    return true;
+  } catch (e: any) {
+    console.warn('[show-notification] failed to show native notification:', e?.message || e);
+    return false;
+  }
+});
+
 // Returns the backend API port currently in use (read from config.json at startup)
 ipcMain.handle('get-backend-port', () => {
   return backendPort;
@@ -579,22 +607,48 @@ ipcMain.handle('set-close-to-tray', (event, enabled: boolean) => {
   console.log(`[Settings] closeToTray = ${closeToTray}`);
 });
 
-ipcMain.handle('update-connection-status', (event, connected: boolean, serverName: string) => {
+ipcMain.handle('update-connection-status', (event, connected: boolean, serverName: string, errorMessage?: string, notifyOnError: boolean = true) => {
   isConnected = connected;
-  currentServerName = serverName;
-  updateTrayMenu();
-  
+  currentServerName = connected ? (serverName || '') : '';
+
   if (connected) {
-    new Notification({
-      title: 'Aldux Proxy',
-      body: `已连接到 ${serverName}`,
-    }).show();
-  } else {
-    new Notification({
-      title: 'Aldux Proxy',
-      body: '已断开连接',
-    }).show();
+    // New successful connection → clear the persisted last error so tray
+    // tooltip / future "disconnected" banners don't show stale errors.
+    lastConnectionErrorMessage = '';
+    updateTrayMenu();
+    try {
+      new Notification({
+        title: 'Aldux Proxy',
+        body: currentServerName ? `已连接到 ${currentServerName}` : '已连接',
+      }).show();
+    } catch {}
+    return;
   }
+
+  // Disconnected path: if an error was supplied, remember it for tray tooltip
+  // and (optionally) push a native "failure" notification right away.
+  const hasError = typeof errorMessage === 'string' && errorMessage.trim().length > 0;
+  if (hasError) {
+    lastConnectionErrorMessage = errorMessage;
+    if (notifyOnError) {
+      try {
+        new Notification({
+          title: 'Aldux Proxy - 连接失败',
+          body: errorMessage.length > 240 ? `${errorMessage.slice(0, 240)}...` : errorMessage,
+        }).show();
+      } catch {}
+    }
+  } else {
+    lastConnectionErrorMessage = '';
+    try {
+      new Notification({
+        title: 'Aldux Proxy',
+        body: '已断开连接',
+      }).show();
+    } catch {}
+  }
+
+  updateTrayMenu();
 });
 
 // Windows 系统代理配置
@@ -1107,10 +1161,13 @@ async function httpPing(urlStr: string, timeout = 8000): Promise<{ ok: boolean; 
   });
 }
 
-ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest = {}) => {
+// Reusable implementation of the full network diagnose flow.
+// Lifted out of the ipcMain handler so it can also be called from the
+// "fix-network-issue" dispatcher to produce a post-fix refresh result.
+async function runNetworkDiagnoseImpl(req: NetworkCheckRequest = {}): Promise<{ items: NetworkCheckItem[]; checkedAt: string }> {
   const all: NetworkCheckItem[] = [];
 
-  // 1. 注册表/系统代理状态
+  // 1. Registry / system-wide proxy status
   all.push(...(await readWindowsProxyRegistry()));
   {
     const started = Date.now();
@@ -1125,7 +1182,7 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
     });
   }
 
-  // 2. 本机到 Manager API / Node API 的连通性
+  // 2. Local → Manager API / Node API reachability
   if (req.managerApiUrl) {
     const r = await httpPing(req.managerApiUrl, 8000);
     all.push({
@@ -1149,7 +1206,7 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
     });
   }
 
-  // 3. DNS 解析
+  // 3. DNS resolution
   const testDomains = (req.testDomains && req.testDomains.length > 0) ? req.testDomains : ['www.baidu.com', 'www.google.com', 'www.aldus.cn'];
   for (const domain of testDomains) {
     const r = await resolveDNS(domain);
@@ -1163,7 +1220,7 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
     });
   }
 
-  // 4. 节点 TCP 连通 + TTL
+  // 4. Node TCP reachability + RTT/TTL
   const nodes = req.nodes || [];
   if (nodes.length === 0) {
     all.push({
@@ -1177,7 +1234,6 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
   for (const n of nodes) {
     const port = n.port || 443;
     const label = n.name || `${n.address}:${port}`;
-    // 先解析 DNS（对 address 非 IP 的情况）
     let ips: string[] = [];
     const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(n.address);
     if (!isIp) {
@@ -1203,7 +1259,6 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
         durationMs: dnsR.durationMs,
       });
     }
-    // TCP ping（使用解析出的第一个 IP 或直接用 address）
     const targetHost = ips[0] || n.address;
     const tcp = await tcpPing(targetHost, port, 5000);
     all.push({
@@ -1218,7 +1273,7 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
     });
   }
 
-  // 5. DNS 服务器 IP 通信（本机 DNS 的 UDP 53 连通性，通过 dns.getServers()）
+  // 5. Local DNS servers (first 3 from dns.getServers())
   try {
     const dns = require('dns') as typeof import('dns');
     const servers = dns.getServers();
@@ -1227,7 +1282,6 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
         const srv = s.includes(':') ? s.split(':')[0] : s;
         const raw = await tcpPing(srv, 53, 3000).catch(() => ({ ok: false as const }));
         const ping: { ok: boolean; rttMs?: number; ttl?: number } = raw.ok ? raw : { ok: false };
-        // DNS 主要 UDP，TCP 53 可能不开放；所以再用一次 resolve 验证此 DNS 可用性（Node 默认 DNS 会自动选择）
         const dnsR = await resolveDNS('www.baidu.com');
         all.push({
           id: `dns-server-${srv}`,
@@ -1249,6 +1303,94 @@ ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest =
   }
 
   return { items: all, checkedAt: new Date().toISOString() };
+}
+
+ipcMain.handle('run-network-diagnose', async (_event, req: NetworkCheckRequest = {}) =>
+  runNetworkDiagnoseImpl(req || {}),
+);
+
+// ============================================================
+// Reset Windows proxy settings back to a clean/default state.
+// Intentionally aggressive: disables the switch, clears all
+// possibly-leftover values (ProxyServer/Override/Socks*/AutoConfigURL)
+// and refreshes WinINet so the change takes effect immediately.
+// ============================================================
+async function resetWindowsProxyToDefault(): Promise<{ ok: boolean; detail: string }> {
+  if (os.platform() !== 'win32') {
+    return { ok: false, detail: `resetWindowsProxyToDefault only supports Windows (current: ${os.platform()})` };
+  }
+  const regBase = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+  const steps: string[] = [];
+  try {
+    // Disable the proxy switch
+    await execAsync(`reg add "${regBase}" /v ProxyEnable /t REG_DWORD /d 0 /f`);
+    steps.push('ProxyEnable=0');
+    // Empty ProxyServer/ProxyOverride strings
+    await execAsync(`reg add "${regBase}" /v ProxyServer /t REG_SZ /d "" /f`);
+    steps.push('ProxyServer=""');
+    try {
+      await execAsync(`reg add "${regBase}" /v ProxyOverride /t REG_SZ /d "" /f`);
+      steps.push('ProxyOverride=""');
+    } catch {}
+    // Remove non-standard socks keys that some apps leave behind
+    try { await execAsync(`reg delete "${regBase}" /v SocksEnable /f`); steps.push('SocksEnable removed'); } catch {}
+    try { await execAsync(`reg delete "${regBase}" /v SocksServer /f`); steps.push('SocksServer removed'); } catch {}
+    try { await execAsync(`reg delete "${regBase}" /v SocksVersion /f`); steps.push('SocksVersion removed'); } catch {}
+    try { await execAsync(`reg delete "${regBase}" /v AutoConfigURL /f`); steps.push('AutoConfigURL removed'); } catch {}
+    try { await execAsync(`reg delete "${regBase}" /v AutoDetect /f`); steps.push('AutoDetect removed'); } catch {}
+    // Flush WinINet/IE settings so browsers pick up the change immediately
+    try { await execAsync(`rundll32.exe user32.dll,UpdatePerUserSystemParameters`); } catch {}
+    try { await execAsync(`netsh winhttp reset proxy`); steps.push('WinHTTP proxy reset'); } catch {}
+
+    // Mirror the global guard flags so the app's own "disconnect" logic won't re-apply stale values
+    didSetSystemProxy = false;
+    lastProxyPort = 0;
+    return { ok: true, detail: steps.join('; ') };
+  } catch (e: any) {
+    return { ok: false, detail: `${steps.join('; ')} | FAILED: ${e?.message || String(e)}` };
+  }
+}
+
+// Fix a specific diagnosed network issue (by item id) or fix-all ('*').
+// Returns the list of actually-fixed issue ids + a refreshed diagnose result.
+ipcMain.handle('fix-network-issue', async (_event, arg: { id: string; request?: NetworkCheckRequest } = { id: '*' }) => {
+  const targetId = String(arg?.id || '*');
+  const fixed: string[] = [];
+  const notes: string[] = [];
+
+  // Windows proxy issues (ids: 'registry' and 'system-proxy' always fixed together)
+  const touchRegistry = targetId === '*' || targetId === 'registry' || targetId === 'system-proxy';
+  if (touchRegistry && os.platform() === 'win32') {
+    const r = await resetWindowsProxyToDefault();
+    if (r.ok) {
+      fixed.push('registry', 'system-proxy');
+      notes.push(`系统代理已恢复为默认状态 (ProxyEnable=0，所有遗留字段已清空)`);
+    } else {
+      notes.push(`系统代理修复失败: ${r.detail}`);
+    }
+  }
+
+  // If the user only wanted registry/system-proxy, return early.
+  if (targetId === 'registry' || targetId === 'system-proxy') {
+    const refreshed = await readWindowsProxyRegistry();
+    const s = await getSystemProxyStatus();
+    const items = [
+      ...refreshed,
+      {
+        id: 'system-proxy',
+        name: '系统代理当前状态',
+        status: s.enabled ? 'warning' : 'success',
+        value: s.enabled ? '已启用' : '已关闭',
+        message: s.enabled ? '修复后系统代理仍为启用状态' : '修复成功，系统代理已关闭 ✅',
+      },
+    ];
+    return { fixed, notes, result: { items, checkedAt: new Date().toISOString() } };
+  }
+
+  // 'all / *' fix → re-run the full diagnose to reflect post-fix state
+  const diagnoseReq = arg?.request || {};
+  const freshResult = (await runNetworkDiagnoseImpl(diagnoseReq)) as any;
+  return { fixed, notes, result: freshResult };
 });
 
 // Prevent multiple instances

@@ -42,7 +42,9 @@ interface AppState {
   // 连接控制
   startConnecting: (server: ServerInfo) => void;
   connectionSuccess: () => void;
-  connectionFailed: () => void;
+  connectionFailed: (errorMessage?: string) => void;
+  cancelConnecting: (errorMessage?: string) => void;
+  clearConnectionError: () => void;
   startDisconnecting: () => void;
   disconnectionSuccess: () => void;
   
@@ -84,6 +86,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     disconnecting: false,
     currentServer: null,
     startTime: null,
+    errorMessage: undefined as string | undefined,
   },
   
   logs: [],
@@ -126,6 +129,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         disconnecting: false,
         currentServer: null,
         startTime: null,
+        errorMessage: undefined,
       },
     });
     
@@ -154,25 +158,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     connection: {
       ...state.connection,
       connecting: true,
+      disconnecting: false,
       currentServer: server,
+      errorMessage: undefined,
     },
   })),
-  
+
   connectionSuccess: () => set((state) => ({
     connection: {
       ...state.connection,
       connected: true,
       connecting: false,
       startTime: Date.now(),
+      errorMessage: undefined,
     },
   })),
-  
-  connectionFailed: () => set((state) => ({
+
+  connectionFailed: (errorMessage?: string) => set((state) => ({
     connection: {
       ...state.connection,
       connecting: false,
       currentServer: null,
+      errorMessage,
     },
+  })),
+
+  cancelConnecting: (errorMessage?: string) => set((state) => ({
+    connection: {
+      ...state.connection,
+      connected: false,
+      connecting: false,
+      disconnecting: false,
+      currentServer: null,
+      startTime: null,
+      errorMessage: errorMessage ?? state.connection.errorMessage,
+    },
+  })),
+
+  clearConnectionError: () => set((state) => ({
+    connection: { ...state.connection, errorMessage: undefined },
   })),
   
   startDisconnecting: () => set((state) => ({
@@ -189,6 +213,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       disconnecting: false,
       currentServer: null,
       startTime: null,
+      errorMessage: undefined,
     },
   }),
   

@@ -22,9 +22,11 @@ import {
   ArrowDown,
   ArrowUp,
   Activity,
+  X,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken, checkTokenValid } from '../utils/api';
+import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken, checkTokenValid, cancelConnectRequest } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
 import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
@@ -46,6 +48,8 @@ export default function Dashboard() {
   const startConnecting = useAppStore((state) => state.startConnecting);
   const connectionSuccess = useAppStore((state) => state.connectionSuccess);
   const connectionFailed = useAppStore((state) => state.connectionFailed);
+  const cancelConnecting = useAppStore((state) => state.cancelConnecting);
+  const clearConnectionError = useAppStore((state) => state.clearConnectionError);
   const startDisconnecting = useAppStore((state) => state.startDisconnecting);
   const disconnectionSuccess = useAppStore((state) => state.disconnectionSuccess);
   const addLog = useAppStore((state) => state.addLog);
@@ -73,6 +77,13 @@ export default function Dashboard() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showDiagnose, setShowDiagnose] = useState(false);
+  // Top-center toast for connection-level events (error / info / success).
+  // Tied to store connection.errorMessage as the single source of truth, but
+  // also manually pushed for one-off confirmations (e.g. cancel connect).
+  const [toast, setToast] = useState<{ kind: 'error' | 'success' | 'info'; title: string; message: string } | null>(null);
+  const [toastLeaving, setToastLeaving] = useState(false);
+  const toastAutoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastEmittedErrorRef = useRef<string>('');
   const logsEndRef = useRef<HTMLDivElement>(null);
   const logsContainerRef = useRef<HTMLDivElement>(null);
 
@@ -148,11 +159,78 @@ export default function Dashboard() {
     }
   }, [user, navigate]);
 
+  const clearToastTimer = () => {
+    if (toastAutoTimerRef.current) {
+      clearTimeout(toastAutoTimerRef.current);
+      toastAutoTimerRef.current = null;
+    }
+  };
+
+  const dismissToast = () => {
+    if (!toast) return;
+    clearToastTimer();
+    setToastLeaving(true);
+    window.setTimeout(() => {
+      setToast(null);
+      setToastLeaving(false);
+    }, 200);
+  };
+
+  const showToast = (kind: 'error' | 'success' | 'info', title: string, message: string, { autoCloseMs = 4500 }: { autoCloseMs?: number } = {}) => {
+    clearToastTimer();
+    setToastLeaving(false);
+    setToast({ kind, title, message });
+    if (autoCloseMs > 0) {
+      toastAutoTimerRef.current = setTimeout(() => dismissToast(), autoCloseMs);
+    }
+  };
+
+  // Single source of truth: whenever the store sets a connection error, we
+  // mirror it into (a) top-center toast, (b) Electron system notification,
+  // (c) tray tooltip via the extended updateConnectionStatus IPC.
+  // Uses lastEmittedErrorRef to avoid firing duplicate toasts on unrelated
+  // re-renders (e.g. logs/polling updates) while still allowing the same
+  // error message to re-show after the user clears the banner / the error
+  // cycles through empty again.
+  useEffect(() => {
+    const err = connection.errorMessage;
+    if (!err) {
+      // Error cleared (new connection attempt / user dismissed / success)
+      lastEmittedErrorRef.current = '';
+      return;
+    }
+    if (err === lastEmittedErrorRef.current) return;
+    lastEmittedErrorRef.current = err;
+
+    // (a) Renderer top-center toast
+    showToast('error', '连接失败', err, { autoCloseMs: 5500 });
+
+    // (b)(c) Native system toast + tray tooltip update (via main process IPC).
+    // Fire and forget; failures here should not break UI state.
+    (async () => {
+      try {
+        if (window.electronAPI?.updateConnectionStatus) {
+          await window.electronAPI.updateConnectionStatus(false, '', err, true as any);
+        } else if (window.electronAPI?.showNotification) {
+          await window.electronAPI.showNotification('Aldux Proxy - 连接失败', err);
+        }
+      } catch (e) {
+        console.warn('[toast] failed to sync error to tray/native notification:', e);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connection.errorMessage]);
+
+  // Clear any pending auto-toast timer when the component unmounts
+  useEffect(() => {
+    return () => clearToastTimer();
+  }, []);
+
   useEffect(() => {
     if (connection.connected && connection.currentServer) {
       try {
         if (window.electronAPI?.updateConnectionStatus) {
-          window.electronAPI.updateConnectionStatus(true, connection.currentServer.name);
+          window.electronAPI.updateConnectionStatus(true, connection.currentServer.name, '', false as any);
         }
       } catch (err) {
         console.error('Update connection status error:', err);
@@ -160,13 +238,17 @@ export default function Dashboard() {
     } else if (!connection.connected) {
       try {
         if (window.electronAPI?.updateConnectionStatus) {
-          window.electronAPI.updateConnectionStatus(false, '');
+          // Only push the plain "已断开连接" notification if there is NO
+          // pending error to report (otherwise the dedicated error-message
+          // effect above already pushed a tray + native toast with detail).
+          const err = connection.errorMessage;
+          window.electronAPI.updateConnectionStatus(false, '', err || '', !err as any);
         }
       } catch (err) {
         console.error('Update connection status error:', err);
       }
     }
-  }, [connection.connected, connection.currentServer]);
+  }, [connection.connected, connection.currentServer, connection.errorMessage]);
 
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -217,11 +299,65 @@ export default function Dashboard() {
     setAutoScroll(isAtBottom);
   };
 
+  // Unified rollback helper: when connecting fails or user cancels mid-flight,
+  // always (a) kill the in-flight HTTP request, (b) ask backend to kill the
+  // proxy client process, (c) restore system proxy to OFF, (d) update store
+  // state back to idle so the "连接中" spinner never hangs forever.
+  // CRITICAL: store state is updated FIRST (synchronously) so the UI exits
+  // "连接中" immediately.  Cleanup tasks then run in the background with
+  // short timeouts — if they fail/hang the UI has already recovered.
+  // reason === 'user-cancel' → user clicked 取消连接; everything else is an error.
+  const rollbackConnecting = async (reason: string, { userCancel = false }: { userCancel?: boolean } = {}) => {
+    // (1) Abort the in-flight HTTP request first (synchronous, instant)
+    try { cancelConnectRequest(); } catch {}
+
+    // (2) Update store state IMMEDIATELY so UI exits "连接中" right away.
+    //     Do NOT await any HTTP call before this point.
+    if (userCancel) {
+      addLog('warn', `已取消连接 (${reason})`);
+      cancelConnecting('');
+    } else {
+      addLog('error', `连接失败，已执行回滚: ${reason}`);
+      connectionFailed(reason);
+    }
+
+    // (3) Background cleanup: kill backend proxy process + restore system
+    //     proxy.  These are best-effort with short timeouts — failures here
+    //     must NOT keep the UI stuck.
+    (async () => {
+      try {
+        await Promise.race([
+          disconnectProxy(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('disconnect timeout')), 5000)),
+        ]);
+      } catch (e) {
+        console.warn('[rollback] disconnectProxy failed/timed out, continuing cleanup:', e);
+      }
+      try {
+        if (window.electronAPI?.setSystemProxy) {
+          const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+          const proxyType: 'http' | 'socks5' = config.proxyType;
+          await window.electronAPI.setSystemProxy(false, proxyPort, proxyType).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('[rollback] setSystemProxy(false) failed:', e);
+      }
+    })().catch((e) => console.warn('[rollback] background cleanup error:', e));
+  };
+
+  const handleCancelConnect = async () => {
+    if (!connection.connecting) return;
+    addLog('warn', '用户手动取消连接，正在回滚...');
+    await rollbackConnecting('用户手动取消', { userCancel: true });
+  };
+
   const handleConnect = async () => {
     if (!selectedServer || !user) {
       addLog('error', '请先选择服务器节点');
       return;
     }
+    // Clear any previous error banner before attempting a new connection
+    clearConnectionError();
 
     console.log('handleConnect started:', { 
       server: selectedServer.name, 
@@ -240,8 +376,9 @@ export default function Dashboard() {
       try {
         const tokenCheck = await checkTokenValid(nodeApiUrl);
         if (!tokenCheck.valid) {
-          addLog('error', `登录凭证已过期，请重新登录 (${tokenCheck.message || 'Token invalid'})`);
-          connectionFailed();
+          const msg = `登录凭证已过期，请重新登录 (${tokenCheck.message || 'Token invalid'})`;
+          addLog('error', msg);
+          connectionFailed(msg);
           logout();
           setTimeout(() => navigate('/login', { replace: true }), 500);
           return;
@@ -256,10 +393,16 @@ export default function Dashboard() {
     startConnecting(selectedServer);
     addLog('info', `正在连接到服务器: ${selectedServer.name}...`);
 
-    // 设置超时（30秒）
+    // 30s UI timeout: if the connect call hasn't returned in 30 seconds, force
+    // a rollback. axios also has a 35s hard timeout so worst-case the user
+    // waits 30s + sees a clear error instead of an indefinite spinner.
+    let timedOut = false;
     const timeoutId = setTimeout(() => {
-      addLog('error', '连接超时，请检查本地服务是否启动');
-      connectionFailed();
+      timedOut = true;
+      const msg = '连接超时（30 秒未完成），已自动取消并回滚';
+      addLog('error', msg);
+      // Fire and forget: rollback will abort HTTP + kill process + restore proxy.
+      rollbackConnecting(msg).catch((e) => console.warn('timeout rollback error:', e));
     }, 30000);
 
     try {
@@ -275,12 +418,18 @@ export default function Dashboard() {
         httpPort: config.httpPort,
         proxyType: config.proxyType,
       });
-      
+
+      if (timedOut) {
+        // Rollback already ran on timeout; don't try to re-enter success path.
+        clearTimeout(timeoutId);
+        return;
+      }
       clearTimeout(timeoutId);
       console.log('connectProxy result:', result);
 
       if (result.success) {
         addLog('info', `成功连接到: ${selectedServer.name}`);
+        connectionSuccess();
         updateConfig({ selectedServer: selectedServer.id });
         
         try {
@@ -326,13 +475,16 @@ export default function Dashboard() {
         }
       } else {
         // 检查连接失败消息是否涉及 token 过期
-        const msg = String(result.message || '').toLowerCase();
-        const isAuthError = msg.includes('token') && (
-          msg.includes('expired') || msg.includes('invalid') || msg.includes('unauthorized')
-        ) || msg.includes('401') || msg.includes('unauthorized') || msg.includes('认证失败');
+        const msg = String(result.message || '未知错误');
+        const lowMsg = msg.toLowerCase();
+        const isAuthError = lowMsg.includes('token') && (
+          lowMsg.includes('expired') || lowMsg.includes('invalid') || lowMsg.includes('unauthorized')
+        ) || lowMsg.includes('401') || lowMsg.includes('unauthorized') || lowMsg.includes('认证失败');
         
-        addLog('error', `连接失败: ${result.message}`);
-        connectionFailed();
+        const userMsg = `连接失败: ${msg}`;
+        addLog('error', userMsg);
+        // Full rollback: kill any half-started process + restore system proxy OFF
+        await rollbackConnecting(msg);
         
         if (isAuthError) {
           addLog('error', '登录凭证已失效，请重新登录');
@@ -342,11 +494,12 @@ export default function Dashboard() {
       }
     } catch (err: any) {
       clearTimeout(timeoutId);
+      if (timedOut) return;
       console.error('handleConnect error:', err);
-      const errMsg = String(err.message || '');
-      addLog('error', `连接异常: ${errMsg || '未知错误'}`);
-      connectionFailed();
-      
+      const errMsg = String(err?.message || '未知异常');
+      addLog('error', `连接异常: ${errMsg}`);
+      await rollbackConnecting(errMsg);
+
       // 捕获 token 过期类异常
       const lowMsg = errMsg.toLowerCase();
       if (
@@ -427,6 +580,30 @@ export default function Dashboard() {
 
   return (
     <div className="h-screen flex flex-col">
+      {/* Top-center toast: errors (tray-synced), success & info messages */}
+      {toast && (
+        <div className={`toast-top-center toast-${toast.kind} ${toastLeaving ? 'toast-leaving' : ''} rounded-xl px-4 py-3 text-white shadow-2xl`}>
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 shrink-0">
+              {toast.kind === 'error' ? <AlertCircle size={18} /> : toast.kind === 'success' ? <CheckCircle2 size={18} /> : <Info size={18} />}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold leading-5">{toast.title}</div>
+              {toast.message && (
+                <div className="text-[12.5px] leading-5 opacity-95 break-words whitespace-pre-wrap mt-0.5">{toast.message}</div>
+              )}
+            </div>
+            <button
+              onClick={dismissToast}
+              className="mt-0.5 shrink-0 text-white/80 hover:text-white transition"
+              title="关闭"
+              aria-label="关闭通知"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      )}
       <header className="glass border-b border-white/10 px-6 py-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -602,7 +779,7 @@ export default function Dashboard() {
                 ) : (
                   <WifiOff className="text-gray-400" size={20} />
                 )}
-                <div>
+                <div className="flex-1 min-w-0">
                   <p className={`font-medium text-sm ${
                     connection.connected ? 'text-green-400' :
                     connection.connecting ? 'text-yellow-400' :
@@ -622,29 +799,66 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <button
-              onClick={connection.connected ? handleDisconnect : handleConnect}
-              disabled={connection.connecting || connection.disconnecting || !selectedServer}
-              className={`w-full py-4 rounded-xl font-semibold transition-all duration-300 flex items-center justify-center gap-2 ${
-                connection.connected
-                  ? 'bg-gradient-to-r from-red-500 to-pink-600 hover:from-red-600 hover:to-pink-700'
-                  : 'bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700'
-              } text-white disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-[1.02] active:scale-[0.98]`}
-            >
-              {connection.connecting ? (
-                <RefreshCw size={20} className="animate-spin" />
-              ) : connection.disconnecting ? (
-                <RefreshCw size={20} className="animate-spin" />
-              ) : connection.connected ? (
-                <Power size={20} />
-              ) : (
-                <Power size={20} />
-              )}
-              {connection.connecting ? '连接中...' :
-               connection.disconnecting ? '断开中...' :
-               connection.connected ? '断开连接' :
-               '连接代理'}
-            </button>
+            {/* Error banner: always visible when connection.errorMessage is set */}
+            {connection.errorMessage && (
+              <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 flex items-start gap-3">
+                <AlertCircle size={18} className="text-rose-400 mt-0.5 shrink-0" />
+                <div className="flex-1 min-w-0 text-sm text-rose-200 break-words">
+                  <div className="font-semibold text-rose-300 mb-0.5">连接错误</div>
+                  <div className="text-xs leading-relaxed">{connection.errorMessage}</div>
+                </div>
+                <button
+                  onClick={clearConnectionError}
+                  className="text-rose-300/70 hover:text-rose-200 transition"
+                  title="关闭错误提示"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
+
+            {connection.connecting ? (
+              // Connecting → show two buttons: 取消连接 (primary-ish warning) +
+              // a disabled indicator with spinner so user can clearly abort.
+              <div className="flex gap-2">
+                <button
+                  disabled
+                  className="flex-1 py-4 rounded-xl font-semibold opacity-60 cursor-not-allowed flex items-center justify-center gap-2 bg-gradient-to-r from-blue-500 to-purple-600 text-white"
+                >
+                  <RefreshCw size={20} className="animate-spin" />
+                  连接中...
+                </button>
+                <button
+                  onClick={handleCancelConnect}
+                  className="px-5 py-4 rounded-xl font-semibold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 transition-all duration-300 flex items-center justify-center gap-2 transform hover:scale-[1.02] active:scale-[0.98]"
+                  title="立即取消当前连接并清理系统代理状态"
+                >
+                  <X size={20} />
+                  取消连接
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={connection.connected ? handleDisconnect : handleConnect}
+                disabled={connection.disconnecting || !selectedServer}
+                className={`w-full py-4 rounded-xl font-semibold transition-all duration-300 flex items-center justify-center gap-2 ${
+                  connection.connected
+                    ? 'bg-gradient-to-r from-red-500 to-pink-600 hover:from-red-600 hover:to-pink-700'
+                    : 'bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700'
+                } text-white disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-[1.02] active:scale-[0.98]`}
+              >
+                {connection.disconnecting ? (
+                  <RefreshCw size={20} className="animate-spin" />
+                ) : connection.connected ? (
+                  <Power size={20} />
+                ) : (
+                  <Power size={20} />
+                )}
+                {connection.disconnecting ? '断开中...' :
+                 connection.connected ? '断开连接' :
+                 '连接代理'}
+              </button>
+            )}
           </div>
         </aside>
 

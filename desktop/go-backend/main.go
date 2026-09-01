@@ -314,8 +314,18 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 								setWindowsProxy(true, req.SocksPort, "socks5")
 							}
 						} else {
+							// Ports not ready → treat as hard failure, kill the half-started
+							// client and make sure no system proxy is left pointing at it.
 							addLog("ERROR", fmt.Sprintf("Proxy ports not ready: SOCKS5=%v, HTTP=%v", socksReady, httpReady))
 							connectionError = "Proxy ports failed to start listening"
+							// Do NOT set mutex isConnected=true; kill process and signal failure.
+							if cmd.Process != nil {
+								addLog("WARN", "Killing proxy client due to ports-not-ready failure")
+								_ = cmd.Process.Kill()
+							}
+							setWindowsProxy(false, 0, "")
+							// connected=true below is only used to exit the outer ticker loop ASAP
+							// (will return success=false because connectionError != "").
 							connected = true
 						}
 					}
@@ -324,6 +334,14 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 						strings.Contains(line, "Failed to connect") ||
 						strings.Contains(line, "Please provide -token") {
 						connectionError = line
+						// Auth / hard connect failure: rollback any proxy state, kill process.
+						// Mutex isConnected is intentionally left false (we never set it above).
+						if cmd.Process != nil {
+							addLog("WARN", "Killing proxy client due to connection failure: "+line)
+							_ = cmd.Process.Kill()
+						}
+						setWindowsProxy(false, 0, "")
+						// Break the outer ticker loop early so we return a clear failure.
 						connected = true
 					}
 				}
@@ -436,28 +454,53 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientMutex.Lock()
-	defer clientMutex.Unlock()
+	// Try to acquire the mutex without blocking.  If handleConnect is
+	// currently holding it (e.g. process startup phase), we still need to
+	// kill the client process and restore the proxy — the user wants to
+	// terminate NOW, not after connect finishes.
+	locked := clientMutex.TryLock()
 
 	// 禁用系统代理
 	setWindowsProxy(false, 0, "")
 
-	if clientCmd != nil && clientCmd.Process != nil {
+	// Snapshot the client command pointer so we can kill it without holding
+	// the mutex during Wait() (which could block and deadlock with connect).
+	localCmd := clientCmd
+	if !locked && localCmd != nil {
+		// Mutex is held by handleConnect — still try to kill the process
+		// directly.  Process.Kill is safe to call from another goroutine.
+		addLog("WARN", "Disconnect called while connect is in progress, force-killing client process")
+	}
+
+	if localCmd != nil && localCmd.Process != nil {
 		addLog("INFO", "Disconnecting client...")
-		clientCmd.Process.Kill()
-		clientCmd.Wait()
+		localCmd.Process.Kill()
+		// Wait WITHOUT holding the mutex so handleConnect's goroutine can
+		// also observe the exit.  Use a short timeout to avoid hanging.
+		done := make(chan struct{})
+		go func() {
+			localCmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			addLog("WARN", "Client process Wait() timed out during disconnect")
+		}
+	}
+
+	if locked {
 		clientCmd = nil
 		isConnected = false
 		currentServer = ""
 		currentServerID = ""
-		addLog("INFO", "Client disconnected successfully")
-	} else {
-		addLog("INFO", "No active connection to disconnect")
-		isConnected = false
-		currentServer = ""
-		currentServerID = ""
+		clientMutex.Unlock()
 	}
+	// Even if we didn't get the lock, the cmd.Wait() goroutine in
+	// handleConnect will clean up isConnected/clientCmd when the killed
+	// process exits.
 
+	addLog("INFO", "Client disconnected successfully")
 	json.NewEncoder(w).Encode(ConnectResponse{
 		Success: true,
 		Message: "Disconnected",
