@@ -40,6 +40,7 @@ desktop/node_modules/
 desktop/dist/
 desktop/release/
 desktop/out/
+desktop/.cache
 
 # Environment variables
 .env
