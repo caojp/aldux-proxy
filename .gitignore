@@ -37,10 +37,16 @@ logs/
 
 # Desktop client
 desktop/node_modules/
+desktop/.electron-builder-cache/
 desktop/dist/
+desktop/build/
+desktop/build-out/
 desktop/release/
 desktop/out/
-desktop/.cache
+desktop/.cache/
+desktop/.npmrc
+
+
 
 # Environment variables
 .env
