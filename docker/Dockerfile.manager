@@ -33,7 +33,7 @@ COPY --from=builder /tmp/initdb /usr/local/bin/
 
 COPY --from=web-builder /app/web-admin/dist /app/web-admin/dist
 
-COPY config/manager.example.yaml /app/configs/manager.yaml
+COPY configs/manager.example.yaml /app/configs/manager.yaml
 
 RUN mkdir -p /app/logs /app/certs
 

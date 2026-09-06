@@ -1,5 +1,6 @@
 # Binaries
 bin/
+dist/
 *.exe
 *.exe~
 *.dll
@@ -37,6 +38,7 @@ logs/
 
 # Desktop client
 desktop/node_modules/
+desktop/desktop-app/
 desktop/.electron-builder-cache/
 desktop/dist/
 desktop/build/
@@ -45,8 +47,13 @@ desktop/release/
 desktop/out/
 desktop/.cache/
 desktop/.npmrc
+desktop/scripts/icon-gen/output/
+desktop/aldux-proxy-backend
+desktop/aldux-proxy-client
 
-
+# Web admin
+web-admin/node_modules/
+web-admin/dist/
 
 # Environment variables
 .env
@@ -56,4 +63,5 @@ desktop/.npmrc
 # Certificates (keep private keys out of git)
 certs/*.key
 certs/*.pem
+certs/server.key
 !certs/jwt_secret

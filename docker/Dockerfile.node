@@ -18,7 +18,7 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 
 COPY --from=builder /tmp/node /usr/local/bin/
-COPY config/node.example.yaml /app/configs/node.yaml
+COPY configs/node.example.yaml /app/configs/node.yaml
 
 RUN mkdir -p /app/logs /app/certs
 

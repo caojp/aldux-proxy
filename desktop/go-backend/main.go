@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -108,6 +111,22 @@ func main() {
 
 	addLog("INFO", fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
 	fmt.Println(fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-shutdown
+		clientMutex.Lock()
+		cmd := clientCmd
+		clientCmd = nil
+		isConnected = false
+		clientMutex.Unlock()
+		if cmd != nil && cmd.Process != nil {
+			addLog("INFO", "Stopping proxy client during backend shutdown")
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+		os.Exit(0)
+	}()
 	if err := http.ListenAndServe(addr, nil); err != nil {
 		addLog("ERROR", fmt.Sprintf("Backend listen failed: %v", err))
 		fmt.Println(fmt.Sprintf("Backend listen failed: %v", err))
@@ -306,13 +325,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 							currentServerID = req.ServerId
 							clientMutex.Unlock()
 
-							// 设置系统代理
-							// 默认使用 SOCKS5（能处理所有流量类型），除非明确指定 http
-							if req.ProxyType == "http" {
-								setWindowsProxy(true, req.HttpPort, "http")
-							} else {
-								setWindowsProxy(true, req.SocksPort, "socks5")
-							}
 						} else {
 							// Ports not ready → treat as hard failure, kill the half-started
 							// client and make sure no system proxy is left pointing at it.
@@ -323,7 +335,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 								addLog("WARN", "Killing proxy client due to ports-not-ready failure")
 								_ = cmd.Process.Kill()
 							}
-							setWindowsProxy(false, 0, "")
 							// connected=true below is only used to exit the outer ticker loop ASAP
 							// (will return success=false because connectionError != "").
 							connected = true
@@ -340,7 +351,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 							addLog("WARN", "Killing proxy client due to connection failure: "+line)
 							_ = cmd.Process.Kill()
 						}
-						setWindowsProxy(false, 0, "")
 						// Break the outer ticker loop early so we return a clear failure.
 						connected = true
 					}
@@ -460,9 +470,6 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	// terminate NOW, not after connect finishes.
 	locked := clientMutex.TryLock()
 
-	// 禁用系统代理
-	setWindowsProxy(false, 0, "")
-
 	// Snapshot the client command pointer so we can kill it without holding
 	// the mutex during Wait() (which could block and deadlock with connect).
 	localCmd := clientCmd
@@ -525,34 +532,6 @@ func classifyLogLevel(line string) string {
 		return "WARN"
 	}
 	return "INFO"
-}
-
-// setWindowsProxy 配置 Windows 系统代理
-// 统一使用 HTTP 格式（127.0.0.1:port），混合代理端口自动检测 SOCKS5/HTTP 协议
-func setWindowsProxy(enabled bool, port int, proxyType string) {
-	regBase := `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
-
-	if enabled {
-		// 统一使用 HTTP 格式，避免浏览器不识别 socks= 前缀
-		proxyServer := fmt.Sprintf("127.0.0.1:%d", port)
-		addLog("INFO", fmt.Sprintf("Setting system proxy: %s (type=%s)", proxyServer, proxyType))
-
-		exec.Command("reg", "add", regBase, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f").Run()
-		exec.Command("reg", "add", regBase, "/v", "ProxyServer", "/t", "REG_SZ", "/d", proxyServer, "/f").Run()
-		exec.Command("reg", "add", regBase, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", "localhost;127.0.0.1;<local>", "/f").Run()
-		// 清理旧的非标准键
-		exec.Command("reg", "delete", regBase, "/v", "SocksEnable", "/f").Run()
-		exec.Command("reg", "delete", regBase, "/v", "SocksServer", "/f").Run()
-	} else {
-		addLog("INFO", "Disabling system proxy")
-		exec.Command("reg", "add", regBase, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f").Run()
-		exec.Command("reg", "add", regBase, "/v", "ProxyServer", "/t", "REG_SZ", "/d", "", "/f").Run()
-		exec.Command("reg", "delete", regBase, "/v", "SocksEnable", "/f").Run()
-		exec.Command("reg", "delete", regBase, "/v", "SocksServer", "/f").Run()
-	}
-
-	// 刷新系统代理设置
-	exec.Command("rundll32.exe", "user32.dll,UpdatePerUserSystemParameters").Run()
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -624,14 +603,17 @@ func waitForPort(port int, timeout time.Duration) bool {
 }
 
 func getClientPath() string {
+	clientName := "aldux-proxy-client"
+	if runtime.GOOS == "windows" {
+		clientName += ".exe"
+	}
 	possiblePaths := []string{
-		"aldux-proxy-client.exe",
-		".\\aldux-proxy-client.exe",
-		".\\..\\aldux-proxy-client.exe",
-		".\\..\\..\\aldux-proxy-client.exe",
-		filepath.Join(filepath.Dir(os.Args[0]), "aldux-proxy-client.exe"),
-		filepath.Join(filepath.Dir(os.Args[0]), "..", "aldux-proxy-client.exe"),
-		filepath.Join(filepath.Dir(os.Args[0]), "..", "..", "aldux-proxy-client.exe"),
+		clientName,
+		filepath.Join("..", clientName),
+		filepath.Join("..", "..", clientName),
+		filepath.Join(filepath.Dir(os.Args[0]), clientName),
+		filepath.Join(filepath.Dir(os.Args[0]), "..", clientName),
+		filepath.Join(filepath.Dir(os.Args[0]), "..", "..", clientName),
 	}
 
 	for _, p := range possiblePaths {
@@ -642,13 +624,8 @@ func getClientPath() string {
 	}
 
 	pathEnv := os.Getenv("PATH")
-	pathSeparator := ";"
-	if strings.Contains(pathEnv, "/") {
-		pathSeparator = ":"
-	}
-
-	for _, dir := range strings.Split(pathEnv, pathSeparator) {
-		fullPath := filepath.Join(dir, "aldux-proxy-client.exe")
+	for _, dir := range filepath.SplitList(pathEnv) {
+		fullPath := filepath.Join(dir, clientName)
 		if _, err := os.Stat(fullPath); err == nil {
 			return fullPath
 		}

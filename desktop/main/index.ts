@@ -252,17 +252,22 @@ async function waitForBackend(): Promise<boolean> {
   });
 }
 
+function bundledBinaryName(baseName: string): string {
+  return os.platform() === 'win32' ? `${baseName}.exe` : baseName;
+}
+
 function findBackendPath(): string {
+  const backendName = bundledBinaryName('aldux-proxy-backend');
   const possiblePaths = [
-    path.join(process.resourcesPath, 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(process.resourcesPath, 'app', 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(path.dirname(process.execPath), 'resources', 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(path.dirname(process.execPath), 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(__dirname, 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(__dirname, '..', 'go-backend', 'aldux-proxy-backend.exe'),
-    path.join(__dirname, '..', '..', 'aldux-proxy-backend.exe'),
-    path.join(__dirname, 'aldux-proxy-backend.exe'),
-    path.join(process.cwd(), 'aldux-proxy-backend.exe'),
+    path.join(process.resourcesPath, 'go-backend', backendName),
+    path.join(process.resourcesPath, 'app', 'go-backend', backendName),
+    path.join(path.dirname(process.execPath), 'resources', 'go-backend', backendName),
+    path.join(path.dirname(process.execPath), 'go-backend', backendName),
+    path.join(__dirname, 'go-backend', backendName),
+    path.join(__dirname, '..', 'go-backend', backendName),
+    path.join(__dirname, '..', '..', backendName),
+    path.join(__dirname, backendName),
+    path.join(process.cwd(), backendName),
   ];
 
   for (const p of possiblePaths) {
@@ -277,11 +282,11 @@ function findBackendPath(): string {
 }
 
 async function startBackend(): Promise<boolean> {
-  const platform = os.platform();
   let backendPath: string;
+  const backendName = bundledBinaryName('aldux-proxy-backend');
   
   if (isDev) {
-    backendPath = path.join(__dirname, '..', '..', 'aldux-proxy-backend.exe');
+    backendPath = path.join(__dirname, '..', '..', backendName);
   } else {
     backendPath = findBackendPath();
   }
@@ -292,7 +297,7 @@ async function startBackend(): Promise<boolean> {
     console.error('[Backend] Backend executable not found');
     new Notification({
       title: 'Aldux Proxy',
-      body: '后端服务文件不存在，请确保 aldux-proxy-backend.exe 在正确位置',
+      body: `后端服务文件不存在，请确保 ${backendName} 在正确位置`,
     }).show();
     return false;
   }
@@ -364,14 +369,18 @@ async function startBackend(): Promise<boolean> {
 
 function stopBackend() {
   if (backendProcess) {
-    const pid = backendProcess.pid;
+    const processToStop = backendProcess;
+    const pid = processToStop.pid;
     console.log(`Stopping backend and child processes (PID: ${pid})...`);
     backendProcess = null;
     if (pid) {
-      // taskkill /T /F 杀死进程树：backend 及其子进程（client）
       try {
-        execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' });
-        console.log(`[Backend] Process tree killed (PID: ${pid})`);
+        if (os.platform() === 'win32') {
+          execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' });
+        } else {
+          processToStop.kill('SIGTERM');
+        }
+        console.log(`[Backend] Process stopped (PID: ${pid})`);
       } catch (e) {
         console.error('[Backend] Failed to kill process tree:', e);
       }
@@ -458,12 +467,19 @@ async function autoFixStaleProxyOnStartup() {
   }
 }
 
-// 忽略 SSL 证书错误（用于开发和自签名证书环境）
+// 证书相关开关：服务端(www.aldus.cn:8443)使用自签名证书，
+// 无论开发还是生产都必须忽略证书校验，否则渲染进程的 HTTPS API 调用
+// (登录/用户信息/节点列表等)会被 Chromium 拒绝，表现为 "network error"。
+// 这与 Go 代理客户端使用 -tls-skip-verify 的行为保持一致。
 app.commandLine.appendSwitch('ignore-certificate-errors');
 app.commandLine.appendSwitch('allow-insecure-localhost');
 app.commandLine.appendSwitch('disable-features', 'CertificateTransparency');
-app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', 'https://www.aldus.cn');
-app.commandLine.appendSwitch('disable-web-security');
+
+if (isDev) {
+  // 仅开发模式需要的宽松安全设置（不影响证书问题）
+  app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', 'https://www.aldus.cn');
+  app.commandLine.appendSwitch('disable-web-security');
+}
 
 app.whenReady().then(async () => {
   console.log('[App] Starting application...');
@@ -471,22 +487,24 @@ app.whenReady().then(async () => {
   // 启动第一时间先尝试修复上一次关机/睡眠留下的脏代理
   await autoFixStaleProxyOnStartup();
 
-  // 电源事件：睡眠/锁屏/唤醒检测
-  try {
-    powerMonitor.on('suspend', async () => {
-      console.log('[Power] System will sleep, cleaning proxy');
-      await cleanupSystemProxy();
-    });
-    powerMonitor.on('lock-screen', async () => {
-      // 锁屏时若已经断开，额外清理一次避免异常
-      if (!isConnected) await cleanupSystemProxy();
-    });
-    powerMonitor.on('resume', async () => {
-      console.log('[Power] System resumed, re-checking proxy state');
-      if (!isConnected) await cleanupSystemProxy();
-    });
-  } catch (e) {
-    console.warn('[Power] monitor register failed:', e);
+  // Electron 28's macOS power monitor can crash on newer macOS releases
+  // while registering its native NetworkConfigWatcher.
+  if (os.platform() !== 'darwin') {
+    try {
+      powerMonitor.on('suspend', async () => {
+        console.log('[Power] System will sleep, cleaning proxy');
+        await cleanupSystemProxy();
+      });
+      powerMonitor.on('lock-screen', async () => {
+        if (!isConnected) await cleanupSystemProxy();
+      });
+      powerMonitor.on('resume', async () => {
+        console.log('[Power] System resumed, re-checking proxy state');
+        if (!isConnected) await cleanupSystemProxy();
+      });
+    } catch (e) {
+      console.warn('[Power] monitor register failed:', e);
+    }
   }
 
   const backendStarted = await startBackend();
