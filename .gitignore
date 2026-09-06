@@ -41,7 +41,6 @@ desktop/node_modules/
 desktop/desktop-app/
 desktop/.electron-builder-cache/
 desktop/dist/
-desktop/build/
 desktop/build-out/
 desktop/release/
 desktop/out/

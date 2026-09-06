@@ -27,6 +27,25 @@ export interface FixNetworkIssueResult {
   result: NetworkDiagnoseResult;
 }
 
+export interface UpdaterEventPayload {
+  event:
+    | 'checking'
+    | 'update-available'
+    | 'update-not-available'
+    | 'downloading'
+    | 'download-progress'
+    | 'downloaded'
+    | 'error';
+  version?: string;
+  releaseDate?: string;
+  releaseNotes?: string;
+  percent?: number;
+  bytesPerSecond?: number;
+  total?: number;
+  transferred?: number;
+  message?: string;
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   showNotification: (title: string, body: string) => ipcRenderer.invoke('show-notification', title, body),
@@ -45,6 +64,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('run-network-diagnose', req || {}),
   fixNetworkIssue: (id: string, req?: NetworkDiagnoseRequest): Promise<FixNetworkIssueResult> =>
     ipcRenderer.invoke('fix-network-issue', { id, request: req || {} }),
+  // ---- 自动更新 ----
+  checkForUpdate: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  onUpdaterEvent: (callback: (payload: UpdaterEventPayload) => void): (() => void) => {
+    const listener = (_event: unknown, payload: UpdaterEventPayload) => callback(payload);
+    ipcRenderer.on('updater:event', listener);
+    return () => ipcRenderer.removeListener('updater:event', listener);
+  },
 });
 
 declare global {
@@ -63,6 +91,10 @@ declare global {
       setCloseToTray: (enabled: boolean) => Promise<void>;
       runNetworkDiagnose: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
       fixNetworkIssue: (id: string, req?: NetworkDiagnoseRequest) => Promise<FixNetworkIssueResult>;
+      checkForUpdate: () => Promise<unknown>;
+      downloadUpdate: () => Promise<unknown>;
+      installUpdate: () => Promise<boolean>;
+      onUpdaterEvent: (callback: (payload: UpdaterEventPayload) => void) => () => void;
     };
   }
 }

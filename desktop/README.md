@@ -7,11 +7,12 @@
 - 用户登录认证（支持滑块验证）
 - 服务器节点选择
 - 一键连接/断开代理
-- 实时流量统计
+- 实时流量统计（SSE 实时推送）
 - 连接日志查看
-- 密码修改功能
+- 密码修改功能（调用远程 Manager API `/api/v1/user/password`）
 - 网络配置设置（SOCKS5 / HTTP / 后端 API 端口均可配置）
-- 自动更新检查
+- 用户偏好设置（记住密码 / 自动登录 / 自动连接 / 首选节点）
+- 自动更新检查（基于 electron-updater，支持检查 / 下载进度 / 安装重启）
 - 系统托盘支持
 - 深色科技风格 UI
 - 内置网络诊断工具
@@ -50,12 +51,13 @@ desktop/
 │   └── index.html
 ├── go-backend/                  # Go 后端服务源码
 │   └── main.go
-├── scripts/
+├── scripts/                     # 构建/测试脚本
+│   ├── build.sh                 # 跨平台构建脚本（macOS/Linux）
+│   ├── build.ps1                # Windows 构建脚本（PowerShell）
+│   ├── test-backend.ps1         # 后端 API 测试脚本
 │   └── icon-gen/                # 图标生成工具（Python）
 ├── build/                       # 构建配置
 │   └── icon.ico
-├── build.sh                     # 跨平台构建脚本（macOS/Linux）
-├── build.ps1                    # Windows 构建脚本（PowerShell）
 ├── package.json
 ├── tsconfig.json
 ├── tsconfig.main.json
@@ -90,10 +92,10 @@ npm run electron:dev
 ```bash
 cd desktop
 
-./build.sh mac      # 构建 macOS DMG
-./build.sh win      # 构建 Windows NSIS 安装包
-./build.sh linux    # 构建 Linux AppImage
-./build.sh all      # 构建全部三平台
+./scripts/build.sh mac      # 构建 macOS DMG
+./scripts/build.sh win      # 构建 Windows NSIS 安装包
+./scripts/build.sh linux    # 构建 Linux AppImage
+./scripts/build.sh all      # 构建全部三平台
 ```
 
 ### Windows PowerShell
@@ -101,19 +103,19 @@ cd desktop
 ```powershell
 cd desktop
 
-.\build.ps1 win      # 构建 Windows NSIS
-.\build.ps1 mac      # 交叉构建 macOS
-.\build.ps1 linux    # 交叉构建 Linux
-.\build.ps1 all      # 构建全部
+.\scripts\build.ps1 win      # 构建 Windows NSIS
+.\scripts\build.ps1 mac      # 交叉构建 macOS
+.\scripts\build.ps1 linux    # 交叉构建 Linux
+.\scripts\build.ps1 all      # 构建全部
 ```
 
 ### npm 快捷命令
 
 ```bash
-npm run build:win     # → ./build.sh win
-npm run build:mac     # → ./build.sh mac
-npm run build:linux   # → ./build.sh linux
-npm run build:all     # → ./build.sh all
+npm run build:win     # → ./scripts/build.sh win
+npm run build:mac     # → ./scripts/build.sh mac
+npm run build:linux   # → ./scripts/build.sh linux
+npm run build:all     # → ./scripts/build.sh all
 ```
 
 ### 构建流程
@@ -160,7 +162,8 @@ Go 后端进程启动时绑定端口，运行中无法切换，修改后需重�
 5. 验证：访问 `http://127.0.0.1:<新端口>/` 应返回响应
 
 **持久化位置**：
-- macOS/Linux: `~/.config/aldux-proxy/config.json`
+- macOS: `~/Library/Application Support/aldux-proxy/config.json`
+- Linux: `~/.config/aldux-proxy/config.json`
 - Windows: `%APPDATA%\aldux-proxy\config.json`
 
 ### 命令行直接指定端口（调试用）
@@ -214,7 +217,157 @@ Go 后端 HTTP API（默认 `127.0.0.1:18080`）：
 | GET | `/api/logs` | 获取连接日志 |
 | POST | `/api/logs/clear` | 清空日志 |
 | GET | `/api/token` | 获取当前 token |
-| POST | `/api/change-password` | 修改用户密码 |
+| GET | `/api/events` | **SSE 实时推送**（连接状态变更 + 新增日志，替代轮询） |
+
+> **注意**：修改密码、用户偏好设置等用户相关接口不经过本地 Go 后端，而是直接调用远程 Manager API：
+> - 修改密码：`POST {managerApiUrl}/api/v1/user/password`
+> - 获取/更新偏好：`GET/POST {managerApiUrl}/api/v1/user/preferences`
+
+## 用户偏好设置
+
+客户端通过「设置」页面管理用户偏好，偏好数据同时持久化到本地 `config.json` 和远程 Manager 服务器。
+
+| 偏好项 | 说明 | 实现位置 |
+|--------|------|----------|
+| 记住密码 | 勾选后将用户名/密码保存到本地 `localStorage`，下次启动自动填充 | `Login.tsx` + `store/index.ts` |
+| 自动登录 | 勾选后启动时自动调用登录接口（跳过滑块验证） | `Login.tsx` `useEffect` |
+| 自动连接 | 勾选后登录成功并加载节点列表后，自动连接到首选节点 | `Dashboard.tsx` 自动连接 `useEffect` |
+| 首选节点 | 选择特定节点作为默认连接目标，登录后自动选中 | `Settings.tsx` 保存 + `Dashboard.tsx` 加载 |
+
+**数据流**：
+1. 用户在「设置」页面勾选偏好 → `updateUserPreferences()` 上传到 Manager
+2. 登录进入 Dashboard 后 → `getUserPreferences()` 拉取偏好并写入本地 `config`
+3. `config.selectedServer` 被设置为 `preferred_node` → 节点选择逻辑自动选中该节点
+4. 若 `config.autoConnect` 为 `true` → 自动触发 `handleConnect(preferredNode)`
+
+## 自动更新
+
+基于 [`electron-updater`](https://www.electron.build/auto-update) 实现，采用 **generic（静态文件服务器）** 发布模式。
+
+### 更新流程
+
+```
+┌──────────────┐   1. 点击「检查更新」      ┌────────────────────┐
+│  About 页面  │ ─────────────────────────▶ │  main/auto-updater │
+│  (React UI)  │   ipc: updater:check      │  autoUpdater       │
+└──────┬───────┘                            └─────────┬──────────┘
+       │                                              │
+       │  3. webContents.send('updater:event', ...)   │ 2. 请求 {UPDATE_SERVER_URL}/latest*.yml
+       │  ◀───────────────────────────────────────────┘   比对版本号
+       │
+       ▼
+  状态机：
+  idle → checking → available → downloading → downloaded → 安装重启
+                → not-available
+                → error
+```
+
+**关键设计**：
+- 主进程独占 `autoUpdater`，通过 `webContents.send` 把事件推给渲染进程
+- 渲染进程只负责展示与触发，不直接触碰 updater
+- `autoDownload = false`：用户确认后才开始下载，便于展示进度
+- `autoInstallOnAppQuit = true`：下载完成后退出应用时自动安装
+
+### 客户端操作（用户侧）
+
+1. 打开「关于」页面
+2. 点击「检查更新」按钮
+3. 若有新版本：显示版本号与更新说明 → 点击「下载更新」
+4. 下载过程中显示进度条与速度
+5. 下载完成后点击「安装并重启」，应用自动退出并安装新版本
+
+### 发布新版本（开发者侧）
+
+#### 第一步：修改版本号
+
+编辑 `desktop/package.json`：
+
+```json
+{
+  "version": "1.0.1"   // 从 1.0.0 升到 1.0.1
+}
+```
+
+#### 第二步：配置更新服务器地址
+
+发布地址通过环境变量 `UPDATE_SERVER_URL` 传入（不要把地址写死在 package.json 里）：
+
+```bash
+# macOS / Linux
+export UPDATE_SERVER_URL="https://aldux-proxy.com/updates"
+
+# Windows PowerShell
+$env:UPDATE_SERVER_URL="https://aldux-proxy.com/updates"
+```
+
+> 该地址指向一个存放安装包与 `latest*.yml` 的静态文件目录，electron-updater 会去该目录拉取元数据。
+
+#### 第三步：构建并发布
+
+```bash
+cd desktop
+
+# 方式 A：构建并自动上传（需配置支持的 provider，如 S3/GitHub）
+npx electron-builder --win --publish always
+
+# 方式 B：本地构建后手动上传（推荐先用这种）
+npx electron-builder --win --publish never
+# 然后把 release/ 下的产物手动上传到 UPDATE_SERVER_URL 目录
+```
+
+`scripts/build.sh` 默认使用 `--publish never`，如需发布可修改脚本或直接用上面的命令。
+
+#### 第四步：上传产物到更新服务器
+
+构建会生成安装包 + 对应平台的更新元数据文件，**两者必须一起上传**到 `UPDATE_SERVER_URL` 指向的目录：
+
+| 平台 | 安装包 | 元数据文件 | 说明 |
+|------|--------|-----------|------|
+| Windows | `Aldux Proxy Setup 1.0.1.exe` | `latest.yml` | NSIS 安装包 |
+| macOS | `Aldux-Proxy-1.0.1.dmg` | `latest-mac.yml` | DMG 镜像 |
+| Linux | `Aldux Proxy-1.0.1.AppImage` | `latest-linux.yml` | AppImage |
+
+> `electron-builder` 会自动生成 `latest*.yml`，无需手动编写。元数据文件里记录了版本号、安装包文件名、SHA512 校验值，electron-updater 据此判断是否有更新并校验下载完整性。
+
+#### 第五步：客户端验证
+
+旧版本客户端打开「关于」→「检查更新」，应能检测到 `1.0.1` 并完成下载安装。
+
+### 开发环境测试
+
+开发模式下（`npm run electron:dev`），electron-updater 读取项目根目录的 `dev-app-update.yml`：
+
+```yaml
+provider: generic
+url: "https://aldux-proxy.com/updates"
+```
+
+> 开发模式下无法真正触发"有更新"（因为本地版本与服务器相同）。如需测试完整流程，可临时把 `dev-app-update.yml` 的 url 指向一个放有更高版本 `latest.yml` 的目录。
+
+### 配置文件对照
+
+| 文件 | 作用 | 何时使用 |
+|------|------|---------|
+| `package.json` `build.publish` | 声明 `provider: generic` + `url: ${UPDATE_SERVER_URL}` | electron-builder 打包时生成 `app-update.yml` |
+| `dev-app-update.yml` | 开发模式更新源配置 | `npm run electron:dev` 时 |
+| `app-update.yml`（打包后自动生成） | 生产模式更新源配置 | 打包后的应用运行时 |
+
+### 注意事项
+
+- **macOS 代码签名**：未签名的 DMG 自动更新可能被 Gatekeeper 拦截，建议配合 Apple Developer 证书签名并进行 notarization
+- **增量更新**：electron-updater 全量下载安装包；如需差分更新可改用 `electron-updater` 的 differential download（需配置 blockmap）
+- **回滚**：`allowDowngrade = false`，不支持降级；如需回滚需用户手动安装旧版本
+- **发布目录结构**：所有平台的安装包和 yml 可放在同一个目录，electron-updater 会按平台自动读取对应的 `latest*.yml`
+
+### 相关代码
+
+| 文件 | 作用 |
+|------|------|
+| [main/auto-updater.ts](main/auto-updater.ts) | autoUpdater 初始化、事件监听、IPC handler |
+| [main/preload.ts](main/preload.ts) | `checkForUpdate` / `downloadUpdate` / `installUpdate` / `onUpdaterEvent` |
+| [renderer/src/pages/About.tsx](renderer/src/pages/About.tsx) | 更新 UI（状态机 + 进度条） |
+| [package.json](package.json) | `build.publish` 配置 |
+| [dev-app-update.yml](dev-app-update.yml) | 开发环境更新源 |
 
 ## 端口配置相关代码
 

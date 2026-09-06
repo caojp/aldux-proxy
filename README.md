@@ -219,10 +219,10 @@ cd desktop
 npm install
 
 # 构建指定平台
-./build.sh mac        # macOS DMG
-./build.sh win        # Windows NSIS
-./build.sh linux      # Linux AppImage
-./build.sh all        # 全部平台
+./scripts/build.sh mac        # macOS DMG
+./scripts/build.sh win        # Windows NSIS
+./scripts/build.sh linux      # Linux AppImage
+./scripts/build.sh all        # 全部平台
 
 # 或通过 npm
 npm run build:mac
@@ -267,7 +267,7 @@ sudo yum install -y wget tar openssl net-tools mysql redis
 
 ```sql
 -- 登录数据库服务器
-mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>'
+mysql -h <DB_HOST> -u <DB_USER> -p'<DB_PASSWORD>'
 
 -- 创建数据库
 CREATE DATABASE IF NOT EXISTS aldux_proxy 
@@ -284,7 +284,7 @@ EXIT;
 测试数据库连接：
 
 ```bash
-mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "SELECT VERSION();"
+mysql -h <DB_HOST> -u <DB_USER> -p'<DB_PASSWORD>' -e "SELECT VERSION();"
 ```
 
 ##### 1.4 准备 Redis 缓存
@@ -293,11 +293,11 @@ mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "SELECT VERSION();"
 
 ```bash
 # 测试 Redis 连接
-redis-cli -h <DB_HOST> -p 6379 -a '<REDIS_PASSWORD>' ping
+redis-cli -h <REDIS_HOST> -p 6379 -a '<REDIS_PASSWORD>' ping
 # 应返回: PONG
 
 # 查看 Redis 信息
-redis-cli -h <DB_HOST> -p 6379 -a '<REDIS_PASSWORD>' info server
+redis-cli -h <REDIS_HOST> -p 6379 -a '<REDIS_PASSWORD>' info server
 ```
 
 ##### 1.5 创建目录结构
@@ -498,15 +498,15 @@ cd /opt/aldux-proxy
 # ✅ Database initialization completed successfully!
 
 # 验证数据库表
-mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "USE aldux_proxy; SHOW TABLES;"
+mysql -h <DB_HOST> -u <DB_USER> -p'<DB_PASSWORD>' -e "USE aldux_proxy; SHOW TABLES;"
 
 # 验证默认用户
-mysql -h <DB_HOST> -u aldux -p'<DB_PASSWORD>' -e "USE aldux_proxy; SELECT id, username, email FROM users;"
+mysql -h <DB_HOST> -u <DB_USER> -p'<DB_PASSWORD>' -e "USE aldux_proxy; SELECT id, username, email FROM users;"
 ```
 
 初始化后创建的默认账号：
-- **管理员**: `admin` / `admin123`（10年有效期，无限流量）
-- **测试用户**: `test` / `test123`（30天有效期，10GB流量）
+- **管理员**: `admin` / `<默认密码>`（10年有效期，无限流量）
+- **测试用户**: `test` / `<默认密码>`（30天有效期，10GB流量）
 
 #### 6. 启动服务（测试运行）
 
@@ -521,15 +521,15 @@ cd /opt/aldux-proxy
 
 # 终端 3：验证服务
 # 检查端口监听
-netstat -tlnp | grep -E '8080|50051|8443'
+netstat -tlnp | grep -E '8090|50051|8443'
 
 # 测试健康检查接口
-curl http://localhost:8080/api/health
+curl http://localhost:8090/api/health
 
 # 测试登录
-curl -X POST http://localhost:8080/api/auth/login \
+curl -X POST http://localhost:8090/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}'
+  -d '{"username":"admin","password":"<默认密码>"}'
 
 # 查看日志
 tail -f logs/manager.log
@@ -540,13 +540,13 @@ tail -f logs/node.log
 
 ```bash
 # Ubuntu/Debian (ufw)
-sudo ufw allow 8080/tcp    # Web 管理面板
+sudo ufw allow 8090/tcp    # Web 管理面板
 sudo ufw allow 50051/tcp   # gRPC 管理通信
 sudo ufw allow 8443/tcp    # WebSocket 代理端口
 sudo ufw reload
 
 # CentOS/RHEL (firewalld)
-sudo firewall-cmd --permanent --add-port=8080/tcp
+sudo firewall-cmd --permanent --add-port=8090/tcp
 sudo firewall-cmd --permanent --add-port=50051/tcp
 sudo firewall-cmd --permanent --add-port=8443/tcp
 sudo firewall-cmd --reload
@@ -596,14 +596,14 @@ services:
       - ./certs:/app/certs
       - ./logs:/app/logs
     ports:
-      - "8080:8080"
+      - "8090:8090"
       - "50051:50051"
     networks:
       - aldux-network
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8090/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -804,7 +804,7 @@ COPY configs/manager.example.yaml /app/configs/manager.yaml
 # 创建目录
 RUN mkdir -p /app/logs /app/certs
 
-EXPOSE 8080 50051
+EXPOSE 8090 50051
 
 CMD ["manager", "--config", "/app/configs/manager.yaml"]
 ```
@@ -1151,7 +1151,7 @@ http://your-server:9090
 ### 默认账号
 
 - **用户名**: `admin`
-- **密码**: `Admin@2024!Proxy`
+- **密码**: `<默认密码>`
 
 ### 功能模块
 
@@ -1199,7 +1199,7 @@ Content-Type: application/json
 
 {
   "username": "admin",
-  "password": "Admin@2024!Proxy"
+  "password": "<默认密码>"
 }
 
 Response:

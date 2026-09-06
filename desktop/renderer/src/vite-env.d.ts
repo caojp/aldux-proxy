@@ -25,16 +25,44 @@ export interface FixNetworkIssueResult {
   result: NetworkDiagnoseResult;
 }
 
+export interface UpdaterEventPayload {
+  event:
+    | 'checking'
+    | 'update-available'
+    | 'update-not-available'
+    | 'downloading'
+    | 'download-progress'
+    | 'downloaded'
+    | 'error';
+  version?: string;
+  releaseDate?: string;
+  releaseNotes?: string;
+  percent?: number;
+  bytesPerSecond?: number;
+  total?: number;
+  transferred?: number;
+  message?: string;
+}
+
 export interface ElectronAPI {
-  updateConnectionStatus?: (connected: boolean, serverName: string, errorMessage?: string, notifyOnError?: boolean) => void | Promise<void>;
-  getSystemProxyStatus?: () => Promise<{ supported: boolean; enabled: boolean }>;
+  getAppVersion?: () => Promise<string>;
+  showNotification?: (title: string, body: string) => Promise<void>;
+  getBackendPort?: () => Promise<number>;
+  setBackendPort?: (port: number) => Promise<{ success: boolean; message: string; needsRestart: boolean }>;
+  minimizeWindow?: () => Promise<void>;
+  maximizeWindow?: () => Promise<void>;
+  closeWindow?: () => Promise<void>;
+  updateConnectionStatus?: (connected: boolean, serverName: string, errorMessage?: string, notifyOnError?: boolean) => Promise<void>;
   setSystemProxy?: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
+  getSystemProxyStatus?: () => Promise<{ enabled: boolean; supported: boolean }>;
   setCloseToTray?: (enabled: boolean) => Promise<void>;
   runNetworkDiagnose?: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
   fixNetworkIssue?: (id: string, req?: NetworkDiagnoseRequest) => Promise<FixNetworkIssueResult>;
-  showNotification?: (title: string, body: string) => Promise<boolean | void>;
-  getBackendPort?: () => Promise<number>;
-  setBackendPort?: (port: number) => Promise<{ success: boolean; message: string; needsRestart: boolean }>;
+  // ---- 自动更新 ----
+  checkForUpdate?: () => Promise<unknown>;
+  downloadUpdate?: () => Promise<unknown>;
+  installUpdate?: () => Promise<boolean>;
+  onUpdaterEvent?: (callback: (payload: UpdaterEventPayload) => void) => () => void;
 }
 
 declare global {

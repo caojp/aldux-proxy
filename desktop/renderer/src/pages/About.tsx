@@ -1,59 +1,104 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   Info,
   Shield,
   Download,
-  RefreshCw,
-  Check,
-  AlertCircle,
   Github,
   Globe,
   Mail,
+  RefreshCw,
+  CheckCircle,
+  XCircle,
 } from 'lucide-react';
 
-const APP_VERSION = '1.0.0';
-const APP_BUILD_DATE = '2024-06-01';
+type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
 
 export default function About() {
   const navigate = useNavigate();
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'available' | 'error'>('idle');
-  const [updateProgress, setUpdateProgress] = useState(0);
+  const [appVersion, setAppVersion] = useState<string>('1.0.0');
+  const [status, setStatus] = useState<UpdateStatus>('idle');
+  const [latestVersion, setLatestVersion] = useState<string>('');
+  const [releaseNotes, setReleaseNotes] = useState<string>('');
+  const [downloadPercent, setDownloadPercent] = useState<number>(0);
+  const [downloadSpeed, setDownloadSpeed] = useState<number>(0);
+  const [errorMessage, setErrorMessage] = useState<string>('');
 
-  const handleCheckUpdate = async () => {
-    setUpdateStatus('checking');
-    setCheckingUpdate(true);
+  // 读取真实的应用版本号
+  useEffect(() => {
+    window.electronAPI
+      ?.getAppVersion?.()
+      ?.then((v) => v && setAppVersion(v))
+      .catch(() => {});
+  }, []);
 
-    try {
-      // 模拟检查更新
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      
-      // 模拟当前已是最新版本
-      setUpdateStatus('latest');
-    } catch (err) {
-      setUpdateStatus('error');
-    } finally {
-      setCheckingUpdate(false);
-    }
+  // 监听主进程推送的更新事件
+  useEffect(() => {
+    if (!window.electronAPI?.onUpdaterEvent) return;
+    const off = window.electronAPI.onUpdaterEvent((payload) => {
+      switch (payload.event) {
+        case 'checking':
+          setStatus('checking');
+          break;
+        case 'update-available':
+          setStatus('available');
+          setLatestVersion(payload.version || '');
+          setReleaseNotes(payload.releaseNotes || '');
+          break;
+        case 'update-not-available':
+          setStatus('not-available');
+          break;
+        case 'downloading':
+          setStatus('downloading');
+          setDownloadPercent(0);
+          break;
+        case 'download-progress':
+          setDownloadPercent(payload.percent || 0);
+          setDownloadSpeed(payload.bytesPerSecond || 0);
+          break;
+        case 'downloaded':
+          setStatus('downloaded');
+          setLatestVersion(payload.version || latestVersion);
+          break;
+        case 'error':
+          setStatus('error');
+          setErrorMessage(payload.message || '未知错误');
+          break;
+      }
+    });
+    return off;
+  }, [latestVersion]);
+
+  const handleCheck = () => {
+    setErrorMessage('');
+    window.electronAPI?.checkForUpdate?.()?.catch(() => {});
   };
 
-  const handleDownloadUpdate = () => {
-    // 模拟下载更新
-    setUpdateStatus('available');
-    setUpdateProgress(0);
-    
-    const interval = setInterval(() => {
-      setUpdateProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          return 100;
-        }
-        return prev + 10;
-      });
-    }, 300);
+  const handleDownload = () => {
+    setErrorMessage('');
+    window.electronAPI?.downloadUpdate?.()?.catch(() => {});
   };
+
+  const handleInstall = () => {
+    window.electronAPI?.installUpdate?.()?.catch(() => {});
+  };
+
+  const formatSpeed = (bps: number): string => {
+    if (!bps) return '0 B/s';
+    if (bps < 1024) return `${bps.toFixed(0)} B/s`;
+    if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
+    return `${(bps / 1024 / 1024).toFixed(1)} MB/s`;
+  };
+
+  const isBusy = status === 'checking' || status === 'downloading';
 
   return (
     <div className="h-screen flex flex-col">
@@ -88,17 +133,12 @@ export default function About() {
             </div>
             <h2 className="text-2xl font-bold text-white mb-2">Aldux Proxy</h2>
             <p className="text-gray-400 mb-4">安全、快速、稳定的代理服务</p>
-            
+
             <div className="glass rounded-xl p-4 inline-block">
               <div className="flex items-center gap-6">
                 <div className="text-center">
                   <p className="text-xs text-gray-500 mb-1">版本号</p>
-                  <p className="text-lg font-semibold text-white">{APP_VERSION}</p>
-                </div>
-                <div className="w-px h-10 bg-white/10" />
-                <div className="text-center">
-                  <p className="text-xs text-gray-500 mb-1">构建日期</p>
-                  <p className="text-lg font-semibold text-white">{APP_BUILD_DATE}</p>
+                  <p className="text-lg font-semibold text-white">{appVersion}</p>
                 </div>
               </div>
             </div>
@@ -114,70 +154,124 @@ export default function About() {
             </div>
 
             <div className="space-y-4">
-              {updateStatus === 'idle' && (
-                <p className="text-gray-400 text-sm">点击下方按钮检查是否有新版本可用</p>
-              )}
-
-              {updateStatus === 'checking' && (
-                <div className="flex items-center gap-3 text-yellow-400">
-                  <RefreshCw size={18} className="animate-spin" />
-                  <span className="text-sm">正在检查更新...</span>
+              {/* idle / 初始 */}
+              {status === 'idle' && (
+                <div>
+                  <p className="text-gray-400 text-sm mb-4">点击下方按钮检查是否有新版本可用</p>
+                  <button
+                    onClick={handleCheck}
+                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+                  >
+                    <RefreshCw size={16} />
+                    检查更新
+                  </button>
                 </div>
               )}
 
-              {updateStatus === 'latest' && (
-                <div className="flex items-center gap-3 text-green-400">
-                  <Check size={18} />
-                  <span className="text-sm">当前已是最新版本</span>
+              {/* checking */}
+              {status === 'checking' && (
+                <div className="flex items-center gap-3 p-4 bg-blue-500/10 border border-blue-500/30 rounded-xl">
+                  <RefreshCw size={18} className="text-blue-400 animate-spin" />
+                  <p className="text-blue-300 text-sm">正在检查更新...</p>
                 </div>
               )}
 
-              {updateStatus === 'available' && (
+              {/* not-available */}
+              {status === 'not-available' && (
+                <div className="flex items-start gap-3 p-4 bg-green-500/10 border border-green-500/30 rounded-xl">
+                  <CheckCircle size={18} className="text-green-400 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <p className="text-green-400 text-sm font-medium">当前已是最新版本</p>
+                    <p className="text-gray-400 text-xs mt-1">版本 v{appVersion}，暂无可用更新</p>
+                  </div>
+                  <button
+                    onClick={handleCheck}
+                    className="ml-auto text-xs text-gray-400 hover:text-white"
+                  >
+                    重新检查
+                  </button>
+                </div>
+              )}
+
+              {/* available */}
+              {status === 'available' && (
                 <div className="space-y-3">
-                  <div className="flex items-center gap-3 text-blue-400">
-                    <Download size={18} />
-                    <span className="text-sm">发现新版本，正在下载...</span>
+                  <div className="flex items-start gap-3 p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl">
+                    <Download size={18} className="text-yellow-400 mt-0.5 flex-shrink-0" />
+                    <div className="flex-1">
+                      <p className="text-yellow-400 text-sm font-medium">发现新版本 v{latestVersion}</p>
+                      {releaseNotes && (
+                        <p className="text-gray-400 text-xs mt-1 whitespace-pre-wrap">{releaseNotes}</p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleDownload}
+                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+                  >
+                    <Download size={16} />
+                    下载更新
+                  </button>
+                </div>
+              )}
+
+              {/* downloading */}
+              {status === 'downloading' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-sm text-gray-300">
+                    <span>正在下载 v{latestVersion}...</span>
+                    <span>{downloadPercent.toFixed(1)}%</span>
                   </div>
                   <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-blue-500 to-purple-600 rounded-full transition-all duration-300"
-                      style={{ width: `${updateProgress}%` }}
+                      className="h-full bg-gradient-to-r from-blue-500 to-purple-500 transition-all duration-200"
+                      style={{ width: `${downloadPercent}%` }}
                     />
                   </div>
-                  <p className="text-xs text-gray-400 text-right">{updateProgress}%</p>
+                  <div className="text-xs text-gray-500">{formatSpeed(downloadSpeed)}</div>
                 </div>
               )}
 
-              {updateStatus === 'error' && (
-                <div className="flex items-center gap-3 text-red-400">
-                  <AlertCircle size={18} />
-                  <span className="text-sm">检查更新失败，请稍后重试</span>
-                </div>
-              )}
-
-              <div className="flex gap-3">
-                <button
-                  onClick={handleCheckUpdate}
-                  disabled={checkingUpdate || updateStatus === 'available'}
-                  className="flex-1 py-3 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-xl transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-[1.02] active:scale-[0.98] flex items-center justify-center gap-2"
-                >
-                  {checkingUpdate ? (
-                    <RefreshCw size={18} className="animate-spin" />
-                  ) : (
-                    <RefreshCw size={18} />
-                  )}
-                  {checkingUpdate ? '检查中...' : '检查更新'}
-                </button>
-                {updateStatus === 'available' && (
+              {/* downloaded */}
+              {status === 'downloaded' && (
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3 p-4 bg-green-500/10 border border-green-500/30 rounded-xl">
+                    <CheckCircle size={18} className="text-green-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <p className="text-green-400 text-sm font-medium">更新 v{latestVersion} 下载完成</p>
+                      <p className="text-gray-400 text-xs mt-1">点击下方按钮立即安装并重启应用</p>
+                    </div>
+                  </div>
                   <button
-                    onClick={handleDownloadUpdate}
-                    className="py-3 px-4 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-semibold rounded-xl transition-all duration-300 transform hover:scale-[1.02] active:scale-[0.98] flex items-center gap-2"
+                    onClick={handleInstall}
+                    className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors"
                   >
-                    <Download size={18} />
-                    下载更新
+                    <RefreshCw size={16} />
+                    安装并重启
                   </button>
-                )}
-              </div>
+                </div>
+              )}
+
+              {/* error */}
+              {status === 'error' && (
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3 p-4 bg-red-500/10 border border-red-500/30 rounded-xl">
+                    <XCircle size={18} className="text-red-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <p className="text-red-400 text-sm font-medium">更新检查失败</p>
+                      <p className="text-gray-400 text-xs mt-1">{errorMessage}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleCheck}
+                    disabled={isBusy}
+                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
+                  >
+                    <RefreshCw size={16} />
+                    重试
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

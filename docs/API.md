@@ -20,7 +20,7 @@ POST /api/auth/login
 ```json
 {
   "username": "admin",
-  "password": "Admin@2024!Proxy",
+  "password": "<默认密码>",
   "verify_token": "abc123xyz..."
 }
 ```

@@ -1,0 +1,11 @@
+# 开发环境下的自动更新配置
+# electron-updater 在非打包模式下读取此文件
+# 打包后由 electron-builder 根据 package.json build.publish 生成 app-update.yml
+#
+# 使用方式：
+#   1. 将打包产物（安装包 + latest.yml / latest-mac.yml / latest-linux.yml）
+#      上传到一个静态文件服务器
+#   2. 修改下方 url 指向该服务器的更新目录
+#   3. 或将 UPDATE_SERVER_URL 环境变量设置为该地址
+provider: generic
+url: "https://aldux-proxy.com/updates"

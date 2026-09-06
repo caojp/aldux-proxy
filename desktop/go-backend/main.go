@@ -54,6 +54,10 @@ var (
 	currentServer   string
 	currentServerID string
 	currentToken    string
+
+	// SSE subscribers
+	sseClients   map[chan string]struct{}
+	sseClientsMu sync.Mutex
 )
 
 const maxLogs = 500
@@ -67,8 +71,6 @@ func maskToken(token string) string {
 
 func addLog(level, message string) {
 	logMutex.Lock()
-	defer logMutex.Unlock()
-
 	timestamp := time.Now().Format("2006-01-02 15:04:05")
 	logEntry := fmt.Sprintf("[%s] [%s] %s", timestamp, level, message)
 
@@ -76,6 +78,46 @@ func addLog(level, message string) {
 	if len(logBuffer) > maxLogs {
 		logBuffer = logBuffer[1:]
 	}
+	logMutex.Unlock()
+
+	// Broadcast log entry to all SSE subscribers
+	broadcastSSE(fmt.Sprintf(`event: log\ndata: {"level":"%s","message":"%s","timestamp":"%s"}\n\n`,
+		level, escapeJSONString(message), timestamp))
+}
+
+// escapeJSONString escapes a string for safe embedding inside a JSON string value.
+func escapeJSONString(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "\"", "\\\"")
+	s = strings.ReplaceAll(s, "\n", "\\n")
+	s = strings.ReplaceAll(s, "\r", "\\r")
+	s = strings.ReplaceAll(s, "\t", "\\t")
+	return s
+}
+
+// broadcastSSE sends an SSE-formatted message to all connected subscribers.
+func broadcastSSE(data string) {
+	sseClientsMu.Lock()
+	defer sseClientsMu.Unlock()
+	for ch := range sseClients {
+		select {
+		case ch <- data:
+		default:
+			// Drop message if client buffer is full (slow consumer)
+		}
+	}
+}
+
+// broadcastStatus pushes the current connection status to all SSE subscribers.
+func broadcastStatus() {
+	clientMutex.Lock()
+	connected := isConnected
+	server := currentServer
+	clientMutex.Unlock()
+
+	payload := fmt.Sprintf(`event: status\ndata: {"connected":%v,"serverName":"%s"}\n\n`,
+		connected, escapeJSONString(server))
+	broadcastSSE(payload)
 }
 
 func setCORSHeaders(w http.ResponseWriter) {
@@ -95,12 +137,16 @@ func main() {
 		addr = ":" + addr
 	}
 
+	// Initialize SSE subscriber map
+	sseClients = make(map[chan string]struct{})
+
 	http.HandleFunc("/api/connect", handleConnect)
 	http.HandleFunc("/api/disconnect", handleDisconnect)
 	http.HandleFunc("/api/status", handleStatus)
 	http.HandleFunc("/api/logs", handleLogs)
 	http.HandleFunc("/api/logs/clear", handleClearLogs)
 	http.HandleFunc("/api/token", handleToken)
+	http.HandleFunc("/api/events", handleSSE)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		setCORSHeaders(w)
@@ -324,6 +370,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 							currentServer = req.ServerName
 							currentServerID = req.ServerId
 							clientMutex.Unlock()
+							broadcastStatus()
 
 						} else {
 							// Ports not ready → treat as hard failure, kill the half-started
@@ -401,6 +448,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		currentServerID = ""
 		clientCmd = nil
 		clientMutex.Unlock()
+		broadcastStatus()
 		addLog("INFO", "Client process exited")
 	}()
 
@@ -507,6 +555,7 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	// handleConnect will clean up isConnected/clientCmd when the killed
 	// process exits.
 
+	broadcastStatus()
 	addLog("INFO", "Client disconnected successfully")
 	json.NewEncoder(w).Encode(ConnectResponse{
 		Success: true,
@@ -570,6 +619,73 @@ func handleClearLogs(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]bool{"success": true})
+}
+
+// handleSSE implements Server-Sent Events streaming of connection status
+// and log entries.  Clients connect via GET /api/events and receive
+// "event: status" / "event: log" frames in real time.
+func handleSSE(w http.ResponseWriter, r *http.Request) {
+	setCORSHeaders(w)
+
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	// Set SSE headers
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	// Register subscriber channel (buffered to avoid dropping on slow consumers)
+	msgCh := make(chan string, 64)
+	sseClientsMu.Lock()
+	sseClients[msgCh] = struct{}{}
+	sseClientsMu.Unlock()
+
+	// Send initial status snapshot so the UI renders immediately on connect.
+	clientMutex.Lock()
+	connected := isConnected
+	server := currentServer
+	clientMutex.Unlock()
+	fmt.Fprintf(w, "event: status\ndata: {\"connected\":%v,\"serverName\":\"%s\"}\n\n",
+		connected, escapeJSONString(server))
+	flusher.Flush()
+
+	// Keep the connection alive with periodic heartbeats (browsers may
+	// close idle SSE connections after ~30-60s).
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	defer func() {
+		sseClientsMu.Lock()
+		delete(sseClients, msgCh)
+		sseClientsMu.Unlock()
+		close(msgCh)
+	}()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case msg, ok := <-msgCh:
+			if !ok {
+				return
+			}
+			fmt.Fprint(w, msg)
+			flusher.Flush()
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 func extractBearerToken(r *http.Request) string {

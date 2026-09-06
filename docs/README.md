@@ -107,55 +107,62 @@ Aldux-Proxy 是一款高性能、安全可靠的代理服务器解决方案，�
 
 ```
 aldux-proxy/
-├── internal/
-│   ├── admin/            # Web 管理面板
-│   │   ├── handler/      # HTTP 处理器层
-│   │   │   ├── auth.go      # 认证相关（登录、Token验证、登出）
-│   │   │   ├── dashboard.go # 仪表盘相关（统计、在线用户）
-│   │   │   └── user.go      # 用户管理相关（增删改查）
-│   │   ├── manager/      # 业务逻辑层
-│   │   │   ├── panel.go     # AdminPanel（用户管理、JWT、防暴力破解）
-│   │   │   ├── stats.go     # 统计管理（在线用户、流量）
-│   │   │   └── logger.go    # 日志管理（连接日志）
-│   │   ├── model/        # 数据模型层
-│   │   │   └── models.go    # 所有结构体定义
-│   │   ├── static/       # 前端静态文件
-│   │   │   ├── app.js       # 主入口
-│   │   │   ├── auth.js      # 认证模块
-│   │   │   ├── dashboard.js # 仪表盘模块
-│   │   │   ├── users.js     # 用户管理模块
-│   │   │   ├── online.js    # 在线用户模块
-│   │   │   ├── logs.js      # 日志管理模块
-│   │   │   ├── ui.js        # UI组件模块
-│   │   │   └── utils.js     # 工具函数
-│   │   └── server.go     # HTTP 服务器入口
-│   ├── client/           # 客户端核心
-│   │   └── main.go       # SOCKS5/HTTP 代理
-│   ├── security/         # 安全模块
-│   │   ├── security.go   # ACL、限流、配额
-│   │   ├── relay.go      # 负载均衡
-│   │   ├── acme.go       # ACME 证书
-│   │   └── killswitch.go # Kill Switch
-│   └── server/           # 服务端核心
-│       └── main.go       # WebSocket 服务器
-├── pkg/
-│   ├── auth/             # 认证模块
-│   │   └── auth.go       # bcrypt、JWT、AuthFrame
-│   ├── mux/              # 多路复用封装
-│   │   └── mux.go        # smux 封装
-│   ├── proxy/            # 代理协议
-│   │   ├── socks5.go     # SOCKS5 协议
-│   │   └── http.go       # HTTP 代理
-│   └── tunnel/           # 加密隧道
-│       ├── tunnel.go     # WebSocket 连接
-│       ├── secure.go     # 加密读写
-│       └── obfuscation.go # 协议伪装
-└── docs/                 # 文档
-    ├── README.md        # 本文档
-    ├── API.md           # API 文档
-    ├── PROTOCOL.md      # 协议文档
-    ├── ARCHITECTURE-v2.md  # 架构文档
-    └── notes/           # 设计笔记
+├── manager/                    # 管理节点（用户/节点/认证/统计）
+│   ├── cmd/
+│   │   ├── main.go             # Manager 入口
+│   │   └── initdb/             # 数据库初始化工具
+│   └── internal/
+│       ├── api/                # HTTP API 处理器（handler.go）
+│       ├── grpc/               # gRPC 服务端（节点注册/心跳）
+│       ├── model/              # 数据模型（models.go）
+│       ├── repository/         # 数据仓库层
+│       └── service/            # 业务逻辑层（auth/user/node/metrics/audit/security/session/totp）
+├── node/                       # 代理节点（WebSocket 代理服务）
+│   ├── cmd/main.go
+│   └── internal/
+│       ├── config/             # 配置加载
+│       ├── logger/             # 日志
+│       ├── manager/            # Manager gRPC 客户端
+│       ├── proxy/              # SOCKS5/HTTP 代理处理器
+│       ├── server/             # WebSocket 服务器
+│       └── session/            # 会话管理
+├── client/                     # CLI 客户端核心
+│   ├── cmd/cli/main.go
+│   └── internal/
+│       ├── config/             # 配置加载
+│       ├── connection/         # 连接管理
+│       └── manager/            # Manager API 客户端
+├── desktop/                    # Electron 桌面客户端
+│   ├── main/                   # Electron 主进程（index.ts / preload.ts）
+│   ├── renderer/               # React 渲染进程（pages/store/utils）
+│   ├── go-backend/             # 本地 Go 后端（代理连接 + SSE）
+│   └── scripts/                # 图标生成等工具
+├── web-admin/                  # Web 管理面板（React + TypeScript）
+├── mobile/                     # 移动端（Flutter + Go core）
+├── pkg/                        # 公共库
+│   ├── auth/                   # JWT + bcrypt + TOTP 认证
+│   ├── config/                 # 配置加载
+│   ├── crypto/                 # 加密工具（AES-GCM / ChaCha20 / KDF）
+│   ├── kex/                    # 密钥交换（X25519 / Ed25519）
+│   ├── logger/                 # 日志
+│   ├── mux/                    # smux 多路复用封装
+│   ├── proto/                  # gRPC 协议定义（node.proto）
+│   ├── proxy/                  # SOCKS5 / HTTP 代理协议 + 服务选择器
+│   ├── security/               # ACL / 限流 / 配额 / 证书固定
+│   ├── tunnel/                 # WebSocket 加密隧道 + 混淆 + 密钥轮换
+│   └── utils/                  # 通用工具（限流 / 邮件 / 滑块验证码）
+├── configs/                    # 配置文件（manager/node/client.yaml）
+├── deploy/                     # 部署脚本（systemd / 证书生成 / 安装脚本）
+├── docker/                     # Docker 构建文件 + MySQL 初始化
+├── scripts/                    # 构建/初始化脚本
+├── certs/                      # TLS 证书
+└── docs/                       # 文档
+    ├── README.md               # 本文档
+    ├── API.md                  # API 文档
+    ├── PROTOCOL.md             # 协议文档
+    ├── FEATURES.md             # 功能清单
+    ├── ARCHITECTURE-v2.md      # 架构文档
+    └── notes/                  # 设计笔记
 ```
 
 ---
@@ -226,7 +233,7 @@ set CGO_ENABLED=0
 cd d:\project\GoLandProjects\src\aldux-proxy
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./internal/client
+go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
 
 # 验证编译结果
 ls dist/aldux-proxy-client.exe
@@ -244,7 +251,7 @@ $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
 
 # 编译 Linux 服务端
-go build -o dist/aldux-proxy-server ./internal/server
+go build -o dist/aldux-proxy-server ./node/cmd
 
 # 恢复 Windows 编译环境
 $env:GOOS = "windows"
@@ -262,13 +269,13 @@ ls dist/aldux-proxy-server
 cd d:\project\GoLandProjects\src\aldux-proxy
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./internal/client
+go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
 
 # 编译 Linux 服务端
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
-go build -o dist/aldux-proxy-server ./internal/server
+go build -o dist/aldux-proxy-server ./node/cmd
 
 # 恢复环境
 $env:GOOS = "windows"
@@ -287,10 +294,10 @@ ls dist/
 cd /path/to/aldux-proxy
 
 # 编译 Linux 服务端
-go build -o dist/aldux-proxy-server ./internal/server
+go build -o dist/aldux-proxy-server ./node/cmd
 
 # 编译 Linux 客户端（可选）
-go build -o dist/aldux-proxy-client ./internal/client
+go build -o dist/aldux-proxy-client ./client/cmd/cli
 ```
 
 ##### 在 Linux 上交叉编译 Windows 客户端
@@ -306,7 +313,7 @@ export CGO_ENABLED=1
 export CC=x86_64-w64-mingw32-gcc
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./internal/client
+go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
 
 # 恢复环境
 unset GOOS GOARCH CGO_ENABLED CC
@@ -523,7 +530,7 @@ http://your-server.com:9090
 
 # 默认账号
 用户名：admin
-密码：Admin@2024!Proxy
+密码：<默认密码>
 ```
 
 ---
@@ -556,7 +563,7 @@ admin:
   enabled: true
   listen: :9090
   username: admin
-  password: admin123
+  password: <默认密码>
 
 logging:
   level: info
@@ -1219,11 +1226,11 @@ obfuscation:
   protocol_mimic: "web"
 ```
 
-### 5.16 Web 管理面板 (internal/admin)
+### 5.16 Web 管理面板 (web-admin)
 
 访问地址: `http://127.0.0.1:9090`
 
-默认管理员账号: `admin` / `Admin@2024!Proxy`
+默认管理员账号: `admin` / `<默认密码>`
 
 #### 5.16.1 功能特性
 
@@ -1261,7 +1268,7 @@ obfuscation:
 
 ```
 POST /api/auth/login
-Request:  {"username": "admin", "password": "admin123"}
+Request:  {"username": "admin", "password": "<默认密码>"}
 Response: {"token": "eyJhbGciOiJIUzI1NiIs..."}
 
 POST /api/auth/logout
@@ -1476,7 +1483,7 @@ log.TargetHMAC = HashTarget("google.com:443")
 FROM golang:1.21-alpine AS builder
 WORKDIR /app
 COPY . .
-RUN go build -o server ./internal/server
+RUN go build -o server ./node/cmd
 
 FROM alpine:latest
 RUN apk add --no-cache ca-certificates

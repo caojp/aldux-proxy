@@ -108,6 +108,12 @@ function localApiUrl(port: number): string {
   return `http://127.0.0.1:${port}/api`;
 }
 
+// SSE events endpoint URL (real-time status + log streaming)
+export async function getEventsUrl(): Promise<string> {
+  const port = await getBackendPort();
+  return `http://127.0.0.1:${port}/api/events`;
+}
+
 // Synchronous accessor for code paths that already hold the port (best-effort)
 function getLocalApiUrlSync(): string {
   const fromStore = useAppStore.getState().config.backendPort;

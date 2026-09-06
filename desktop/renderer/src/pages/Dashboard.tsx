@@ -26,7 +26,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useAppStore } from '../store';
-import { connectProxy, disconnectProxy, getConnectionStatus, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken, checkTokenValid, cancelConnectRequest } from '../utils/api';
+import { connectProxy, disconnectProxy, getLogs, clearLogsAPI, fetchDashboardData, getRefreshedToken, checkTokenValid, cancelConnectRequest, getEventsUrl, getUserPreferences } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
 import { ServerInfo } from '../types';
 import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
@@ -152,6 +152,64 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn]);
 
+  // 加载用户偏好设置（首选节点、自动连接等），并应用到本地配置
+  useEffect(() => {
+    if (!isLoggedIn || !dashboardFetched) return;
+
+    const loadPreferences = async () => {
+      const nodeApiUrl = config.nodeApiUrl || config.managerApiUrl;
+      if (!nodeApiUrl) return;
+
+      try {
+        const result = await getUserPreferences(nodeApiUrl);
+        if (result.success && result.data) {
+          const updates: Record<string, unknown> = {
+            rememberPassword: result.data.remember_password,
+            autoLogin: result.data.auto_login,
+            autoConnect: result.data.auto_connect,
+          };
+          if (result.data.preferred_node) {
+            updates.selectedServer = result.data.preferred_node;
+          }
+          updateConfig(updates);
+        }
+      } catch (err) {
+        console.warn('Load preferences failed:', err);
+      }
+    };
+
+    loadPreferences();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn, dashboardFetched]);
+
+  // 自动连接：当偏好设置已加载、节点列表就绪、且启用了自动连接时，
+  // 自动连接到首选节点（或第一个可用节点）
+  useEffect(() => {
+    if (!config.autoConnect) return;
+    if (!isLoggedIn || !dashboardFetched) return;
+    if (serversArray.length === 0) return;
+    if (connection.connected || connection.connecting) return;
+
+    // 等待 preferred node 被应用到 selectedServer
+    const target = config.selectedServer
+      ? serversArray.find((s) => s.id === config.selectedServer)
+      : serversArray[0];
+    if (!target) return;
+
+    setSelectedServer(target);
+
+    const timer = setTimeout(() => {
+      // 二次确认状态，避免竞态
+      const state = useAppStore.getState();
+      if (state.connection.connected || state.connection.connecting) return;
+      addLog('info', `自动连接到节点: ${target.name}`);
+      handleConnect(target);
+    }, 800);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.autoConnect, config.selectedServer, serversArray, dashboardFetched, isLoggedIn]);
+
   useEffect(() => {
     console.log('Dashboard user changed:', user);
     if (!user) {
@@ -250,25 +308,68 @@ export default function Dashboard() {
     }
   }, [connection.connected, connection.currentServer, connection.errorMessage]);
 
+  // SSE real-time push: replaces the old 2s polling loop.
+  // Connects to GET /api/events and listens for 'status' and 'log' events.
   useEffect(() => {
-    const interval = setInterval(async () => {
-      try {
-        const status = await getConnectionStatus();
-        const logData = await getLogs();
-        
-        setLocalLogs(logData.logs);
-        
-        if (status.connected && !connection.connected) {
-          connectionSuccess();
-        } else if (!status.connected && connection.connected) {
-          disconnectionSuccess();
-        }
-      } catch (err) {
-        console.error('Polling error:', err);
-      }
-    }, 2000);
+    let eventSource: EventSource | null = null;
+    let cancelled = false;
 
-    return () => clearInterval(interval);
+    const connectSSE = async () => {
+      try {
+        const url = await getEventsUrl();
+        if (cancelled) return;
+
+        // Fetch the existing log buffer once on connect so the UI shows
+        // historical logs immediately (SSE only pushes *new* entries).
+        try {
+          const logData = await getLogs();
+          if (!cancelled) setLocalLogs(logData.logs);
+        } catch (e) {
+          console.warn('[SSE] initial log fetch failed:', e);
+        }
+
+        eventSource = new EventSource(url);
+
+        eventSource.addEventListener('status', (e: MessageEvent) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (data.connected && !connection.connected) {
+              connectionSuccess();
+            } else if (!data.connected && connection.connected) {
+              disconnectionSuccess();
+            }
+          } catch (err) {
+            console.error('[SSE] status parse error:', err);
+          }
+        });
+
+        eventSource.addEventListener('log', (e: MessageEvent) => {
+          try {
+            const data = JSON.parse(e.data);
+            const entry = `[${data.timestamp}] [${data.level}] ${data.message}`;
+            setLocalLogs((prev) => [...prev, entry].slice(-500));
+          } catch (err) {
+            console.error('[SSE] log parse error:', err);
+          }
+        });
+
+        eventSource.onerror = () => {
+          console.warn('[SSE] connection error, will retry automatically by browser');
+        };
+      } catch (err) {
+        console.error('[SSE] failed to connect:', err);
+      }
+    };
+
+    connectSSE();
+
+    return () => {
+      cancelled = true;
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+    };
   }, [connection.connected, connection.connecting, connectionSuccess, disconnectionSuccess]);
 
   useEffect(() => {
@@ -351,8 +452,9 @@ export default function Dashboard() {
     await rollbackConnecting('用户手动取消', { userCancel: true });
   };
 
-  const handleConnect = async () => {
-    if (!selectedServer || !user) {
+  const handleConnect = async (serverOverride?: ServerInfo) => {
+    const target = serverOverride || selectedServer;
+    if (!target || !user) {
       addLog('error', '请先选择服务器节点');
       return;
     }
@@ -360,7 +462,7 @@ export default function Dashboard() {
     clearConnectionError();
 
     console.log('handleConnect started:', { 
-      server: selectedServer.name, 
+      server: target.name, 
       config: { 
         socksPort: config.socksPort, 
         httpPort: config.httpPort,
@@ -390,8 +492,8 @@ export default function Dashboard() {
       }
     }
 
-    startConnecting(selectedServer);
-    addLog('info', `正在连接到服务器: ${selectedServer.name}...`);
+    startConnecting(target);
+    addLog('info', `正在连接到服务器: ${target.name}...`);
 
     // 30s UI timeout: if the connect call hasn't returned in 30 seconds, force
     // a rollback. axios also has a 35s hard timeout so worst-case the user
@@ -407,11 +509,11 @@ export default function Dashboard() {
 
     try {
       const result = await connectProxy({
-        serverId: selectedServer.id,
-        serverName: selectedServer.name,
-        serverAddress: selectedServer.address,
-        serverPort: selectedServer.port,
-        serverWsPath: selectedServer.wsPath,
+        serverId: target.id,
+        serverName: target.name,
+        serverAddress: target.address,
+        serverPort: target.port,
+        serverWsPath: target.wsPath,
         nodeApiUrl: config.nodeApiUrl,
         managerApiUrl: config.managerApiUrl,
         socksPort: config.socksPort,
@@ -428,9 +530,9 @@ export default function Dashboard() {
       console.log('connectProxy result:', result);
 
       if (result.success) {
-        addLog('info', `成功连接到: ${selectedServer.name}`);
+        addLog('info', `成功连接到: ${target.name}`);
         connectionSuccess();
-        updateConfig({ selectedServer: selectedServer.id });
+        updateConfig({ selectedServer: target.id });
         
         try {
           const tokenResult = await getRefreshedToken();
@@ -839,7 +941,7 @@ export default function Dashboard() {
               </div>
             ) : (
               <button
-                onClick={connection.connected ? handleDisconnect : handleConnect}
+                onClick={connection.connected ? handleDisconnect : () => handleConnect()}
                 disabled={connection.disconnecting || !selectedServer}
                 className={`w-full py-4 rounded-xl font-semibold transition-all duration-300 flex items-center justify-center gap-2 ${
                   connection.connected

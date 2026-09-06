@@ -5,6 +5,7 @@ import os from 'os';
 import fs from 'fs';
 import net from 'net';
 import { promisify } from 'util';
+import { initAutoUpdater } from './auto-updater';
 
 const execAsync = promisify(exec);
 
@@ -512,6 +513,9 @@ app.whenReady().then(async () => {
   if (backendStarted) {
     console.log('[App] Backend ready, creating window...');
     createWindow();
+    if (mainWindow) {
+      initAutoUpdater(mainWindow);
+    }
   } else {
     console.error('[App] Failed to start backend, exiting...');
     setTimeout(() => {

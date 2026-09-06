@@ -101,14 +101,9 @@ def generate_icons(source_path, output_dir, watermark_rect=None, use_inpaint=Tru
     # 4. 安装包/EXE 图标：多尺寸 ICO
     # 准备多种尺寸
     sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
-    ico_images = []
-    for size in sizes:
-        resized = source_img.resize(size, Image.Resampling.LANCZOS)
-        ico_images.append(resized)
-    # 保存为 ICO（Pillow 支持多尺寸 ICO）
+    # Pillow 会自动将源图缩放到 sizes 中的每个尺寸并嵌入同一个 ICO
     ico_path = os.path.join(output_dir, 'icon.ico')
-    # 注意：Pillow 保存 ICO 时，需将所有尺寸放入一个列表
-    ico_images[0].save(ico_path, format='ICO', sizes=[(w, h) for w, h in sizes], append_images=ico_images[1:])
+    source_img.save(ico_path, format='ICO', sizes=sizes)
     print(f"生成 icon.ico (包含尺寸: {sizes})")
 
     # 清理临时文件

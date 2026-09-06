@@ -13,13 +13,14 @@
     "preview": "vite preview",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "npm run build:renderer && npm run build:main && cross-env ELECTRON_BUILDER_CACHE=./.electron-builder-cache electron-builder",
-    "build:win": "./build.sh win",
-    "build:mac": "./build.sh mac",
-    "build:linux": "./build.sh linux",
-    "build:all": "./build.sh all"
+    "build:win": "./scripts/build.sh win",
+    "build:mac": "./scripts/build.sh mac",
+    "build:linux": "./scripts/build.sh linux",
+    "build:all": "./scripts/build.sh all"
   },
   "dependencies": {
     "axios": "^1.6.2",
+    "electron-updater": "^6.8.9",
     "lucide-react": "^0.294.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -47,14 +48,36 @@
     "directories": {
       "output": "release"
     },
+    "publish": {
+      "provider": "generic",
+      "url": "${env:UPDATE_SERVER_URL}"
+    },
     "extraMetadata": {
       "main": "index.js"
     },
     "files": [
       "package.json",
-      { "from": "dist/main", "to": ".", "filter": ["**/*"] },
-      { "from": "dist/renderer", "to": ".", "filter": ["**/*"] },
-      { "from": "renderer/public", "to": ".", "filter": ["**/*"] }
+      {
+        "from": "dist/main",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "dist/renderer",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "renderer/public",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "win": {
       "target": "nsis",

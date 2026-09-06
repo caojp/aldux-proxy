@@ -1,32 +1,69 @@
 #!/usr/bin/env bash
 # Aldux Proxy Desktop — 跨平台构建脚本
 # 用法:
-#   ./build.sh mac      # 构建 macOS DMG
-#   ./build.sh win      # 构建 Windows NSIS 安装包
-#   ./build.sh linux    # 构建 Linux AppImage
-#   ./build.sh all      # 构建全部平台
+#   ./scripts/build.sh --help
+#   ./scripts/build.sh mac      # 构建 macOS DMG
+#   ./scripts/build.sh win      # 构建 Windows NSIS 安装包
+#   ./scripts/build.sh linux    # 构建 Linux AppImage
+#   ./scripts/build.sh all      # 构建全部平台
 set -euo pipefail
 
-cd "$(dirname "$0")"
+# ─── 定位 desktop 目录 ───
+# 脚本位于 desktop/scripts/，需切到 desktop/ 作为工作目录
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DESKTOP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$DESKTOP_DIR"
 
-# ─── 参数解析 ───
+# ─── 帮助函数 ───
+usage() {
+  cat <<EOF
+用法: $(basename "$0") <目标> [选项]
+
+目标:
+  mac     构建 macOS DMG
+  win     构建 Windows NSIS 安装包
+  linux   构建 Linux AppImage
+  all     构建全部平台 (mac + win + linux)
+
+选项:
+  -h, --help, help   显示本帮助并退出
+
+示例:
+  $(basename "$0") mac
+  $(basename "$0") all
+EOF
+}
+
+# ─── 参数解析（最先执行：任何非法参数立即退出，不做任何构建）───
 TARGET="${1:-}"
-if [[ -z "$TARGET" ]]; then
-  echo "用法: $0 <mac|win|linux|all>"
-  echo "  mac   — 构建 macOS DMG"
-  echo "  win   — 构建 Windows NSIS 安装包"
-  echo "  linux — 构建 Linux AppImage"
-  echo "  all   — 构建全部平台"
-  exit 1
-fi
+
+case "$TARGET" in
+  -h|--help|help|"")
+    usage
+    [[ -z "$TARGET" ]] && exit 1 || exit 0
+    ;;
+  mac|win|linux|all)
+    # 合法目标，继续
+    ;;
+  *)
+    echo "[ERROR] 未知目标: '$TARGET'" >&2
+    echo "" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
 
 # ─── 依赖检查 ───
+if [[ ! -d node_modules ]]; then
+  echo "[ERROR] 缺少 npm 依赖，请先在 desktop/ 目录运行: npm install" >&2
+  exit 1
+fi
 if [[ ! -x node_modules/.bin/electron-builder ]]; then
-  echo "[ERROR] 缺少 npm 依赖，请先运行: npm install" >&2
+  echo "[ERROR] 缺少 electron-builder，请先运行: npm install" >&2
   exit 1
 fi
 if ! command -v go >/dev/null 2>&1; then
-  echo "[ERROR] 需要 Go 工具链" >&2
+  echo "[ERROR] 需要 Go 工具链 (>= 1.21)" >&2
   exit 1
 fi
 
@@ -39,33 +76,35 @@ export ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL="${ELECTRON_BUILDER_BINAR
 unset NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR 2>/dev/null || true
 unset npm_config_electron_builder_binaries_custom_dir 2>/dev/null || true
 
+# ─── 自动更新发布地址 ───
+# electron-builder 需要在构建时解析 publish.url，未设置则用占位默认值。
+# 实际发布时通过环境变量覆盖: export UPDATE_SERVER_URL="https://your-server/updates"
+export UPDATE_SERVER_URL="${UPDATE_SERVER_URL:-https://aldux-proxy.com/updates}"
+
 # ─── 清理旧产物 ───
+echo "[1/3] 清理旧产物..."
 rm -rf dist release
 rm -f aldux-proxy-backend aldux-proxy-client
 rm -f aldux-proxy-backend.exe aldux-proxy-client.exe
 
 # ─── 构建前端 (renderer + main process) ───
-echo "[1] 构建前端 (renderer + main process)..."
+echo "[2/3] 构建前端 (renderer + main process)..."
 npm run build:renderer
 npm run build:main
 
 # ─── 平台配置 ───
-# 每个平台需要: GOOS/GOARCH、二进制后缀、electron-builder flag
 declare -a PLATFORMS=()
-
 case "$TARGET" in
-  mac)   PLATFORMS=("mac")   ;;
-  win)   PLATFORMS=("win")   ;;
+  mac)   PLATFORMS=("mac") ;;
+  win)   PLATFORMS=("win") ;;
   linux) PLATFORMS=("linux") ;;
   all)   PLATFORMS=("mac" "win" "linux") ;;
-  *)
-    echo "[ERROR] 未知目标: $TARGET (可选: mac, win, linux, all)" >&2
-    exit 1
-    ;;
 esac
 
 TOTAL=${#PLATFORMS[@]}
 STEP=0
+
+echo "[3/3] 打包平台: ${PLATFORMS[*]}"
 
 for PLATFORM in "${PLATFORMS[@]}"; do
   STEP=$((STEP + 1))
@@ -114,6 +153,6 @@ rm -f aldux-proxy-backend.exe aldux-proxy-client.exe
 # ─── 汇总 ───
 echo ""
 echo "=========================================="
-echo "  构建完成！产物目录: $PWD/release"
+echo "  构建完成！产物目录: $DESKTOP_DIR/release"
 echo "=========================================="
 ls -lh release/ 2>/dev/null | grep -v '^total' | grep -v '^d' || echo "  (无文件)"
