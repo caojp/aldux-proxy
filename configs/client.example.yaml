@@ -18,4 +18,5 @@ tls:
 
 connection:
   selected_node_id: ""
-  auto_reconnect: true
+  # 注意：Go CLI 尚未实现断线自动重连，因此这里不再提供 auto_reconnect 选项。
+  # 桌面端的同名开关位于设置页（渲染层 autoReconnectOnWake），与此文件无关。
