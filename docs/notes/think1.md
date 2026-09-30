@@ -187,12 +187,12 @@ aldux-proxy/
 
 **代码位置**：[http.go](file:///d:/project/GoLandProjects/src/aldux-proxy/pkg/proxy/http.go)
 
-#### DNS 代理
+#### DNS 代理（未实现）
 - **DNS 查询拦截**：透明 DNS 代理
 - **缓存机制**：DNS 响应缓存
 - **DNS over HTTPS**：支持 DoH 加密 DNS
 
-**代码位置**：[dns.go](file:///d:/project/GoLandProjects/src/aldux-proxy/pkg/proxy/dns.go)
+> 原 `pkg/proxy/dns.go` 因全仓库零引用（无生产调用方、无测试）已于代码整洁化中删除，本节仅保留设计意图。
 
 ### 4.2 安全加密功能
 
@@ -257,7 +257,8 @@ aldux-proxy/
 
 **代码位置**：
 - [obfuscation.go](file:///d:/project/GoLandProjects/src/aldux-proxy/pkg/tunnel/obfuscation.go)
-- [advanced_obfuscation.go](file:///d:/project/GoLandProjects/src/aldux-proxy/pkg/tunnel/advanced_obfuscation.go)
+
+> 「高级混淆」（`advanced_obfuscation.go`）因全仓库零引用已于代码整洁化中删除，上述基础混淆仍然生效。
 
 #### 多路复用
 - **smux 协议**：单 TCP 连接承载多数据流

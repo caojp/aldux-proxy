@@ -1188,17 +1188,14 @@ rotationManager.Start()
 | `min_rotation_interval` | 5 | 最小轮换间隔（分钟） |
 | `max_rotation_interval` | 120 | 最大轮换间隔（分钟） |
 
-### 5.15 增强流量混淆
+### 5.15 增强流量混淆（规划中，尚未实现）
 
-支持多种协议伪装，模拟真实应用流量特征：
+> ⚠️ **本节描述的特性当前未实现。** 基础协议伪装见 [5.2 协议伪装](#52-协议伪装-pkgtunnelobfuscationgo)，
+> 那是实际生效的部分。下面的「高级混淆器」曾存在于 `pkg/tunnel/advanced_obfuscation.go`，
+> 因全仓库零引用（无生产调用方、无测试）已于代码整洁化中删除。
+> 下表保留为设计规格，供后续实现时参考。
 
-```go
-// 创建高级混淆器（高等级，模拟 Web 流量）
-obfuscator := NewAdvancedObfuscator(ObfuscationLevelHigh, "web")
-
-// 混淆数据
-obfuscatedData, _ := obfuscator.ObfuscateData(rawData)
-```
+设计目标是支持多种协议伪装，模拟真实应用流量特征：
 
 **混淆等级**
 
@@ -1217,13 +1214,15 @@ obfuscatedData, _ := obfuscator.ObfuscateData(rawData)
 | `chat` | 小包，低频 | 即时通讯 |
 | `game` | 小包，高频 | 游戏流量 |
 
-**配置示例**
+**配置示例（规划中，当前无效）**
+
+当前配置结构体只识别 `obfuscation.enable`，下面这两项尚无对应字段：
 
 ```yaml
 obfuscation:
   enable: true
-  level: 3
-  protocol_mimic: "web"
+  level: 3            # 尚未实现
+  protocol_mimic: "web"   # 尚未实现
 ```
 
 ### 5.16 Web 管理面板 (web-admin)
