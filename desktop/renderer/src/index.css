@@ -1,8 +1,170 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* ==========================================================================
+   设计 token —— 亮色为默认，深色跟随系统 / 手动覆盖
+   颜色以 "R G B" 三元组存储，便于 Tailwind 使用 /<alpha-value> 透明度修饰符
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --bg-app: 244 246 250;
+  --bg-surface: 255 255 255;
+  --bg-elevated: 255 255 255;
+  --bg-inset: 241 244 249;
+  --bg-hover: 238 242 248;
+
+  --fg-primary: 15 23 42;
+  --fg-secondary: 78 91 113;
+  --fg-tertiary: 145 158 178;
+  --fg-inverse: 255 255 255;
+
+  --border-subtle: 232 236 243;
+  --border-default: 213 220 231;
+  --border-strong: 168 179 196;
+
+  --brand: 37 99 235;
+  --brand-hover: 29 78 216;
+  --brand-soft: 226 236 254;
+  --brand-fg: 255 255 255;
+
+  --ok: 22 163 74;
+  --warn: 202 113 4;
+  --danger: 220 38 38;
+  --info: 37 99 235;
+
+  --shadow: 15 23 42;
+
+  /* 卡片顶部内高光（深色下才有意义，浅色设为全透明） */
+  --card-top-highlight: rgba(255, 255, 255, 0);
+  /* 页面氛围光：让大面积背景不再是死板的纯色 */
+  --bg-atmosphere:
+    radial-gradient(1100px 520px at 8% -12%, rgb(37 99 235 / 0.07), transparent 62%),
+    radial-gradient(900px 460px at 102% 4%, rgb(139 92 246 / 0.06), transparent 58%);
+  /* 登录页左侧品牌面板 */
+  --brand-panel: linear-gradient(158deg, #e8f0fe 0%, #f3f8ff 55%, #ffffff 100%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    /* 比原来的 #0E111B 提亮一档：不再是"纯黑"，但仍保持沉稳 */
+    --bg-app: 26 29 39;
+    --bg-surface: 35 39 52;
+    --bg-elevated: 44 49 64;
+    --bg-inset: 47 53 69;
+    --bg-hover: 55 62 80;
+
+    --fg-primary: 236 239 247;
+    --fg-secondary: 167 177 196;
+    --fg-tertiary: 124 135 157;
+    --fg-inverse: 17 21 30;
+
+    --border-subtle: 51 58 74;
+    --border-default: 70 79 99;
+    --border-strong: 106 117 143;
+
+    --brand: 96 165 250;
+    --brand-hover: 147 197 253;
+    --brand-soft: 40 60 106;
+    --brand-fg: 10 18 34;
+
+    --ok: 52 211 153;
+    --warn: 251 191 36;
+    --danger: 248 113 113;
+    --info: 96 165 250;
+
+    --shadow: 0 0 0;
+
+    --card-top-highlight: rgba(255, 255, 255, 0.06);
+    --bg-atmosphere:
+      radial-gradient(1100px 520px at 8% -12%, rgb(96 165 250 / 0.15), transparent 62%),
+      radial-gradient(900px 460px at 102% 4%, rgb(167 139 250 / 0.12), transparent 58%);
+    --brand-panel: linear-gradient(158deg, #2c3d61 0%, #242c41 52%, #222632 100%);
+  }
+}
+
+/* 手动覆盖：必须放在媒体查询之后，同优先级时后者生效 */
+html[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-app: 244 246 250;
+  --bg-surface: 255 255 255;
+  --bg-elevated: 255 255 255;
+  --bg-inset: 241 244 249;
+  --bg-hover: 238 242 248;
+
+  --fg-primary: 15 23 42;
+  --fg-secondary: 78 91 113;
+  --fg-tertiary: 145 158 178;
+  --fg-inverse: 255 255 255;
+
+  --border-subtle: 232 236 243;
+  --border-default: 213 220 231;
+  --border-strong: 168 179 196;
+
+  --brand: 37 99 235;
+  --brand-hover: 29 78 216;
+  --brand-soft: 226 236 254;
+  --brand-fg: 255 255 255;
+
+  --ok: 22 163 74;
+  --warn: 202 113 4;
+  --danger: 220 38 38;
+  --info: 37 99 235;
+
+  --shadow: 15 23 42;
+
+  --card-top-highlight: rgba(255, 255, 255, 0);
+  --bg-atmosphere:
+    radial-gradient(1100px 520px at 8% -12%, rgb(37 99 235 / 0.07), transparent 62%),
+    radial-gradient(900px 460px at 102% 4%, rgb(139 92 246 / 0.06), transparent 58%);
+  --brand-panel: linear-gradient(158deg, #e8f0fe 0%, #f3f8ff 55%, #ffffff 100%);
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-app: 26 29 39;
+  --bg-surface: 35 39 52;
+  --bg-elevated: 44 49 64;
+  --bg-inset: 47 53 69;
+  --bg-hover: 55 62 80;
+
+  --fg-primary: 236 239 247;
+  --fg-secondary: 167 177 196;
+  --fg-tertiary: 124 135 157;
+  --fg-inverse: 17 21 30;
+
+  --border-subtle: 51 58 74;
+  --border-default: 70 79 99;
+  --border-strong: 106 117 143;
+
+  --brand: 96 165 250;
+  --brand-hover: 147 197 253;
+  --brand-soft: 40 60 106;
+  --brand-fg: 10 18 34;
+
+  --ok: 52 211 153;
+  --warn: 251 191 36;
+  --danger: 248 113 113;
+  --info: 96 165 250;
+
+  --shadow: 0 0 0;
+
+  --card-top-highlight: rgba(255, 255, 255, 0.06);
+  --bg-atmosphere:
+    radial-gradient(1100px 520px at 8% -12%, rgb(96 165 250 / 0.15), transparent 62%),
+    radial-gradient(900px 460px at 102% 4%, rgb(167 139 250 / 0.12), transparent 58%);
+  --brand-panel: linear-gradient(158deg, #2c3d61 0%, #242c41 52%, #222632 100%);
+}
+
+/* ==========================================================================
+   基础
+   ========================================================================== */
 
 * {
   margin: 0;
@@ -10,112 +172,340 @@
   box-sizing: border-box;
 }
 
-html, body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+html,
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
-  min-height: 100vh;
-  color: #ffffff;
+  font-size: 14px;
+  background-color: rgb(var(--bg-app));
+  background-image: var(--bg-atmosphere);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+  color: rgb(var(--fg-primary));
   overflow: hidden;
   width: 100%;
+  height: 100%;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* 页面根容器：铺满氛围光，避免大面积死板的纯色 */
+.app-bg {
+  background-color: rgb(var(--bg-app));
+  background-image: var(--bg-atmosphere);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
 }
 
 #root {
   width: 100%;
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
 }
 
-@media (max-width: 640px) {
-  html {
-    font-size: 14px;
-  }
-}
-
-@media (max-width: 480px) {
-  html {
-    font-size: 12px;
-  }
-}
-
-/* Custom scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.05);
-  border-radius: 3px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 3px;
+  background: rgb(var(--border-default));
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: rgb(var(--border-strong));
+  background-clip: padding-box;
 }
 
-/* Animations */
-@keyframes glow {
-  0%, 100% {
-    box-shadow: 0 0 20px rgba(0, 255, 136, 0.3);
-  }
-  50% {
-    box-shadow: 0 0 40px rgba(0, 255, 136, 0.6);
-  }
+::selection {
+  background: rgb(var(--brand) / 0.25);
 }
 
-.animate-glow {
-  animation: glow 2s ease-in-out infinite;
+:focus-visible {
+  outline: 2px solid rgb(var(--brand) / 0.6);
+  outline-offset: 1px;
 }
 
-@keyframes float {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-10px);
-  }
+/* ==========================================================================
+   组件类
+   ========================================================================== */
+
+.card {
+  background: rgb(var(--bg-surface));
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 var(--card-top-highlight), 0 1px 2px rgb(var(--shadow) / 0.04);
 }
 
-.animate-float {
-  animation: float 3s ease-in-out infinite;
+.card-raised {
+  background: rgb(var(--bg-surface));
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 var(--card-top-highlight),
+    0 1px 2px rgb(var(--shadow) / 0.06),
+    0 20px 48px -20px rgb(var(--shadow) / 0.45);
 }
 
-/* Glass effect */
+.card-inset {
+  background: rgb(var(--bg-inset));
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 12px;
+}
+
+/* 顶栏 / 侧栏：加一层极轻的渐变，避免大面积纯色显得死板 */
+.app-header {
+  background-color: rgb(var(--bg-surface));
+  background-image: linear-gradient(180deg, rgb(var(--bg-elevated)) 0%, rgb(var(--bg-surface)) 100%);
+}
+
+.app-sidebar {
+  background-color: rgb(var(--bg-surface));
+  background-image: linear-gradient(180deg, rgb(var(--bg-surface)) 0%, rgb(var(--bg-app) / 0.55) 100%);
+}
+
+.divider {
+  height: 1px;
+  background: rgb(var(--border-subtle));
+}
+
+.label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgb(var(--fg-secondary));
+  margin-bottom: 6px;
+}
+
+.input {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: rgb(var(--fg-primary));
+  background: rgb(var(--bg-inset));
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.input::placeholder {
+  color: rgb(var(--fg-tertiary));
+}
+
+.input:hover:not(:disabled) {
+  border-color: rgb(var(--border-strong));
+}
+
+.input:focus {
+  outline: none;
+  background: rgb(var(--bg-surface));
+  border-color: rgb(var(--brand));
+  box-shadow: 0 0 0 3px rgb(var(--brand) / 0.15);
+}
+
+.input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+select.input {
+  cursor: pointer;
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+select.input option {
+  background: rgb(var(--bg-elevated));
+  color: rgb(var(--fg-primary));
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: rgb(var(--brand));
+  color: rgb(var(--brand-fg));
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: rgb(var(--brand-hover));
+}
+
+.btn-danger {
+  background: rgb(var(--danger));
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-soft {
+  background: rgb(var(--brand-soft));
+  color: rgb(var(--brand));
+}
+
+.btn-soft:hover:not(:disabled) {
+  background: rgb(var(--brand-soft) / 0.75);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: rgb(var(--fg-secondary));
+  border-color: rgb(var(--border-default));
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgb(var(--bg-hover));
+  color: rgb(var(--fg-primary));
+}
+
+.btn-quiet {
+  background: transparent;
+  color: rgb(var(--fg-secondary));
+}
+
+.btn-quiet:hover:not(:disabled) {
+  background: rgb(var(--bg-hover));
+  color: rgb(var(--fg-primary));
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 999px;
+  border: 1px solid;
+}
+
+.chip-ok {
+  color: rgb(var(--ok));
+  background: rgb(var(--ok) / 0.12);
+  border-color: rgb(var(--ok) / 0.3);
+}
+
+.chip-warn {
+  color: rgb(var(--warn));
+  background: rgb(var(--warn) / 0.12);
+  border-color: rgb(var(--warn) / 0.3);
+}
+
+.chip-danger {
+  color: rgb(var(--danger));
+  background: rgb(var(--danger) / 0.12);
+  border-color: rgb(var(--danger) / 0.3);
+}
+
+.chip-info {
+  color: rgb(var(--info));
+  background: rgb(var(--info) / 0.12);
+  border-color: rgb(var(--info) / 0.3);
+}
+
+.chip-neutral {
+  color: rgb(var(--fg-secondary));
+  background: rgb(var(--bg-inset));
+  border-color: rgb(var(--border-default));
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: rgb(var(--fg-secondary));
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.icon-btn:hover {
+  background: rgb(var(--bg-hover));
+  color: rgb(var(--fg-primary));
+}
+
+.icon-btn-danger:hover {
+  background: rgb(var(--danger) / 0.12);
+  color: rgb(var(--danger));
+}
+
+/* 兼容旧类名 */
 .glass {
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgb(var(--bg-surface));
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 14px;
 }
 
-/* Log colors */
+/* ==========================================================================
+   日志配色
+   ========================================================================== */
+
 .log-info {
-  color: #60a5fa;
+  color: rgb(var(--info));
 }
 
 .log-warn {
-  color: #fbbf24;
+  color: rgb(var(--warn));
 }
 
 .log-error {
-  color: #f87171;
+  color: rgb(var(--danger));
 }
 
 .log-debug {
-  color: #a78bfa;
+  color: rgb(var(--fg-tertiary));
 }
 
-/* Top-center Toast (slide-down animation) */
+/* ==========================================================================
+   动画
+   ========================================================================== */
+
 @keyframes toastSlideDown {
   from {
     opacity: 0;
-    transform: translate(-50%, -20px);
+    transform: translate(-50%, -16px);
   }
   to {
     opacity: 1;
@@ -130,37 +520,96 @@ html, body {
   }
   to {
     opacity: 0;
-    transform: translate(-50%, -20px);
+    transform: translate(-50%, -16px);
+  }
+}
+
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 .toast-top-center {
   position: fixed;
   left: 50%;
-  top: 20px;
+  top: 16px;
   z-index: 9999;
   transform: translateX(-50%);
   max-width: min(560px, calc(100vw - 32px));
   width: max-content;
-  animation: toastSlideDown 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: toastSlideDown 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .toast-top-center.toast-leaving {
-  animation: toastSlideUp 180ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: toastSlideUp 160ms cubic-bezier(0.4, 0, 1, 1) both;
   pointer-events: none;
 }
 
 .toast-top-center.toast-success {
-  background: linear-gradient(135deg, rgba(5, 150, 105, 0.95), rgba(16, 185, 129, 0.95));
-  box-shadow: 0 10px 30px rgba(16, 185, 129, 0.25), 0 0 0 1px rgba(16, 185, 129, 0.35);
+  background: rgb(var(--bg-elevated));
+  border: 1px solid rgb(var(--ok) / 0.45);
+  border-left: 3px solid rgb(var(--ok));
+  color: rgb(var(--fg-primary));
 }
 
 .toast-top-center.toast-error {
-  background: linear-gradient(135deg, rgba(220, 38, 38, 0.95), rgba(244, 63, 94, 0.95));
-  box-shadow: 0 10px 30px rgba(244, 63, 94, 0.25), 0 0 0 1px rgba(244, 63, 94, 0.35);
+  background: rgb(var(--bg-elevated));
+  border: 1px solid rgb(var(--danger) / 0.45);
+  border-left: 3px solid rgb(var(--danger));
+  color: rgb(var(--fg-primary));
 }
 
 .toast-top-center.toast-info {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.95), rgba(59, 130, 246, 0.95));
-  box-shadow: 0 10px 30px rgba(59, 130, 246, 0.25), 0 0 0 1px rgba(59, 130, 246, 0.35);
+  background: rgb(var(--bg-elevated));
+  border: 1px solid rgb(var(--info) / 0.45);
+  border-left: 3px solid rgb(var(--info));
+  color: rgb(var(--fg-primary));
+}
+
+.overlay-in {
+  animation: overlayIn 160ms ease both;
+}
+
+.modal-in {
+  animation: modalIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fade-in-up {
+  animation: fadeInUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

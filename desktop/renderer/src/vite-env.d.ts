@@ -7,12 +7,16 @@ export interface NetworkDiagnoseItem {
   value?: string;
   message?: string;
   durationMs?: number;
+  /** 是否支持自动修复（由主进程按平台判定） */
+  fixable?: boolean;
 }
 export interface NetworkDiagnoseRequest {
   nodes?: Array<{ id?: string; name?: string; address: string; port?: number }>;
   managerApiUrl?: string;
   nodeApiUrl?: string;
   testDomains?: string[];
+  /** 本地代理监听端口，用于检测"系统代理指向已失效的本地端口" */
+  localProxyPort?: number;
 }
 export interface NetworkDiagnoseResult {
   items: NetworkDiagnoseItem[];
@@ -44,17 +48,33 @@ export interface UpdaterEventPayload {
   message?: string;
 }
 
+/** 主进程主动推送到渲染层的应用事件（电源、隧道、代理清理等） */
+export interface AppEventPayload {
+  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down';
+  message?: string;
+  wasConnected?: boolean;
+  serverName?: string;
+}
+
 export interface ElectronAPI {
   getAppVersion?: () => Promise<string>;
+  getPlatform?: () => Promise<string>;
+  prepareLogout?: () => Promise<{ ok: boolean; detail: string }>;
   showNotification?: (title: string, body: string) => Promise<void>;
   getBackendPort?: () => Promise<number>;
   setBackendPort?: (port: number) => Promise<{ success: boolean; message: string; needsRestart: boolean }>;
   minimizeWindow?: () => Promise<void>;
   maximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
-  updateConnectionStatus?: (connected: boolean, serverName: string, errorMessage?: string, notifyOnError?: boolean) => Promise<void>;
+  updateConnectionStatus?: (
+    connected: boolean,
+    serverName: string,
+    errorMessage?: string,
+    notifyOnError?: boolean,
+    silent?: boolean
+  ) => Promise<void>;
   setSystemProxy?: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
-  getSystemProxyStatus?: () => Promise<{ enabled: boolean; supported: boolean }>;
+  getSystemProxyStatus?: () => Promise<{ enabled: boolean; supported: boolean; detail?: string }>;
   setCloseToTray?: (enabled: boolean) => Promise<void>;
   runNetworkDiagnose?: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
   fixNetworkIssue?: (id: string, req?: NetworkDiagnoseRequest) => Promise<FixNetworkIssueResult>;
@@ -63,6 +83,8 @@ export interface ElectronAPI {
   downloadUpdate?: () => Promise<unknown>;
   installUpdate?: () => Promise<boolean>;
   onUpdaterEvent?: (callback: (payload: UpdaterEventPayload) => void) => () => void;
+  // ---- 主进程事件推送 ----
+  onAppEvent?: (callback: (payload: AppEventPayload) => void) => () => void;
 }
 
 declare global {

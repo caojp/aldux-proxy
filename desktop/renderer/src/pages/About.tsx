@@ -22,6 +22,13 @@ type UpdateStatus =
   | 'downloaded'
   | 'error';
 
+const FEATURES = [
+  { title: '安全加密', desc: 'TLS 1.3 + AES-256-GCM，全程保护数据传输' },
+  { title: '高速传输', desc: '多路复用技术，单连接承载多流，延迟更低' },
+  { title: '多节点', desc: '多地区节点自由切换，按需选择最优线路' },
+  { title: '流量统计', desc: '用量与到期时间定时刷新，使用情况一目了然' },
+];
+
 export default function About() {
   const navigate = useNavigate();
   const [appVersion, setAppVersion] = useState<string>('1.0.0');
@@ -32,7 +39,6 @@ export default function About() {
   const [downloadSpeed, setDownloadSpeed] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // 读取真实的应用版本号
   useEffect(() => {
     window.electronAPI
       ?.getAppVersion?.()
@@ -40,7 +46,6 @@ export default function About() {
       .catch(() => {});
   }, []);
 
-  // 监听主进程推送的更新事件
   useEffect(() => {
     if (!window.electronAPI?.onUpdaterEvent) return;
     const off = window.electronAPI.onUpdaterEvent((payload) => {
@@ -75,6 +80,7 @@ export default function About() {
       }
     });
     return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestVersion]);
 
   const handleCheck = () => {
@@ -100,173 +106,160 @@ export default function About() {
 
   const isBusy = status === 'checking' || status === 'downloading';
 
+  const bannerStyle = (kind: 'ok' | 'warn' | 'danger' | 'info') => {
+    const map = {
+      ok: 'var(--ok)',
+      warn: 'var(--warn)',
+      danger: 'var(--danger)',
+      info: 'var(--info)',
+    } as const;
+    return {
+      background: `rgb(${map[kind]} / 0.1)`,
+      border: `1px solid rgb(${map[kind]} / 0.3)`,
+      color: `rgb(${map[kind]})`,
+    };
+  };
+
   return (
-    <div className="h-screen flex flex-col">
-      {/* 顶部导航栏 */}
-      <header className="glass border-b border-white/10 px-6 py-4">
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => navigate('/dashboard')}
-            className="p-2 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition-all"
-          >
-            <ArrowLeft size={20} />
+    <div className="h-screen flex flex-col app-bg">
+      <header className="app-header shrink-0 border-b border-line-subtle px-6 py-3">
+        <div className="flex items-center gap-3">
+          <button onClick={() => navigate('/dashboard')} className="icon-btn" title="返回">
+            <ArrowLeft size={19} />
           </button>
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-              <Info size={20} className="text-white" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-white">关于</h1>
-              <p className="text-xs text-gray-400">版本信息与更新</p>
-            </div>
+          <div
+            className="w-10 h-10 rounded-xl flex items-center justify-center"
+            style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
+          >
+            <Info size={19} />
+          </div>
+          <div>
+            <h1 className="text-base font-semibold text-fg-primary leading-tight">关于</h1>
+            <p className="text-xs text-fg-tertiary">版本信息与更新</p>
           </div>
         </div>
       </header>
 
-      {/* 主内容区 */}
       <div className="flex-1 overflow-y-auto p-6">
-        <div className="max-w-2xl mx-auto space-y-6">
+        <div className="max-w-2xl mx-auto space-y-5">
           {/* 应用信息 */}
-          <div className="glass rounded-xl p-8 text-center">
-            <div className="w-24 h-24 mx-auto mb-6 rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center animate-float">
-              <Shield size={48} className="text-white" />
+          <div className="card p-8 text-center">
+            <div
+              className="w-20 h-20 mx-auto mb-5 rounded-2xl flex items-center justify-center"
+              style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
+            >
+              <Shield size={40} />
             </div>
-            <h2 className="text-2xl font-bold text-white mb-2">Aldux Proxy</h2>
-            <p className="text-gray-400 mb-4">安全、快速、稳定的代理服务</p>
-
-            <div className="glass rounded-xl p-4 inline-block">
-              <div className="flex items-center gap-6">
-                <div className="text-center">
-                  <p className="text-xs text-gray-500 mb-1">版本号</p>
-                  <p className="text-lg font-semibold text-white">{appVersion}</p>
-                </div>
-              </div>
+            <h2 className="text-xl font-semibold text-fg-primary">Aldux Proxy</h2>
+            <p className="text-sm text-fg-secondary mt-1.5">安全、快速、稳定的代理服务</p>
+            <div className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-full"
+              style={{ background: 'rgb(var(--bg-inset))', border: '1px solid rgb(var(--border-subtle))' }}>
+              <span className="text-xs text-fg-tertiary">当前版本</span>
+              <span className="text-sm font-medium text-fg-primary">v{appVersion}</span>
             </div>
           </div>
 
           {/* 检查更新 */}
-          <div className="glass rounded-xl p-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-10 h-10 rounded-lg bg-blue-500/20 flex items-center justify-center">
-                <Download size={20} className="text-blue-400" />
+          <div className="card p-6">
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-9 h-9 rounded-lg flex items-center justify-center"
+                style={{ background: 'rgb(var(--brand) / 0.12)', color: 'rgb(var(--brand))' }}>
+                <Download size={17} />
               </div>
-              <h2 className="text-lg font-semibold text-white">检查更新</h2>
+              <h2 className="text-[15px] font-semibold text-fg-primary">检查更新</h2>
             </div>
 
             <div className="space-y-4">
-              {/* idle / 初始 */}
               {status === 'idle' && (
                 <div>
-                  <p className="text-gray-400 text-sm mb-4">点击下方按钮检查是否有新版本可用</p>
-                  <button
-                    onClick={handleCheck}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-                  >
+                  <p className="text-sm text-fg-secondary mb-4">点击下方按钮检查是否有新版本可用</p>
+                  <button onClick={handleCheck} className="btn btn-primary">
                     <RefreshCw size={16} />
                     检查更新
                   </button>
                 </div>
               )}
 
-              {/* checking */}
               {status === 'checking' && (
-                <div className="flex items-center gap-3 p-4 bg-blue-500/10 border border-blue-500/30 rounded-xl">
-                  <RefreshCw size={18} className="text-blue-400 animate-spin" />
-                  <p className="text-blue-300 text-sm">正在检查更新...</p>
+                <div className="flex items-center gap-3 p-4 rounded-xl" style={bannerStyle('info')}>
+                  <RefreshCw size={18} className="animate-spin shrink-0" />
+                  <p className="text-sm">正在检查更新...</p>
                 </div>
               )}
 
-              {/* not-available */}
               {status === 'not-available' && (
-                <div className="flex items-start gap-3 p-4 bg-green-500/10 border border-green-500/30 rounded-xl">
-                  <CheckCircle size={18} className="text-green-400 mt-0.5 flex-shrink-0" />
-                  <div>
-                    <p className="text-green-400 text-sm font-medium">当前已是最新版本</p>
-                    <p className="text-gray-400 text-xs mt-1">版本 v{appVersion}，暂无可用更新</p>
+                <div className="flex items-start gap-3 p-4 rounded-xl" style={bannerStyle('ok')}>
+                  <CheckCircle size={18} className="mt-0.5 shrink-0" />
+                  <div className="flex-1">
+                    <p className="text-sm font-medium">当前已是最新版本</p>
+                    <p className="text-xs text-fg-secondary mt-1">版本 v{appVersion}，暂无可用更新</p>
                   </div>
-                  <button
-                    onClick={handleCheck}
-                    className="ml-auto text-xs text-gray-400 hover:text-white"
-                  >
+                  <button onClick={handleCheck} className="text-xs text-fg-secondary hover:text-fg-primary shrink-0">
                     重新检查
                   </button>
                 </div>
               )}
 
-              {/* available */}
               {status === 'available' && (
                 <div className="space-y-3">
-                  <div className="flex items-start gap-3 p-4 bg-yellow-500/10 border border-yellow-500/30 rounded-xl">
-                    <Download size={18} className="text-yellow-400 mt-0.5 flex-shrink-0" />
+                  <div className="flex items-start gap-3 p-4 rounded-xl" style={bannerStyle('warn')}>
+                    <Download size={18} className="mt-0.5 shrink-0" />
                     <div className="flex-1">
-                      <p className="text-yellow-400 text-sm font-medium">发现新版本 v{latestVersion}</p>
+                      <p className="text-sm font-medium">发现新版本 v{latestVersion}</p>
                       {releaseNotes && (
-                        <p className="text-gray-400 text-xs mt-1 whitespace-pre-wrap">{releaseNotes}</p>
+                        <p className="text-xs text-fg-secondary mt-1 whitespace-pre-wrap">{releaseNotes}</p>
                       )}
                     </div>
                   </div>
-                  <button
-                    onClick={handleDownload}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
-                  >
+                  <button onClick={handleDownload} className="btn btn-primary">
                     <Download size={16} />
                     下载更新
                   </button>
                 </div>
               )}
 
-              {/* downloading */}
               {status === 'downloading' && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between text-sm text-gray-300">
-                    <span>正在下载 v{latestVersion}...</span>
-                    <span>{downloadPercent.toFixed(1)}%</span>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-fg-secondary">正在下载 v{latestVersion}...</span>
+                    <span className="text-fg-primary font-medium">{downloadPercent.toFixed(1)}%</span>
                   </div>
-                  <div className="w-full h-2 bg-white/10 rounded-full overflow-hidden">
+                  <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: 'rgb(var(--bg-inset))' }}>
                     <div
-                      className="h-full bg-gradient-to-r from-blue-500 to-purple-500 transition-all duration-200"
-                      style={{ width: `${downloadPercent}%` }}
+                      className="h-full rounded-full transition-all duration-200"
+                      style={{ width: `${downloadPercent}%`, background: 'rgb(var(--brand))' }}
                     />
                   </div>
-                  <div className="text-xs text-gray-500">{formatSpeed(downloadSpeed)}</div>
+                  <div className="text-xs text-fg-tertiary">{formatSpeed(downloadSpeed)}</div>
                 </div>
               )}
 
-              {/* downloaded */}
               {status === 'downloaded' && (
                 <div className="space-y-3">
-                  <div className="flex items-start gap-3 p-4 bg-green-500/10 border border-green-500/30 rounded-xl">
-                    <CheckCircle size={18} className="text-green-400 mt-0.5 flex-shrink-0" />
+                  <div className="flex items-start gap-3 p-4 rounded-xl" style={bannerStyle('ok')}>
+                    <CheckCircle size={18} className="mt-0.5 shrink-0" />
                     <div>
-                      <p className="text-green-400 text-sm font-medium">更新 v{latestVersion} 下载完成</p>
-                      <p className="text-gray-400 text-xs mt-1">点击下方按钮立即安装并重启应用</p>
+                      <p className="text-sm font-medium">更新 v{latestVersion} 下载完成</p>
+                      <p className="text-xs text-fg-secondary mt-1">点击下方按钮立即安装并重启应用</p>
                     </div>
                   </div>
-                  <button
-                    onClick={handleInstall}
-                    className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors"
-                  >
+                  <button onClick={handleInstall} className="btn btn-primary">
                     <RefreshCw size={16} />
                     安装并重启
                   </button>
                 </div>
               )}
 
-              {/* error */}
               {status === 'error' && (
                 <div className="space-y-3">
-                  <div className="flex items-start gap-3 p-4 bg-red-500/10 border border-red-500/30 rounded-xl">
-                    <XCircle size={18} className="text-red-400 mt-0.5 flex-shrink-0" />
+                  <div className="flex items-start gap-3 p-4 rounded-xl" style={bannerStyle('danger')}>
+                    <XCircle size={18} className="mt-0.5 shrink-0" />
                     <div>
-                      <p className="text-red-400 text-sm font-medium">更新检查失败</p>
-                      <p className="text-gray-400 text-xs mt-1">{errorMessage}</p>
+                      <p className="text-sm font-medium">更新检查失败</p>
+                      <p className="text-xs text-fg-secondary mt-1">{errorMessage}</p>
                     </div>
                   </div>
-                  <button
-                    onClick={handleCheck}
-                    disabled={isBusy}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
-                  >
+                  <button onClick={handleCheck} disabled={isBusy} className="btn btn-primary">
                     <RefreshCw size={16} />
                     重试
                   </button>
@@ -276,83 +269,59 @@ export default function About() {
           </div>
 
           {/* 功能特性 */}
-          <div className="glass rounded-xl p-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-10 h-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
-                <Shield size={20} className="text-purple-400" />
+          <div className="card p-6">
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-9 h-9 rounded-lg flex items-center justify-center"
+                style={{ background: 'rgb(var(--info) / 0.12)', color: 'rgb(var(--info))' }}>
+                <Shield size={17} />
               </div>
-              <h2 className="text-lg font-semibold text-white">功能特性</h2>
+              <h2 className="text-[15px] font-semibold text-fg-primary">功能特性</h2>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="p-4 bg-white/5 rounded-xl">
-                <h3 className="font-medium text-white mb-2">🔐 安全加密</h3>
-                <p className="text-sm text-gray-400">采用 AES-256-GCM 加密算法，保护您的数据安全</p>
-              </div>
-              <div className="p-4 bg-white/5 rounded-xl">
-                <h3 className="font-medium text-white mb-2">⚡ 高速传输</h3>
-                <p className="text-sm text-gray-400">多路复用技术，提供极速的网络体验</p>
-              </div>
-              <div className="p-4 bg-white/5 rounded-xl">
-                <h3 className="font-medium text-white mb-2">🌍 多节点</h3>
-                <p className="text-sm text-gray-400">全球多地区节点，自由切换，畅享网络</p>
-              </div>
-              <div className="p-4 bg-white/5 rounded-xl">
-                <h3 className="font-medium text-white mb-2">📊 流量统计</h3>
-                <p className="text-sm text-gray-400">实时流量监控，使用情况一目了然</p>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {FEATURES.map((f) => (
+                <div key={f.title} className="card-inset p-4">
+                  <h3 className="text-sm font-medium text-fg-primary mb-1">{f.title}</h3>
+                  <p className="text-xs text-fg-secondary leading-relaxed">{f.desc}</p>
+                </div>
+              ))}
             </div>
           </div>
 
           {/* 联系我们 */}
-          <div className="glass rounded-xl p-6">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-10 h-10 rounded-lg bg-green-500/20 flex items-center justify-center">
-                <Mail size={20} className="text-green-400" />
+          <div className="card p-6">
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-9 h-9 rounded-lg flex items-center justify-center"
+                style={{ background: 'rgb(var(--ok) / 0.12)', color: 'rgb(var(--ok))' }}>
+                <Mail size={17} />
               </div>
-              <h2 className="text-lg font-semibold text-white">联系我们</h2>
+              <h2 className="text-[15px] font-semibold text-fg-primary">联系我们</h2>
             </div>
 
-            <div className="space-y-4">
-              <a
-                href="https://gitee.com/caojp/aldux-proxy"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-3 p-4 bg-white/5 rounded-xl hover:bg-white/10 transition-all group"
-              >
-                <Github size={20} className="text-gray-400 group-hover:text-white transition-colors" />
-                <div>
-                  <p className="font-medium text-white">Gitee</p>
-                  <p className="text-sm text-gray-400">gitee.com/caojp/aldux-proxy</p>
-                </div>
-              </a>
-              <a
-                href="https://aldux-proxy.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-3 p-4 bg-white/5 rounded-xl hover:bg-white/10 transition-all group"
-              >
-                <Globe size={20} className="text-gray-400 group-hover:text-white transition-colors" />
-                <div>
-                  <p className="font-medium text-white">官方网站</p>
-                  <p className="text-sm text-gray-400">www.aldux-proxy.com</p>
-                </div>
-              </a>
-              <a
-                href="mailto:support@aldux-proxy.com"
-                className="flex items-center gap-3 p-4 bg-white/5 rounded-xl hover:bg-white/10 transition-all group"
-              >
-                <Mail size={20} className="text-gray-400 group-hover:text-white transition-colors" />
-                <div>
-                  <p className="font-medium text-white">技术支持</p>
-                  <p className="text-sm text-gray-400">support@aldux-proxy.com</p>
-                </div>
-              </a>
+            <div className="space-y-3">
+              {[
+                { Icon: Github, title: 'Gitee', desc: 'gitee.com/caojp/aldux-proxy', href: 'https://gitee.com/caojp/aldux-proxy' },
+                { Icon: Globe, title: '官方网站', desc: 'www.aldux-proxy.com', href: 'https://aldux-proxy.com' },
+                { Icon: Mail, title: '技术支持', desc: 'support@aldux-proxy.com', href: 'mailto:support@aldux-proxy.com' },
+              ].map(({ Icon, title, desc, href }) => (
+                <a
+                  key={title}
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-3 p-3.5 card-inset transition-colors hover:bg-hover group"
+                >
+                  <Icon size={18} className="text-fg-tertiary group-hover:text-fg-primary transition-colors shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-fg-primary">{title}</p>
+                    <p className="text-xs text-fg-secondary truncate">{desc}</p>
+                  </div>
+                </a>
+              ))}
             </div>
           </div>
 
-          {/* 版权信息 */}
-          <div className="text-center text-gray-500 text-sm">
+          <div className="text-center text-xs text-fg-tertiary pb-2">
             <p>© 2024 Aldux Proxy. All rights reserved.</p>
             <p className="mt-1">本软件仅供学习交流使用，请遵守相关法律法规</p>
           </div>

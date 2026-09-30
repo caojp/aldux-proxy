@@ -11,12 +11,16 @@ interface NetworkDiagnoseItem {
   value?: string;
   message?: string;
   durationMs?: number;
+  /** 由主进程返回：该项是否支持自动修复（跨平台） */
+  fixable?: boolean;
 }
 interface NetworkDiagnoseRequest {
   nodes?: Array<{ id?: string; name?: string; address: string; port?: number }>;
   managerApiUrl?: string;
   nodeApiUrl?: string;
   testDomains?: string[];
+  /** 本地代理监听端口，用于检测"系统代理指向已失效的本地端口" */
+  localProxyPort?: number;
 }
 interface NetworkDiagnoseResult {
   items: NetworkDiagnoseItem[];
@@ -35,44 +39,20 @@ export interface NetworkDiagnoseModalProps {
 }
 
 const STATUS_META: Record<NetworkDiagnoseItem['status'], {
-  label: string; Icon: any; dotClass: string; textClass: string; badgeClass: string;
+  label: string; Icon: any; color: string;
 }> = {
-  success: {
-    label: '正常',
-    Icon: CheckCircle2,
-    dotClass: 'bg-emerald-500',
-    textClass: 'text-emerald-400',
-    badgeClass: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400',
-  },
-  warning: {
-    label: '警告',
-    Icon: AlertTriangle,
-    dotClass: 'bg-amber-500',
-    textClass: 'text-amber-400',
-    badgeClass: 'bg-amber-500/10 border-amber-500/30 text-amber-400',
-  },
-  error: {
-    label: '失败',
-    Icon: AlertOctagon,
-    dotClass: 'bg-rose-500',
-    textClass: 'text-rose-400',
-    badgeClass: 'bg-rose-500/10 border-rose-500/30 text-rose-400',
-  },
-  info: {
-    label: '提示',
-    Icon: Info,
-    dotClass: 'bg-sky-500',
-    textClass: 'text-sky-400',
-    badgeClass: 'bg-sky-500/10 border-sky-500/30 text-sky-400',
-  },
+  success: { label: '正常', Icon: CheckCircle2, color: 'var(--ok)' },
+  warning: { label: '警告', Icon: AlertTriangle, color: 'var(--warn)' },
+  error: { label: '失败', Icon: AlertOctagon, color: 'var(--danger)' },
+  info: { label: '提示', Icon: Info, color: 'var(--info)' },
 };
 
-// These item ids are backed by ipcMain "fix-network-issue" handler and can
-// be reset back to a clean Windows default via registry + WinINet flush.
-const FIXABLE_IDS = new Set(['registry', 'system-proxy']);
+/** 兜底：主进程未返回 fixable 时，仍按 id 判断 */
+const FALLBACK_FIXABLE_IDS = new Set(['registry', 'system-proxy']);
 
 function isFixable(item: NetworkDiagnoseItem): boolean {
-  if (!FIXABLE_IDS.has(item.id)) return false;
+  const supported = typeof item.fixable === 'boolean' ? item.fixable : FALLBACK_FIXABLE_IDS.has(item.id);
+  if (!supported) return false;
   return item.status === 'warning' || item.status === 'error';
 }
 
@@ -91,6 +71,13 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
   }, [result]);
 
   const hasWarningsOrErrors = summary.warning > 0 || summary.error > 0;
+  // 只有"确实支持自动修复"的项才让「一键修复」可用。
+  // 否则节点延迟偏高之类的提示会让按钮亮起，点了却什么也修不了。
+  const fixableCount = useMemo(
+    () => (result ? result.items.filter(isFixable).length : 0),
+    [result]
+  );
+  const hasFixableIssues = fixableCount > 0;
   const anyBusy = running || fixing.size > 0;
 
   const runCheck = async () => {
@@ -118,22 +105,17 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
 
   const doFix = async (targetId: string) => {
     if (!window.electronAPI?.fixNetworkIssue) {
-      // Preload didn't expose fixNetworkIssue — show a clear message
-      setFixNotes([`修复功能不可用：preload 未暴露 fixNetworkIssue，请重新编译主进程 (npx tsc -p tsconfig.main.json) 后重启应用`]);
+      setFixNotes(['修复功能不可用：主进程未暴露 fixNetworkIssue，请重新编译主进程后重启应用']);
       return;
     }
     setFixing((prev) => new Set(prev).add(targetId));
     setFixNotes([]);
     try {
-      // 30s timeout: resetWindowsProxyToDefault + full re-diagnose can take a while
-      // but should never hang forever.
       const fixPromise = window.electronAPI.fixNetworkIssue(targetId, request || {});
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('修复超时（30 秒未完成）')), 30000),
       );
       const r: FixNetworkIssueResult = await Promise.race([fixPromise, timeoutPromise]) as FixNetworkIssueResult;
-      // Merge the refreshed items returned by IPC into the current result,
-      // so the UI immediately reflects post-fix statuses.
       setResult((prev) => {
         if (!prev) return r.result;
         const byId = new Map(prev.items.map((it) => [it.id, it]));
@@ -158,9 +140,7 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
   };
 
   useEffect(() => {
-    if (open) {
-      runCheck();
-    }
+    if (open) runCheck();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, request?.managerApiUrl, request?.nodeApiUrl, JSON.stringify(request?.nodes || [])]);
 
@@ -189,21 +169,27 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {}
+    } catch { /* noop */ }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-white/10 bg-[#16162a] shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 overlay-in"
+      style={{ background: 'rgb(var(--shadow) / 0.55)' }}
+    >
+      <div className="modal-in w-full max-w-3xl max-h-[85vh] flex flex-col card-raised overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-line-subtle">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500/30 to-cyan-500/30 flex items-center justify-center border border-indigo-500/20">
-              <Activity size={20} className="text-indigo-300" />
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center"
+              style={{ background: 'rgb(var(--brand) / 0.12)', color: 'rgb(var(--brand))' }}
+            >
+              <Activity size={19} />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-white">网络诊断</h2>
-              <p className="text-xs text-gray-400">
+              <h2 className="text-base font-semibold text-fg-primary">网络诊断</h2>
+              <p className="text-xs text-fg-tertiary">
                 {result ? `检测于 ${new Date(result.checkedAt).toLocaleString()}` : '准备开始检测...'}
               </p>
             </div>
@@ -211,45 +197,43 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
           <div className="flex items-center gap-2">
             <button
               onClick={() => doFix('*')}
-              disabled={anyBusy || !result || !hasWarningsOrErrors}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200 text-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
-              title="一键修复可自动恢复的项目（系统代理/注册表残留恢复到默认值）"
+              disabled={anyBusy || !result || !hasFixableIssues}
+              className="btn !px-3 !py-2 text-xs"
+              style={{
+                background: 'rgb(var(--warn) / 0.14)',
+                border: '1px solid rgb(var(--warn) / 0.35)',
+                color: 'rgb(var(--warn))',
+              }}
+              title={
+                hasFixableIssues
+                  ? `一键修复 ${fixableCount} 个可自动恢复的项目（系统代理残留等）`
+                  : '当前没有可自动修复的项目'
+              }
             >
-              <Sparkles size={16} className={fixing.has('*') ? 'animate-spin' : ''} />
+              <Sparkles size={15} className={fixing.has('*') ? 'animate-spin' : ''} />
               {fixing.has('*') ? '修复中...' : '一键修复'}
             </button>
-            <button
-              onClick={runCheck}
-              disabled={running}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <RefreshCw size={16} className={running ? 'animate-spin' : ''} />
+            <button onClick={runCheck} disabled={running} className="btn btn-soft !px-3 !py-2 text-xs">
+              <RefreshCw size={15} className={running ? 'animate-spin' : ''} />
               重新检查
             </button>
-            <button
-              onClick={handleCopy}
-              disabled={!result || running}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {copied ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+            <button onClick={handleCopy} disabled={!result || running} className="btn btn-ghost !px-3 !py-2 text-xs">
+              {copied ? <Check size={15} style={{ color: 'rgb(var(--ok))' }} /> : <Copy size={15} />}
               {copied ? '已复制' : '复制报告'}
             </button>
-            <button
-              onClick={onClose}
-              className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 flex items-center justify-center transition"
-            >
-              <X size={18} />
+            <button onClick={onClose} className="icon-btn" title="关闭">
+              <X size={17} />
             </button>
           </div>
         </div>
 
-        {/* Fix notes banner */}
+        {/* Fix notes */}
         {fixNotes.length > 0 && (
-          <div className="px-6 py-3 border-b border-white/5 bg-emerald-500/5">
+          <div className="px-6 py-3 border-b border-line-subtle" style={{ background: 'rgb(var(--ok) / 0.06)' }}>
             <ul className="space-y-1">
               {fixNotes.map((n, i) => (
-                <li key={i} className="text-xs text-emerald-300/90 flex items-start gap-2">
-                  <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-400" />
+                <li key={i} className="text-xs flex items-start gap-2" style={{ color: 'rgb(var(--ok))' }}>
+                  <CheckCircle2 size={13} className="mt-0.5 shrink-0" />
                   <span>{n}</span>
                 </li>
               ))}
@@ -259,16 +243,24 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
 
         {/* Summary */}
         {result && (
-          <div className="grid grid-cols-4 gap-3 px-6 py-4 border-b border-white/5">
+          <div className="grid grid-cols-4 gap-3 px-6 py-4 border-b border-line-subtle">
             {(['success', 'warning', 'error', 'info'] as NetworkDiagnoseItem['status'][]).map((k) => {
               const meta = STATUS_META[k];
               const Icon = meta.Icon;
               return (
-                <div key={k} className={`rounded-xl border px-3 py-2 flex items-center gap-2 ${meta.badgeClass}`}>
-                  <Icon size={16} />
+                <div
+                  key={k}
+                  className="rounded-xl px-3 py-2 flex items-center gap-2"
+                  style={{
+                    background: `rgb(${meta.color} / 0.1)`,
+                    border: `1px solid rgb(${meta.color} / 0.3)`,
+                    color: `rgb(${meta.color})`,
+                  }}
+                >
+                  <Icon size={15} />
                   <div className="flex-1 min-w-0">
                     <div className="text-[11px] opacity-80">{meta.label}</div>
-                    <div className="text-base font-semibold">{summary[k]}</div>
+                    <div className="text-sm font-medium">{summary[k]}</div>
                   </div>
                 </div>
               );
@@ -279,13 +271,11 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
         {/* List */}
         <div className="flex-1 overflow-auto px-6 py-4 space-y-2">
           {running && !result && (
-            <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-              <Wifi size={32} className="mb-3 animate-pulse text-indigo-400" />
+            <div className="flex flex-col items-center justify-center py-20 text-fg-tertiary">
+              <Wifi size={30} className="mb-3 animate-pulse" style={{ color: 'rgb(var(--brand))' }} />
               <p className="text-sm">正在逐项检测，可能需要 5-20 秒...</p>
             </div>
           )}
-
-          {!running && !result && null}
 
           {result && result.items.map((item) => {
             const meta = STATUS_META[item.status];
@@ -293,27 +283,32 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
             const fixable = isFixable(item);
             const itemFixing = fixing.has(item.id);
             return (
-              <div
-                key={item.id}
-                className="rounded-xl border border-white/5 bg-white/[0.02] hover:bg-white/[0.04] transition px-4 py-3"
-              >
+              <div key={item.id} className="rounded-xl border border-line-subtle p-4 transition-colors">
                 <div className="flex items-start gap-3">
-                  <div className={`mt-0.5 w-5 h-5 rounded-full ${meta.dotClass} flex items-center justify-center shrink-0`}>
-                    <Icon size={12} className="text-white" />
+                  <div
+                    className="mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0"
+                    style={{ background: `rgb(${meta.color})` }}
+                  >
+                    <Icon size={12} color="#fff" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className={`text-sm font-medium ${meta.textClass}`}>{item.name}</div>
+                      <div className="text-sm font-medium" style={{ color: `rgb(${meta.color})` }}>{item.name}</div>
                       <div className="flex items-center gap-3">
-                        <div className="text-[11px] text-gray-500">
+                        <div className="text-[11px] text-fg-tertiary">
                           {item.durationMs != null ? `${item.durationMs}ms` : null}
                         </div>
                         {fixable && (
                           <button
                             onClick={(e) => { e.stopPropagation(); doFix(item.id); }}
                             disabled={itemFixing}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 transition disabled:opacity-50 disabled:cursor-not-allowed"
-                            title={`修复此项目（恢复默认值）`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition"
+                            style={{
+                              background: 'rgb(var(--warn) / 0.12)',
+                              border: '1px solid rgb(var(--warn) / 0.3)',
+                              color: 'rgb(var(--warn))',
+                            }}
+                            title="修复此项目（恢复默认值）"
                           >
                             <Wrench size={12} className={itemFixing ? 'animate-spin' : ''} />
                             {itemFixing ? '修复中' : '修复'}
@@ -322,10 +317,10 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
                       </div>
                     </div>
                     {item.value && (
-                      <div className="mt-1 text-xs text-gray-400 font-mono break-all">{item.value}</div>
+                      <div className="mt-1 text-xs text-fg-secondary font-mono break-all">{item.value}</div>
                     )}
                     {item.message && (
-                      <div className="mt-1 text-xs text-gray-300 leading-relaxed">{item.message}</div>
+                      <div className="mt-1 text-xs text-fg-secondary leading-relaxed">{item.message}</div>
                     )}
                   </div>
                 </div>
@@ -335,18 +330,17 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3 border-t border-white/10 flex items-center justify-between">
-          <p className="text-xs text-gray-500">
-            提示：发现系统代理残留/注册表异常时，可使用「一键修复」或单项「修复」恢复到默认状态；修复后可点击「重新检查」再次验证。
+        <div className="px-6 py-3 border-t border-line-subtle flex items-center justify-between gap-4">
+          <p className="text-xs text-fg-tertiary">
+            {hasFixableIssues
+              ? '提示：检测到可自动修复的系统代理残留，点击「一键修复」或单项「修复」即可恢复；修复后会自动重新检测。'
+              : hasWarningsOrErrors
+              ? '提示：当前警告项无法自动修复（多为网络质量或远端服务状态），请根据各项说明排查。'
+              : '提示：各项检测均正常，无需修复。'}
           </p>
-          <div className="flex gap-2">
-            <button
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 text-sm transition"
-            >
-              关闭
-            </button>
-          </div>
+          <button onClick={onClose} className="btn btn-ghost !px-4 !py-2 text-sm shrink-0">
+            关闭
+          </button>
         </div>
       </div>
     </div>

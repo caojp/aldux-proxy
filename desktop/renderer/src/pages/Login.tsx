@@ -1,17 +1,44 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Lock, Server, Eye, EyeOff, Shield, RefreshCw, AlertCircle, Check, Activity } from 'lucide-react';
+import {
+  User,
+  Lock,
+  Server,
+  Eye,
+  EyeOff,
+  Shield,
+  RefreshCw,
+  AlertCircle,
+  Check,
+  Activity,
+  X,
+  Monitor,
+  Sun,
+  Moon,
+  ShieldCheck,
+  Zap,
+  Globe2,
+} from 'lucide-react';
 import { useAppStore } from '../store';
 import { login, getSliderCaptcha, verifySliderCaptcha } from '../utils/api';
 import type { SliderCaptcha } from '../types';
 import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
 
+type ThemeMode = 'system' | 'light' | 'dark';
+
+const THEME_CYCLE: ThemeMode[] = ['system', 'light', 'dark'];
+const THEME_LABEL: Record<ThemeMode, string> = {
+  system: '跟随系统',
+  light: '亮色',
+  dark: '深色',
+};
+
 export default function Login() {
   const navigate = useNavigate();
-  
+
   const config = useAppStore((state) => state.config);
   const updateConfig = useAppStore((state) => state.updateConfig);
-  
+
   const [username, setUsername] = useState(config.username || '');
   const [password, setPassword] = useState(config.password || '');
   const [nodeApiUrl, setNodeApiUrl] = useState(config.nodeApiUrl || config.managerApiUrl || 'https://www.aldus.cn:8443');
@@ -22,7 +49,9 @@ export default function Login() {
   const [error, setError] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
-  
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [showDiagnose, setShowDiagnose] = useState(false);
+
   // 滑块验证码状态
   const [captcha, setCaptcha] = useState<SliderCaptcha | null>(null);
   const [captchaLoading, setCaptchaLoading] = useState(false);
@@ -30,7 +59,7 @@ export default function Login() {
   const [sliderX, setSliderX] = useState(0);
   const [sliderStartX, setSliderStartX] = useState(0);
   const [isCaptchaVerified, setIsCaptchaVerified] = useState(false);
-  const [showDiagnose, setShowDiagnose] = useState(false);
+  const [showCaptcha, setShowCaptcha] = useState(false);
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
@@ -55,7 +84,6 @@ export default function Login() {
     setSliderX(0);
 
     if (!username || !password) {
-      console.log('Username or password not provided');
       setCaptcha(null);
       setCaptchaLoading(false);
       return;
@@ -63,16 +91,13 @@ export default function Login() {
 
     try {
       const result = await getSliderCaptcha(nodeApiUrl, username, password);
-      console.log('Captcha API result:', result);
-      
+
       if (result.success && result.background_image && result.slider_image) {
         setCaptcha(result);
       } else {
-        console.log('Server returned invalid data, using local captcha:', result.message);
         setCaptcha(createMockCaptcha());
       }
-    } catch (err: any) {
-      console.error('Captcha API error:', err);
+    } catch {
       setCaptcha(createMockCaptcha());
     } finally {
       setCaptchaLoading(false);
@@ -81,19 +106,21 @@ export default function Login() {
 
   useEffect(() => {
     if (autoLogin && username && password) {
-      console.log('Auto login enabled, attempting to login...');
       handleLogin();
-      return;
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (username && password && !captcha) {
-      loadCaptcha();
+    if (window.electronAPI?.getAppVersion) {
+      window.electronAPI
+        .getAppVersion()
+        .then((v: string) => v && setAppVersion(v))
+        .catch(() => {});
     }
-  }, [username, password]);
+  }, []);
 
-  // 滑块拖动开始
+  // 拖动开始
   const handleSliderStart = (clientX: number) => {
     if (isCaptchaVerified || captchaLoading) return;
     setIsDragging(true);
@@ -110,33 +137,25 @@ export default function Login() {
 
   const handleSliderTouchStart = (e: React.TouchEvent) => {
     e.preventDefault();
-    const touch = e.touches[0];
-    handleSliderStart(touch.clientX);
+    handleSliderStart(e.touches[0].clientX);
   };
 
-  // 滑块拖动
+  // 拖动中
   useEffect(() => {
     const handleMove = (clientX: number) => {
       if (!isDragging || !sliderContainerRef.current) return;
-      
       const containerRect = sliderContainerRef.current.getBoundingClientRect();
       const maxX = containerRect.width - 40;
       let newX = clientX - containerRect.left - sliderStartX;
-      
       newX = Math.max(0, Math.min(maxX, newX));
       setSliderX(newX);
     };
 
-    const handleMouseMove = (e: MouseEvent) => {
-      handleMove(e.clientX);
-    };
-
+    const handleMouseMove = (e: MouseEvent) => handleMove(e.clientX);
     const handleTouchMove = (e: TouchEvent) => {
       e.preventDefault();
-      const touch = e.touches[0];
-      handleMove(touch.clientX);
+      handleMove(e.touches[0].clientX);
     };
-
     const handleEnd = () => {
       if (!isDragging) return;
       setIsDragging(false);
@@ -157,7 +176,7 @@ export default function Login() {
     };
   }, [isDragging, sliderStartX]);
 
-  // 滑块释放时验证 - 调用后端验证接口
+  // 拖动结束后校验
   useEffect(() => {
     const doVerify = async () => {
       if (!isDragging && sliderX > 0 && sliderContainerRef.current && !isCaptchaVerified && captcha) {
@@ -170,23 +189,18 @@ export default function Login() {
           return;
         }
 
-        // 将滑块按钮的位置转换为背景图中拼图块的位置
-        // 滑块轨道宽度(containerWidth)和背景图宽度(CaptchaWidth)一致（都是320px）
-        // 但滑块按钮比拼图块窄，所以需要补偿偏移量
-        // 后端期望的是拼图块(50x50)在背景图中的 X 坐标
-        // 滑块按钮的 left 位置 + 按钮中心 = 拼图块的中心位置
-        // 拼图块 X = 滑块 left + (sliderButtonWidth - puzzleWidth) / 2
         const puzzleWidth = captcha.slider_width || 50;
         const offset = (sliderButtonWidth - puzzleWidth) / 2;
         const actualSliderX = Math.round(sliderX + offset);
 
         const result = await verifySliderCaptcha(nodeApiUrl, captcha.captcha_id, actualSliderX);
-        console.log('Captcha verify result:', result);
 
         if (result.success) {
           setIsCaptchaVerified(true);
           setCaptchaToken(result.token || '');
           setError('');
+          // 验证成功后短暂停留再关闭弹层，让用户看到成功反馈
+          setTimeout(() => setShowCaptcha(false), 550);
         } else {
           setError(result.message || '验证失败，请重试');
           setSliderX(0);
@@ -198,18 +212,34 @@ export default function Login() {
     if (!isDragging) {
       doVerify();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDragging]);
+
+  const openCaptcha = () => {
+    if (!username || !password) {
+      setError('请先填写用户名和密码');
+      return;
+    }
+    setError('');
+    setShowCaptcha(true);
+    if (!captcha || !isCaptchaVerified) {
+      loadCaptcha();
+    }
+  };
 
   const handleLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    
+
     if (!username || !password) {
       setError('请输入用户名和密码');
       return;
     }
 
+    // 未完成验证时，引导用户打开验证弹层，而不是让按钮"点了没反应"
     if (!isCaptchaVerified && !autoLogin) {
-      setError('请完成滑块验证');
+      setError('请先完成滑块验证');
+      setShowCaptcha(true);
+      if (!captcha) loadCaptcha();
       return;
     }
 
@@ -217,64 +247,66 @@ export default function Login() {
     setError('');
 
     try {
-      let result = await login(
-        username, 
-        password, 
+      const result = await login(
+        username,
+        password,
         nodeApiUrl,
         captcha?.captcha_id || '',
         captchaToken || '',
         totpCode || undefined
       );
-      
-      console.log('Login result:', result);
-      
+
       if (!result.success) {
         if (result.message?.includes('TOTP') || result.message?.includes('验证码')) {
           setError(result.message);
           setLoading(false);
           if (!autoLogin) {
+            setIsCaptchaVerified(false);
+            setCaptchaToken('');
             loadCaptcha();
           }
           return;
         }
-        
+
         setError(result.message || '登录失败');
         setLoading(false);
         if (!autoLogin) {
+          setIsCaptchaVerified(false);
+          setCaptchaToken('');
           loadCaptcha();
         }
         return;
       }
-      
-      // 后端返回的数据结构: result.data.token, result.data.user_info, result.data.nodes
+
       const loginData = (result as any).data || result;
       const token = loginData.token || '';
       const userInfo = loginData.user_info || loginData.user;
       const nodes = loginData.nodes || loginData.servers || [];
-      
-      // 转换用户信息
-      const user: any = userInfo ? {
-        id: userInfo.id,
-        username: userInfo.username,
-        email: userInfo.email,
-        trafficTotal: userInfo.traffic_total ?? userInfo.trafficTotal ?? 0,
-        trafficUsed: userInfo.traffic_used ?? userInfo.trafficUsed ?? 0,
-        expiresAt: userInfo.expires_at ?? userInfo.expiresAt ?? '',
-        enabled: userInfo.enabled ?? true,
-      } : null;
-      
-      // 转换节点列表
-      const servers = Array.isArray(nodes) ? nodes.map((node: any) => ({
-        id: node.id || '',
-        name: node.name || '',
-        address: node.address || '',
-        port: node.port || 0,
-        wsPath: node.ws_path || node.wsPath || '/ws',
-        location: node.location || '',
-        status: (node.status || 'online') as 'online' | 'offline',
-      })) : [];
-      
-      console.log('Login data extracted:', { token, user, servers });
+
+      const user: any = userInfo
+        ? {
+            id: userInfo.id,
+            username: userInfo.username,
+            email: userInfo.email,
+            trafficTotal: userInfo.traffic_total ?? userInfo.trafficTotal ?? 0,
+            trafficUsed: userInfo.traffic_used ?? userInfo.trafficUsed ?? 0,
+            expiresAt: userInfo.expires_at ?? userInfo.expiresAt ?? '',
+            enabled: userInfo.enabled ?? true,
+          }
+        : null;
+
+      const servers = Array.isArray(nodes)
+        ? nodes.map((node: any) => ({
+            id: node.id || '',
+            name: node.name || '',
+            address: node.address || '',
+            port: node.port || 0,
+            wsPath: node.ws_path || node.wsPath || '/ws',
+            location: node.location || '',
+            status: (node.status || 'online') as 'online' | 'offline',
+          }))
+        : [];
+
       useAppStore.getState().login(user, servers, token, password);
 
       updateConfig({
@@ -286,18 +318,13 @@ export default function Login() {
       });
 
       setTimeout(() => {
-        const storeUser = useAppStore.getState().user;
-        const storeServers = useAppStore.getState().servers;
-        console.log('After login - store user:', storeUser);
-        console.log('After login - store servers:', storeServers);
-        console.log('After login - isLoggedIn:', useAppStore.getState().isLoggedIn);
-        console.log('Navigating to dashboard...');
         navigate('/dashboard');
-      }, 300);
+      }, 200);
     } catch (err: any) {
-      console.error('Login error:', err);
       setError(err.message || '登录失败，请重试');
       if (!autoLogin) {
+        setIsCaptchaVerified(false);
+        setCaptchaToken('');
         loadCaptcha();
       }
     } finally {
@@ -305,7 +332,6 @@ export default function Login() {
     }
   };
 
-  // 输入时清除错误
   const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setUsername(e.target.value);
     if (error) setError('');
@@ -321,280 +347,445 @@ export default function Login() {
     if (error) setError('');
   };
 
+  const cycleTheme = () => {
+    const idx = THEME_CYCLE.indexOf(config.themeMode as ThemeMode);
+    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+    updateConfig({ themeMode: next });
+  };
+
+  const ThemeIcon = config.themeMode === 'light' ? Sun : config.themeMode === 'dark' ? Moon : Monitor;
+
+  const captchaReady = !captchaLoading && !!captcha;
+
   return (
-    <div className="w-full flex flex-col items-center justify-start overflow-y-auto bg-gradient-to-br from-slate-900 via-blue-900 to-purple-900" style={{ minHeight: '100vh', padding: '20px' }}>
-      <div className="w-full max-w-md">
-        {/* Logo */}
-        <div className="text-center mb-4">
-          <div className="w-12 h-12 mx-auto mb-2 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center">
-            <Server size={24} className="text-white" />
-          </div>
-          <h1 className="text-xl font-bold text-white mb-0.5">Aldux Proxy</h1>
-          <p className="text-gray-400 text-xs">安全、快速、稳定的代理服务</p>
-        </div>
+    <div className="h-full w-full overflow-y-auto app-bg">
+      {/* 主题切换 */}
+      <button
+        onClick={cycleTheme}
+        className="btn btn-ghost fixed right-4 top-4 z-20 !px-3 !py-2 text-xs"
+        title={`主题：${THEME_LABEL[config.themeMode as ThemeMode]}（点击切换）`}
+      >
+        <ThemeIcon size={15} />
+        {THEME_LABEL[config.themeMode as ThemeMode]}
+      </button>
 
-        {/* 登录卡片 */}
-        <div className="glass rounded-lg p-4 shadow-lg w-full">
-          <h2 className="text-base font-semibold text-white mb-4 text-center">用户登录</h2>
+      <div className="min-h-full flex flex-col items-center justify-center px-6 py-10">
+        <div className="w-full max-w-5xl fade-in-up">
+          <div className="card-raised overflow-hidden grid md:grid-cols-[1.05fr_minmax(0,430px)]">
+            {/* ── 左：品牌面板 ── */}
+            <aside
+              className="hidden md:flex flex-col justify-between p-9"
+              style={{ background: 'var(--brand-panel)' }}
+            >
+              <div>
+                <div className="flex items-center gap-3">
+                  <div
+                    className="w-11 h-11 rounded-xl flex items-center justify-center"
+                    style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
+                  >
+                    <Shield size={22} />
+                  </div>
+                  <div>
+                    <h1 className="text-lg font-semibold" style={{ color: 'rgb(var(--fg-primary))' }}>
+                      Aldux Proxy
+                    </h1>
+                    <p className="text-xs" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                      安全代理客户端
+                    </p>
+                  </div>
+                </div>
 
-          <form onSubmit={handleLogin} className="space-y-2.5">
-            {/* 用户名 */}
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">用户名</label>
-              <div className="relative">
-                <User size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-                <input
-                  type="text"
-                  value={username}
-                  onChange={handleUsernameChange}
-                  placeholder="请输入用户名"
-                  className="w-full pl-8 pr-2.5 py-2 bg-white/5 border border-white/10 rounded-md text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all text-xs"
-                />
+                <p className="mt-7 text-sm leading-relaxed" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                  加密隧道传输、多节点智能调度，一键接管系统代理，
+                  让所有应用的流量都走安全通道。
+                </p>
+
+                <ul className="mt-7 space-y-4">
+                  {[
+                    { Icon: ShieldCheck, title: 'TLS 1.3 加密', desc: 'X25519 密钥交换，流量全程加密' },
+                    { Icon: Zap, title: '多路复用', desc: '单连接承载多流，延迟更低' },
+                    { Icon: Globe2, title: '系统代理接管', desc: '连接后自动配置，无需手动设置' },
+                  ].map(({ Icon, title, desc }) => (
+                    <li key={title} className="flex items-start gap-3">
+                      <div
+                        className="mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: 'rgb(var(--brand) / 0.16)', color: 'rgb(var(--brand))' }}
+                      >
+                        <Icon size={15} />
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium" style={{ color: 'rgb(var(--fg-primary))' }}>
+                          {title}
+                        </p>
+                        <p className="text-xs mt-0.5" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                          {desc}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               </div>
-            </div>
 
-            {/* 密码 */}
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">密码</label>
-              <div className="relative">
-                <Lock size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={handlePasswordChange}
-                  placeholder="请输入密码"
-                  className="w-full pl-8 pr-8 py-2 bg-white/5 border border-white/10 rounded-md text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all text-xs"
-                />
+              <p className="text-xs" style={{ color: 'rgb(var(--fg-tertiary))' }}>
+                © 2024 Aldux Proxy · v{appVersion}
+              </p>
+            </aside>
+
+            {/* ── 右：登录表单 ── */}
+            <section className="p-7 sm:p-9 bg-surface">
+              <div className="md:hidden flex items-center gap-3 mb-6">
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center"
+                  style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
+                >
+                  <Shield size={20} />
+                </div>
+                <div>
+                  <h1 className="text-base font-semibold text-fg-primary">Aldux Proxy</h1>
+                  <p className="text-xs text-fg-secondary">安全代理客户端</p>
+                </div>
+              </div>
+
+              <h2 className="text-xl font-semibold text-fg-primary">欢迎回来</h2>
+              <p className="text-sm text-fg-secondary mt-1">请登录以继续使用代理服务</p>
+
+              <form onSubmit={handleLogin} className="mt-6 space-y-4">
+                <div>
+                  <label className="label">用户名</label>
+                  <div className="relative">
+                    <User size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={handleUsernameChange}
+                      placeholder="请输入用户名"
+                      autoComplete="username"
+                      className="input !pl-10"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="label">密码</label>
+                  <div className="relative">
+                    <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={handlePasswordChange}
+                      placeholder="请输入密码"
+                      autoComplete="current-password"
+                      className="input !pl-10 !pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-tertiary hover:text-fg-primary hover:bg-hover transition-colors"
+                      title={showPassword ? '隐藏密码' : '显示密码'}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="label">
+                    TOTP 验证码 <span className="text-fg-tertiary font-normal">（如已启用双因素认证）</span>
+                  </label>
+                  <div className="relative">
+                    <Shield size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
+                    <input
+                      type="text"
+                      value={totpCode}
+                      onChange={handleTotpChange}
+                      placeholder="6 位数字，可留空"
+                      maxLength={6}
+                      className="input !pl-10 font-mono tracking-[0.3em] text-center"
+                    />
+                  </div>
+                </div>
+
+                {/* 滑块验证状态行 —— 验证码本体在弹层里，不再撑高卡片 */}
+                <div className="card-inset p-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: isCaptchaVerified ? 'rgb(var(--ok) / 0.14)' : 'rgb(var(--warn) / 0.14)',
+                        color: isCaptchaVerified ? 'rgb(var(--ok))' : 'rgb(var(--warn))',
+                      }}
+                    >
+                      {isCaptchaVerified ? <Check size={16} /> : <Shield size={16} />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-fg-primary">
+                        {isCaptchaVerified ? '安全验证已通过' : '需要完成安全验证'}
+                      </p>
+                      <p className="text-xs text-fg-tertiary truncate">
+                        {isCaptchaVerified ? '可以点击登录了' : '拖动滑块完成拼图验证'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openCaptcha}
+                    className={`btn ${isCaptchaVerified ? 'btn-ghost' : 'btn-soft'} !px-3 !py-1.5 text-xs shrink-0`}
+                  >
+                    {isCaptchaVerified ? '重新验证' : '开始验证'}
+                  </button>
+                </div>
+
+                <details className="group">
+                  <summary className="cursor-pointer select-none text-xs text-fg-secondary hover:text-fg-primary transition-colors list-none flex items-center gap-1.5">
+                    <span className="inline-block transition-transform group-open:rotate-90">▸</span>
+                    高级选项（服务器地址）
+                  </summary>
+                  <div className="mt-3">
+                    <label className="label">节点 API 地址</label>
+                    <div className="relative">
+                      <Server size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
+                      <input
+                        type="text"
+                        value={nodeApiUrl}
+                        onChange={(e) => setNodeApiUrl(e.target.value)}
+                        placeholder="https://your-server:8443"
+                        className="input !pl-10 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                <div className="flex items-center gap-5 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rememberPassword}
+                      onChange={(e) => setRememberPassword(e.target.checked)}
+                      className="w-4 h-4 rounded"
+                      style={{ accentColor: 'rgb(var(--brand))' }}
+                    />
+                    <span className="text-[13px] text-fg-secondary">记住密码</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoLogin}
+                      onChange={(e) => setAutoLogin(e.target.checked)}
+                      className="w-4 h-4 rounded"
+                      style={{ accentColor: 'rgb(var(--brand))' }}
+                    />
+                    <span className="text-[13px] text-fg-secondary">自动登录</span>
+                  </label>
+                </div>
+
+                {error && (
+                  <div
+                    className="flex items-start gap-2 p-3 rounded-lg text-[13px]"
+                    style={{
+                      background: 'rgb(var(--danger) / 0.1)',
+                      border: '1px solid rgb(var(--danger) / 0.3)',
+                      color: 'rgb(var(--danger))',
+                    }}
+                  >
+                    <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                    <span className="leading-relaxed">{error}</span>
+                  </div>
+                )}
+
+                <button type="submit" disabled={loading} className="btn btn-primary w-full !py-3 text-[15px]">
+                  {loading ? (
+                    <>
+                      <span
+                        className="w-4 h-4 rounded-full animate-spin"
+                        style={{
+                          border: '2px solid rgb(var(--brand-fg) / 0.35)',
+                          borderTopColor: 'rgb(var(--brand-fg))',
+                        }}
+                      />
+                      登录中...
+                    </>
+                  ) : (
+                    '登 录'
+                  )}
+                </button>
+
+                <button type="button" onClick={() => setShowDiagnose(true)} className="btn btn-ghost w-full">
+                  <Activity size={16} />
+                  网络环境检查
+                </button>
+              </form>
+            </section>
+          </div>
+
+          <p className="text-center text-xs text-fg-tertiary mt-5 md:hidden">
+            © 2024 Aldux Proxy · v{appVersion}
+          </p>
+        </div>
+      </div>
+
+      {/* ── 滑块验证弹层 ── */}
+      {showCaptcha && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 overlay-in"
+          style={{ background: 'rgb(var(--shadow) / 0.55)' }}
+          onClick={() => setShowCaptcha(false)}
+        >
+          <div
+            className="card-raised modal-in w-full max-w-[400px] p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-9 h-9 rounded-lg flex items-center justify-center"
+                  style={{ background: 'rgb(var(--brand) / 0.14)', color: 'rgb(var(--brand))' }}
+                >
+                  <Shield size={17} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-fg-primary">安全验证</h3>
+                  <p className="text-xs text-fg-tertiary">拖动滑块，使拼图对齐缺口</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors"
+                  onClick={loadCaptcha}
+                  disabled={captchaLoading}
+                  className="icon-btn !w-8 !h-8"
+                  title="刷新验证码"
                 >
-                  {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  <RefreshCw size={15} className={captchaLoading ? 'animate-spin' : ''} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCaptcha(false)}
+                  className="icon-btn !w-8 !h-8"
+                  title="关闭"
+                >
+                  <X size={16} />
                 </button>
               </div>
             </div>
 
-            {/* TOTP 验证码 */}
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">
-                TOTP 验证码 <span className="text-gray-500 text-[10px]">(如已启用)</span>
-              </label>
-              <div className="relative">
-                <Shield size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
-                <input
-                  type="text"
-                  value={totpCode}
-                  onChange={handleTotpChange}
-                  placeholder="请输入6位验证码"
-                  className="w-full pl-8 pr-2.5 py-2 bg-white/5 border border-white/10 rounded-md text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all font-mono text-center tracking-widest text-xs"
-                  maxLength={6}
-                />
-              </div>
-            </div>
-
-            {/* 滑块验证码 */}
-            {(username && password) && (
-              <div className="w-full">
-                <label className="block text-xs font-medium text-gray-300 mb-2">
-                  滑块验证
-                  <button
-                    type="button"
-                    onClick={loadCaptcha}
-                    disabled={captchaLoading}
-                    className="ml-2 text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-[10px]"
-                  >
-                    <RefreshCw size={10} className={captchaLoading ? 'animate-spin' : ''} />
-                    刷新
-                  </button>
-                </label>
-                
+            <div className="flex flex-col items-center gap-3">
+              {/* 背景图：固定 320x160 与后端生成尺寸一致，保证像素对齐 */}
+              <div
+                className="rounded-xl overflow-hidden relative"
+                style={{
+                  width: 320,
+                  height: 160,
+                  background: 'rgb(var(--bg-inset))',
+                  border: '1px solid rgb(var(--border-default))',
+                }}
+              >
                 {captchaLoading ? (
-                  <div className="h-8 flex items-center justify-center bg-white/5 rounded-lg border border-white/10">
-                    <div className="w-3 h-3 border-2 border-white/30 border-t-blue-500 rounded-full animate-spin" />
+                  <div className="w-full h-full flex items-center justify-center">
+                    <span className="w-5 h-5 border-2 border-line border-t-brand rounded-full animate-spin" />
                   </div>
+                ) : captcha?.background_image ? (
+                  <img
+                    src={captcha.background_image}
+                    alt="验证码背景"
+                    width={320}
+                    height={160}
+                    style={{ width: 320, height: 160, objectFit: 'none', display: 'block' }}
+                    draggable={false}
+                  />
                 ) : (
-                  <div className="space-y-2 flex flex-col items-center">
-                    {/* 验证码背景图 - 固定320x160与后端生成尺寸一致，确保像素位置准确 */}
-                    <div 
-                      className="bg-white/5 rounded-lg border border-white/10 overflow-hidden relative shadow-inner" 
-                      style={{ width: '320px', height: '160px', minWidth: '320px', minHeight: '160px' }}
-                    >
-                      {captcha?.background_image ? (
-                        <img 
-                          src={captcha.background_image} 
-                          alt="Captcha" 
-                          width={320}
-                          height={160}
-                          style={{ width: '320px', height: '160px', objectFit: 'none', display: 'block' }}
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-blue-900/30 to-purple-900/30">
-                          <div className="text-center text-gray-500">
-                            <p className="text-xs">滑块验证码</p>
-                            <p className="text-xs mt-1">拖动下方滑块完成验证</p>
-                          </div>
-                        </div>
-                      )}
-                      {captcha?.slider_image && captcha?.slider_y !== undefined && (
-                        <img
-                          src={captcha.slider_image}
-                          alt="Slider"
-                          className="absolute pointer-events-none"
-                          width={captcha.slider_width || 50}
-                          height={captcha.slider_height || 50}
-                          style={{
-                            // 滑块图像中心对齐滑块按钮中心，让拼图块和缺口视觉对齐
-                            // 滑块按钮宽度 40px，滑块图像宽度 50px
-                            // 偏移 = (按钮宽度 - 图像宽度) / 2 = (40-50)/2 = -5
-                            left: `${sliderX - 5}px`,
-                            top: `${captcha.slider_y}px`,
-                            width: `${captcha.slider_width || 50}px`,
-                            height: `${captcha.slider_height || 50}px`,
-                            objectFit: 'none',
-                          }}
-                        />
-                      )}
-                    </div>
-
-                    {/* 滑块 - 固定320px宽度与背景图一致 */}
-                    <div 
-                      ref={sliderContainerRef}
-                      className="relative h-9 bg-gradient-to-r from-gray-800/50 to-gray-700/50 rounded-lg border border-white/10 overflow-hidden shadow-inner"
-                      style={{ width: '320px' }}
-                    >
-                      {/* 已滑过的轨迹 */}
-                      <div 
-                        className="absolute left-0 top-0 h-full bg-gradient-to-r from-blue-500/50 to-purple-500/50 transition-all"
-                        style={{ width: `${sliderX}px` }}
-                      />
-                      
-                      {/* 提示文字 */}
-                      <div className="absolute inset-0 flex items-center justify-center text-gray-400 text-xs pointer-events-none">
-                        {isCaptchaVerified ? (
-                          <span className="text-green-400 flex items-center gap-1">
-                            <Check size={12} /> 验证成功
-                          </span>
-                        ) : isDragging ? '松开完成验证' : '向右拖动滑块'}
-                      </div>
-                      
-                      {/* 滑块按钮 */}
-                      <div
-                        ref={sliderRef}
-                        onMouseDown={handleSliderMouseDown}
-                        onTouchStart={handleSliderTouchStart}
-                        className={`absolute top-0 left-0 w-9 h-full flex items-center justify-center rounded-lg cursor-pointer transition-all select-none touch-none shadow-lg ${
-                          isCaptchaVerified 
-                            ? 'bg-gradient-to-r from-green-500 to-green-400' 
-                            : isDragging 
-                              ? 'bg-gradient-to-r from-blue-500 to-blue-400 scale-105' 
-                              : 'bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400'
-                        }`}
-                        style={{ transform: `translateX(${sliderX}px)` }}
-                      >
-                        {isCaptchaVerified ? (
-                          <Check size={16} className="text-white" />
-                        ) : (
-                          <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" />
-                          </svg>
-                        )}
-                      </div>
-                    </div>
+                  <div className="w-full h-full flex items-center justify-center text-fg-tertiary text-xs">
+                    验证码加载失败，请点击刷新
                   </div>
                 )}
-              </div>
-            )}
 
-            {/* 节点地址（高级选项，默认隐藏） */}
-            <details className="text-[10px]">
-              <summary className="text-gray-400 cursor-pointer hover:text-white transition-colors">
-                高级选项
-              </summary>
-              <div className="mt-1.5">
-                <label className="block text-[10px] font-medium text-gray-300 mb-1">节点地址</label>
-                <input
-                  type="text"
-                  value={nodeApiUrl}
-                  onChange={(e) => setNodeApiUrl(e.target.value)}
-                  placeholder="https://your-server:8443"
-                  className="w-full px-2.5 py-1.5 bg-white/5 border border-white/10 rounded-md text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all text-[10px]"
-                />
+                {!captchaLoading && captcha?.slider_image && captcha?.slider_y !== undefined && (
+                  <img
+                    src={captcha.slider_image}
+                    alt="拼图块"
+                    className="absolute pointer-events-none"
+                    width={captcha.slider_width || 50}
+                    height={captcha.slider_height || 50}
+                    style={{
+                      left: `${sliderX - 5}px`,
+                      top: `${captcha.slider_y}px`,
+                      width: `${captcha.slider_width || 50}px`,
+                      height: `${captcha.slider_height || 50}px`,
+                      objectFit: 'none',
+                    }}
+                    draggable={false}
+                  />
+                )}
               </div>
-            </details>
 
-            {/* 记住密码和自动登录 */}
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={rememberPassword}
-                  onChange={(e) => setRememberPassword(e.target.checked)}
-                  className="w-3 h-3 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
+              {/* 滑轨：固定 320px 与背景图一致 */}
+              <div
+                ref={sliderContainerRef}
+                className="relative rounded-xl overflow-hidden select-none"
+                style={{
+                  width: 320,
+                  height: 40,
+                  background: 'rgb(var(--bg-inset))',
+                  border: '1px solid rgb(var(--border-default))',
+                }}
+              >
+                <div
+                  className="absolute left-0 top-0 h-full transition-[width] duration-75"
+                  style={{
+                    width: `${sliderX}px`,
+                    background: 'rgb(var(--brand) / 0.22)',
+                  }}
                 />
-                <span className="text-[10px] text-gray-400">记住密码</span>
-              </label>
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoLogin}
-                  onChange={(e) => setAutoLogin(e.target.checked)}
-                  className="w-3 h-3 rounded border-white/20 bg-white/5 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
-                />
-                <span className="text-[10px] text-gray-400">自动登录</span>
-              </label>
+
+                <div className="absolute inset-0 flex items-center justify-center text-xs text-fg-tertiary pointer-events-none">
+                  {isCaptchaVerified ? (
+                    <span className="flex items-center gap-1.5" style={{ color: 'rgb(var(--ok))' }}>
+                      <Check size={14} /> 验证成功
+                    </span>
+                  ) : isDragging ? (
+                    '松开完成验证'
+                  ) : (
+                    '按住滑块向右拖动'
+                  )}
+                </div>
+
+                <div
+                  ref={sliderRef}
+                  onMouseDown={handleSliderMouseDown}
+                  onTouchStart={handleSliderTouchStart}
+                  className="absolute top-0 left-0 h-full w-10 flex items-center justify-center rounded-xl cursor-grab active:cursor-grabbing touch-none"
+                  style={{
+                    transform: `translateX(${sliderX}px)`,
+                    background: isCaptchaVerified ? 'rgb(var(--ok))' : 'rgb(var(--brand))',
+                    color: 'rgb(var(--brand-fg))',
+                    boxShadow: '0 2px 8px rgb(var(--shadow) / 0.25)',
+                    transition: isDragging ? 'none' : 'transform 120ms ease',
+                  }}
+                >
+                  {isCaptchaVerified ? (
+                    <Check size={17} />
+                  ) : (
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" />
+                    </svg>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-xs text-fg-tertiary h-4">
+                {isCaptchaVerified ? '验证通过，正在返回登录…' : captchaReady ? '验证失败可点击右上角刷新' : ''}
+              </p>
             </div>
-
-            {/* 错误提示 */}
-            {error && (
-              <div className="p-2 bg-red-500/20 border border-red-500/30 rounded-md text-red-400 text-[10px] flex items-center gap-1">
-                <AlertCircle size={12} />
-                {error}
-              </div>
-            )}
-
-            {/* 登录按钮 */}
-            <button
-              type="submit"
-              disabled={loading || !username || !password || !isCaptchaVerified}
-              className="w-full py-2 px-4 bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-semibold rounded-md transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed text-xs"
-            >
-              {loading ? (
-                <span className="flex items-center justify-center gap-1.5">
-                  <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  登录中...
-                </span>
-              ) : (
-                '登 录'
-              )}
-            </button>
-
-            {/* 网络检查按钮 */}
-            <button
-              type="button"
-              onClick={() => setShowDiagnose(true)}
-              className="mt-3 w-full py-2 px-4 bg-white/5 hover:bg-white/10 text-gray-300 text-xs rounded-md border border-white/10 flex items-center justify-center gap-1.5 transition"
-            >
-              <Activity size={14} className="text-indigo-400" />
-              网络环境检查
-            </button>
-          </form>
+          </div>
         </div>
+      )}
 
-        {/* 底部信息 */}
-        <div className="text-center mt-3 text-gray-500 text-[10px]">
-          <p>© 2024 Aldux Proxy. All rights reserved.</p>
-          <p className="mt-0.5">Version 1.0.0</p>
-        </div>
-      </div>
-
-      {/* 网络诊断弹窗 */}
       <NetworkDiagnoseModal
         open={showDiagnose}
         onClose={() => setShowDiagnose(false)}
         request={{
           managerApiUrl: config.managerApiUrl,
           nodeApiUrl: nodeApiUrl || config.nodeApiUrl,
+          localProxyPort: config.proxyType === 'http' ? config.httpPort : config.socksPort,
         }}
       />
     </div>

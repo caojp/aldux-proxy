@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -54,6 +57,14 @@ var (
 	currentServer   string
 	currentServerID string
 	currentToken    string
+
+	// 当前连接使用的本地端口与远端地址，供健康巡检使用
+	currentSocksPort  int
+	currentHttpPort   int
+	currentProxyType  string
+	currentManagerURL string
+	// 最近一次断开的原因（用于向前端解释"为什么断了"）
+	lastDisconnectReason string
 
 	// SSE subscribers
 	sseClients   map[chan string]struct{}
@@ -108,16 +119,25 @@ func broadcastSSE(data string) {
 	}
 }
 
-// broadcastStatus pushes the current connection status to all SSE subscribers.
-func broadcastStatus() {
+// statusPayload 生成统一的 status 事件负载。
+// 断开时会带上 reason，让前端能告诉用户"为什么断了"。
+func statusPayload() string {
 	clientMutex.Lock()
 	connected := isConnected
 	server := currentServer
+	reason := ""
+	if !connected {
+		reason = lastDisconnectReason
+	}
 	clientMutex.Unlock()
 
-	payload := fmt.Sprintf(`event: status\ndata: {"connected":%v,"serverName":"%s"}\n\n`,
-		connected, escapeJSONString(server))
-	broadcastSSE(payload)
+	return fmt.Sprintf(`event: status\ndata: {"connected":%v,"serverName":"%s","reason":"%s"}\n\n`,
+		connected, escapeJSONString(server), escapeJSONString(reason))
+}
+
+// broadcastStatus pushes the current connection status to all SSE subscribers.
+func broadcastStatus() {
+	broadcastSSE(statusPayload())
 }
 
 func setCORSHeaders(w http.ResponseWriter) {
@@ -157,6 +177,10 @@ func main() {
 
 	addLog("INFO", fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
 	fmt.Println(fmt.Sprintf("Desktop backend API server started on %s", strings.TrimPrefix(addr, ":")))
+
+	// 启动健康巡检，及时发现"隧道已断但进程还在"的情况
+	go startHealthMonitor()
+
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -245,6 +269,12 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	addLog("INFO", fmt.Sprintf("Starting connection to server: %s (%s:%d)", req.ServerName, req.ServerAddress, req.ServerPort))
 	addLog("INFO", fmt.Sprintf("Request parameters: ServerId=%s, ServerName=%s, ServerAddress=%s, ServerPort=%d", req.ServerId, req.ServerName, req.ServerAddress, req.ServerPort))
+
+	// 记录本次连接参数，供健康巡检判断"隧道是否还活着"
+	currentSocksPort = req.SocksPort
+	currentHttpPort = req.HttpPort
+	currentProxyType = req.ProxyType
+	lastDisconnectReason = ""
 	addLog("INFO", fmt.Sprintf("Request parameters: ServerWsPath=%s, NodeApiUrl=%s, ManagerApiUrl=%s", req.ServerWsPath, req.NodeApiUrl, req.ManagerApiUrl))
 	addLog("INFO", fmt.Sprintf("Request parameters: SocksPort=%d, HttpPort=%d", req.SocksPort, req.HttpPort))
 	addLog("INFO", fmt.Sprintf("Request parameters: ProxyType=%s", req.ProxyType))
@@ -265,6 +295,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 	if managerUrl == "" {
 		managerUrl = "https://www.aldus.cn:8443"
 	}
+	currentManagerURL = managerUrl
 
 	addLog("INFO", fmt.Sprintf("Using client executable: %s", clientPath))
 
@@ -441,6 +472,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		if wasConnected {
 			addLog("WARN", "Client process exited unexpectedly while connected")
+			lastDisconnectReason = "本地代理进程已退出"
 		}
 		// 始终清除状态，确保可以重新连接
 		isConnected = false
@@ -549,6 +581,7 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		isConnected = false
 		currentServer = ""
 		currentServerID = ""
+		lastDisconnectReason = ""
 		clientMutex.Unlock()
 	}
 	// Even if we didn't get the lock, the cmd.Wait() goroutine in
@@ -651,12 +684,7 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 	sseClientsMu.Unlock()
 
 	// Send initial status snapshot so the UI renders immediately on connect.
-	clientMutex.Lock()
-	connected := isConnected
-	server := currentServer
-	clientMutex.Unlock()
-	fmt.Fprintf(w, "event: status\ndata: {\"connected\":%v,\"serverName\":\"%s\"}\n\n",
-		connected, escapeJSONString(server))
+	fmt.Fprint(w, statusPayload())
 	flusher.Flush()
 
 	// Keep the connection alive with periodic heartbeats (browsers may
@@ -716,6 +744,145 @@ func waitForPort(port int, timeout time.Duration) bool {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return false
+}
+
+// ========================================================================
+// 健康巡检
+//
+// 只靠"子进程退出"判断断开是不够的：系统休眠、切换网络、节点重启
+// 都可能让隧道失效，但客户端进程仍在运行，UI 会一直显示"已连接"。
+// 这里定期做三层检查：进程存活 → 本地端口监听 → 穿透探测。
+// 任一失败并连续出现，就置为断开并通过 SSE 上报 reason。
+// ========================================================================
+
+func portListening(port int) bool {
+	if port <= 0 {
+		return true
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 800*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// probeThroughProxy 通过本地 HTTP 代理访问远端健康检查接口。
+// 能成功说明"本地 → 节点 → 服务端"整条链路可用。
+// 无法探测时返回 true（不作为失败依据，避免误报）。
+func probeThroughProxy(httpPort int, target string) bool {
+	if httpPort <= 0 || target == "" {
+		return true
+	}
+	proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", httpPort))
+	if err != nil {
+		return true
+	}
+	transport := &http.Transport{
+		Proxy:                 http.ProxyURL(proxyURL),
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+		DialContext:           (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 8 * time.Second,
+	}
+	client := &http.Client{Transport: transport, Timeout: 12 * time.Second}
+	resp, err := client.Get(target)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return true
+}
+
+func startHealthMonitor() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	portFailures := 0
+	probeFailures := 0
+	ticks := 0
+
+	for range ticker.C {
+		ticks++
+
+		clientMutex.Lock()
+		connected := isConnected
+		cmd := clientCmd
+		server := currentServer
+		socksPort := currentSocksPort
+		httpPort := currentHttpPort
+		proxyType := currentProxyType
+		managerURL := currentManagerURL
+		clientMutex.Unlock()
+
+		if !connected {
+			portFailures = 0
+			probeFailures = 0
+			continue
+		}
+
+		reason := ""
+
+		// 1) 子进程是否还在运行
+		if cmd == nil || cmd.Process == nil {
+			reason = "本地代理进程已退出"
+		} else if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+			reason = "本地代理进程已退出"
+		}
+
+		// 2) 本地代理端口是否还在监听（只看当前代理类型对应的端口）
+		if reason == "" {
+			if strings.EqualFold(proxyType, "socks5") {
+				if !portListening(socksPort) {
+					reason = fmt.Sprintf("本地 SOCKS5 端口 %d 已停止监听", socksPort)
+				}
+			} else {
+				if !portListening(httpPort) {
+					reason = fmt.Sprintf("本地 HTTP 端口 %d 已停止监听", httpPort)
+				}
+			}
+		}
+
+		if reason == "" {
+			portFailures = 0
+		} else {
+			portFailures++
+		}
+
+		// 3) 穿透探测（每 6 个周期 ≈ 30 秒一次）；仅在 HTTP 代理模式下可用
+		if reason == "" && ticks%6 == 0 && !strings.EqualFold(proxyType, "socks5") {
+			target := ""
+			if managerURL != "" {
+				target = strings.TrimRight(managerURL, "/") + "/api/health"
+			}
+			if target != "" && !probeThroughProxy(httpPort, target) {
+				probeFailures++
+				if probeFailures >= 3 {
+					reason = "与节点/服务端的连接已中断（连续探测失败）"
+				}
+			} else {
+				probeFailures = 0
+			}
+		}
+
+		// 端口/进程异常需连续 2 次、探测失败需连续 3 次才判定断开
+		if reason == "" || (portFailures < 2 && probeFailures < 3) {
+			continue
+		}
+
+		clientMutex.Lock()
+		wasConnected := isConnected
+		isConnected = false
+		lastDisconnectReason = reason
+		clientMutex.Unlock()
+
+		if wasConnected {
+			addLog("ERROR", fmt.Sprintf("代理连接已中断: %s（节点: %s）", reason, server))
+			broadcastStatus()
+		}
+		portFailures = 0
+		probeFailures = 0
+	}
 }
 
 func getClientPath() string {

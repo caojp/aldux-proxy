@@ -9,6 +9,33 @@ export function setOnTokenExpired(callback: () => void) {
   onTokenExpiredCallback = callback;
 }
 
+/**
+ * 退出登录 / 回到登录页之前的强制断开。
+ *
+ * 必须由主进程统一执行（杀代理客户端进程 + 还原系统代理），而不是渲染层自己拼
+ * setSystemProxy + axios disconnect —— 后者在 logout() 清空 store/token 之后就
+ * 失去了上下文，失败也无从感知，最后就是"回到登录页了但代理还在跑"。
+ *
+ * 带超时兜底，绝不把用户卡在退不出去的状态里。
+ */
+export async function disconnectBeforeLogout(
+  timeoutMs = 6000
+): Promise<{ ok: boolean; detail: string }> {
+  try {
+    if (window.electronAPI?.prepareLogout) {
+      return await Promise.race([
+        window.electronAPI.prepareLogout(),
+        new Promise<{ ok: boolean; detail: string }>((resolve) =>
+          setTimeout(() => resolve({ ok: false, detail: '断开超时' }), timeoutMs)
+        ),
+      ]);
+    }
+  } catch (e: any) {
+    return { ok: false, detail: e?.message || String(e) };
+  }
+  return { ok: false, detail: '当前环境不支持主进程清理' };
+}
+
 // 判断错误是否是 Token 过期/无效导致的
 export function isTokenExpiredError(error: any): boolean {
   const status = error?.response?.status;
@@ -454,14 +481,21 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
 }
 
 // 获取连接状态（通过本地 API）
-export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string }> {
+// ok=false 表示本地后端不可达（区别于"后端可达但未连接"），
+// 调用方必须据此避免把"后端没响应"误判成"连接已断开"。
+export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string; ok: boolean }> {
   const url = `${getLocalApiUrlSync()}/status`;
   try {
-    const response = await api.get(url);
-    return response.data;
+    const response = await api.get(url, { timeout: 4000 });
+    const data = response.data || {};
+    return {
+      connected: data.connected === true,
+      serverName: typeof data.serverName === 'string' ? data.serverName : '',
+      ok: true,
+    };
   } catch (error) {
     console.error('Get status error:', error);
-    return { connected: false, serverName: '' };
+    return { connected: false, serverName: '', ok: false };
   }
 }
 

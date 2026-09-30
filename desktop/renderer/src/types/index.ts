@@ -48,6 +48,18 @@ export interface AppConfig {
   closeToTray: boolean;
   backendPort: number;
   token?: string;
+  /** 界面主题：跟随系统 / 强制亮色 / 强制深色 */
+  themeMode: 'system' | 'light' | 'dark';
+  /** Dashboard 数据自动刷新间隔（秒），0 表示不自动刷新 */
+  refreshInterval: number;
+  /** 睡眠唤醒后是否自动重连 */
+  autoReconnectOnWake: boolean;
+  /** 连接成功时弹系统通知 */
+  notifyOnConnect: boolean;
+  /** 断开连接时弹系统通知 */
+  notifyOnDisconnect: boolean;
+  /** 流量用量达到阈值时提醒 */
+  notifyOnTraffic: boolean;
 }
 
 export interface TrafficStats {

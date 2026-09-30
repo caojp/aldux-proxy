@@ -71,6 +71,12 @@ const defaultConfig: AppConfig = {
   closeToTray: true,
   backendPort: 18080,
   token: '',
+  themeMode: 'system',
+  refreshInterval: 20,
+  autoReconnectOnWake: true,
+  notifyOnConnect: true,
+  notifyOnDisconnect: true,
+  notifyOnTraffic: true,
 };
 
 export const useAppStore = create<AppState>((set, get) => ({
