@@ -18,8 +18,8 @@ type Logger struct {
 
 var (
 	globalLogger *Logger
-	once        sync.Once
-	initMu      sync.Mutex
+	once         sync.Once
+	initMu       sync.Mutex
 )
 
 func InitLogger(logFile string) error {

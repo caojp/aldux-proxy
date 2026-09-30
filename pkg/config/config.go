@@ -22,13 +22,13 @@ type ServerConfig struct {
 		LongtermKeyFile string `yaml:"longterm_key_file"`
 	} `yaml:"tls"`
 	Admin struct {
-		Listen         string `yaml:"listen"`
-		JWTPath        string `yaml:"jwt_secret"`
-		Enable         bool   `yaml:"enable"`
-		TLSCert        string `yaml:"tls_cert"`
-		TLSKey         string `yaml:"tls_key"`
+		Listen          string `yaml:"listen"`
+		JWTPath         string `yaml:"jwt_secret"`
+		Enable          bool   `yaml:"enable"`
+		TLSCert         string `yaml:"tls_cert"`
+		TLSKey          string `yaml:"tls_key"`
 		DefaultPassword string `yaml:"default_password"`
-		StorageType    string `yaml:"storage_type"`
+		StorageType     string `yaml:"storage_type"`
 	} `yaml:"admin"`
 	Database struct {
 		Type     string `yaml:"type"`
@@ -59,24 +59,24 @@ type ServerConfig struct {
 		KeepaliveTimeout  int `yaml:"keepalive_timeout"`
 	} `yaml:"mux"`
 	Obfuscation struct {
-		Enable           bool    `yaml:"enable"`
-		PaddingProb      float64 `yaml:"padding_probability"`
-		HeartbeatMin    int     `yaml:"heartbeat_min"`
-		HeartbeatMax    int     `yaml:"heartbeat_max"`
+		Enable       bool    `yaml:"enable"`
+		PaddingProb  float64 `yaml:"padding_probability"`
+		HeartbeatMin int     `yaml:"heartbeat_min"`
+		HeartbeatMax int     `yaml:"heartbeat_max"`
 	} `yaml:"obfuscation"`
 	Security struct {
-		IPWhitelist       []string `yaml:"ip_whitelist"`
-		IPBlacklist       []string `yaml:"ip_blacklist"`
-		MaxConnPerIP      int      `yaml:"max_connections_per_ip"`
-		MaxGlobalConns     int      `yaml:"max_global_connections"`
-		AuthTimeout       int      `yaml:"auth_timeout_seconds"`
-		RateLimitWindow   int      `yaml:"rate_limit_window_seconds"`
+		IPWhitelist     []string `yaml:"ip_whitelist"`
+		IPBlacklist     []string `yaml:"ip_blacklist"`
+		MaxConnPerIP    int      `yaml:"max_connections_per_ip"`
+		MaxGlobalConns  int      `yaml:"max_global_connections"`
+		AuthTimeout     int      `yaml:"auth_timeout_seconds"`
+		RateLimitWindow int      `yaml:"rate_limit_window_seconds"`
 	} `yaml:"security"`
 	Logging struct {
-		Level  string `yaml:"level"`
-		File   string `yaml:"file"`
-		MaxSize int   `yaml:"max_size"`
-		MaxBackups int `yaml:"max_backups"`
+		Level      string `yaml:"level"`
+		File       string `yaml:"file"`
+		MaxSize    int    `yaml:"max_size"`
+		MaxBackups int    `yaml:"max_backups"`
 	} `yaml:"logging"`
 }
 
@@ -92,20 +92,20 @@ type ClientConfig struct {
 		Password      string `yaml:"password"`
 	} `yaml:"server"`
 	TLS struct {
-		CertFile           string   `yaml:"cert_file"`
-		VerifyCert         bool     `yaml:"verify_cert"`
-		SNI                string   `yaml:"sni"`
-		Fingerprint        string   `yaml:"fingerprint"`
-		PinCertFingerprint string   `yaml:"pin_cert_fingerprint"`
+		CertFile            string   `yaml:"cert_file"`
+		VerifyCert          bool     `yaml:"verify_cert"`
+		SNI                 string   `yaml:"sni"`
+		Fingerprint         string   `yaml:"fingerprint"`
+		PinCertFingerprint  string   `yaml:"pin_cert_fingerprint"`
 		AllowedFingerprints []string `yaml:"allowed_fingerprints"`
 	} `yaml:"tls"`
 	Crypto struct {
 		Algorithm string `yaml:"algorithm"`
 	} `yaml:"crypto"`
 	Mux struct {
-		Enable           bool `yaml:"enable"`
-		MaxStreams       int  `yaml:"max_streams"`
-		KeepaliveInterval int `yaml:"keepalive_interval"`
+		Enable            bool `yaml:"enable"`
+		MaxStreams        int  `yaml:"max_streams"`
+		KeepaliveInterval int  `yaml:"keepalive_interval"`
 	} `yaml:"mux"`
 	Obfuscation struct {
 		Enable bool `yaml:"enable"`
@@ -130,19 +130,30 @@ type ClientConfig struct {
 	} `yaml:"logging"`
 }
 
-func LoadServerConfig(path string) (*ServerConfig, error) {
+// loadYAML 读取并反序列化 YAML 配置文件，随后按顺序执行传入的加工函数
+// （设默认值、应用环境变量覆盖等）。
+//
+// 此前 LoadServerConfig / LoadClientConfig / LoadManagerConfig 三个加载器
+// 各自重复了同一套「读文件 → Unmarshal → 设默认值」骨架，且错误处理分支完全一致。
+func loadYAML[T any](path string, postProcess ...func(*T)) (*T, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 
-	var cfg ServerConfig
+	var cfg T
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
 	}
 
-	setServerDefaults(&cfg)
+	for _, fn := range postProcess {
+		fn(&cfg)
+	}
 	return &cfg, nil
+}
+
+func LoadServerConfig(path string) (*ServerConfig, error) {
+	return loadYAML(path, setServerDefaults)
 }
 
 func setServerDefaults(cfg *ServerConfig) {
@@ -206,18 +217,7 @@ func setServerDefaults(cfg *ServerConfig) {
 }
 
 func LoadClientConfig(path string) (*ClientConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	var cfg ClientConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-
-	setClientDefaults(&cfg)
-	return &cfg, nil
+	return loadYAML(path, setClientDefaults)
 }
 
 func setClientDefaults(cfg *ClientConfig) {

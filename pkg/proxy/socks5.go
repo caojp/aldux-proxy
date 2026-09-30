@@ -8,38 +8,38 @@ import (
 )
 
 const (
-	Version            = 5
-	NoAuth            = 0
-	MethodNoAcceptable = 0xFF
-	Connect           = 1
-	Bind              = 2
-	UDPAssociate      = 3
-	IPv4              = 1
-	DomainName        = 3
-	IPv6              = 4
-	Succeeded         = 0
-	GeneralFailure    = 1
-	NotAllowed        = 2
-	NetworkUnreachable = 3
-	HostUnreachable   = 4
-	ConnectionRefused = 5
-	TTLExpired        = 6
+	Version             = 5
+	NoAuth              = 0
+	MethodNoAcceptable  = 0xFF
+	Connect             = 1
+	Bind                = 2
+	UDPAssociate        = 3
+	IPv4                = 1
+	DomainName          = 3
+	IPv6                = 4
+	Succeeded           = 0
+	GeneralFailure      = 1
+	NotAllowed          = 2
+	NetworkUnreachable  = 3
+	HostUnreachable     = 4
+	ConnectionRefused   = 5
+	TTLExpired          = 6
 	CommandNotSupported = 7
 	AddressNotSupported = 8
 )
 
 type Request struct {
-	Version  byte
-	Command  byte
-	DstAddr  string
-	DstPort  uint16
+	Version byte
+	Command byte
+	DstAddr string
+	DstPort uint16
 }
 
 type Response struct {
-	Version  byte
-	Reply    byte
-	BndAddr  string
-	BndPort  uint16
+	Version byte
+	Reply   byte
+	BndAddr string
+	BndPort uint16
 }
 
 func ReadRequest(conn net.Conn) (*Request, error) {
@@ -253,12 +253,7 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 
 	if req.Command != Connect {
 		fmt.Printf("[SOCKS5] Handle: unsupported command: %d\n", req.Command)
-		WriteResponse(conn, &Response{
-			Version: Version,
-			Reply:   CommandNotSupported,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		})
+		ReplyFailure(conn, CommandNotSupported)
 		return
 	}
 
@@ -266,50 +261,19 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	targetConn, err := sp.forward("tcp", targetAddr)
 	if err != nil {
 		fmt.Printf("[SOCKS5] Handle: forward failed: %v\n", err)
-		WriteResponse(conn, &Response{
-			Version: Version,
-			Reply:   ConnectionRefused,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		})
+		ReplyFailure(conn, ConnectionRefused)
 		return
 	}
 	defer targetConn.Close()
 
 	// 将完整的SOCKS5请求转发到节点端
-	requestBytes := make([]byte, 0, 10+len(req.DstAddr))
-	requestBytes = append(requestBytes, Version)
-	requestBytes = append(requestBytes, req.Command)
-	requestBytes = append(requestBytes, 0x00)
-
-	if ip := net.ParseIP(req.DstAddr); ip != nil {
-		if ip4 := ip.To4(); ip4 != nil {
-			requestBytes = append(requestBytes, IPv4)
-			requestBytes = append(requestBytes, ip4...)
-		} else {
-			requestBytes = append(requestBytes, IPv6)
-			requestBytes = append(requestBytes, ip...)
-		}
-	} else {
-		requestBytes = append(requestBytes, DomainName)
-		requestBytes = append(requestBytes, byte(len(req.DstAddr)))
-		requestBytes = append(requestBytes, []byte(req.DstAddr)...)
-	}
-
-	port := make([]byte, 2)
-	binary.BigEndian.PutUint16(port, req.DstPort)
-	requestBytes = append(requestBytes, port...)
+	requestBytes := buildConnectRequest(req.DstAddr, req.DstPort)
 
 	fmt.Printf("[SOCKS5] Handle: sending SOCKS5 request to node: %v (length: %d)\n", requestBytes, len(requestBytes))
 
 	if _, err := targetConn.Write(requestBytes); err != nil {
 		fmt.Printf("[SOCKS5] Handle: failed to write request to node: %v\n", err)
-		WriteResponse(conn, &Response{
-			Version: Version,
-			Reply:   ConnectionRefused,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		})
+		ReplyFailure(conn, ConnectionRefused)
 		return
 	}
 
@@ -317,12 +281,7 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	resp, err := ReadResponse(targetConn)
 	if err != nil {
 		fmt.Printf("[SOCKS5] Handle: failed to read node response: %v\n", err)
-		WriteResponse(conn, &Response{
-			Version: Version,
-			Reply:   GeneralFailure,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		})
+		ReplyFailure(conn, GeneralFailure)
 		return
 	}
 
@@ -334,14 +293,5 @@ func (sp *Socks5Proxy) Handle(conn net.Conn) {
 	}
 
 	fmt.Printf("[SOCKS5] Handle: starting data relay for %s:%d\n", req.DstAddr, req.DstPort)
-
-	go func() {
-		n, _ := io.Copy(targetConn, conn)
-		fmt.Printf("[SOCKS5] Handle: upload relay done: %d bytes for %s:%d\n", n, req.DstAddr, req.DstPort)
-		targetConn.Close()
-		conn.Close()
-	}()
-
-	n, _ := io.Copy(conn, targetConn)
-	fmt.Printf("[SOCKS5] Handle: download relay done: %d bytes for %s:%d\n", n, req.DstAddr, req.DstPort)
+	Relay(conn, targetConn, conn, nil)
 }

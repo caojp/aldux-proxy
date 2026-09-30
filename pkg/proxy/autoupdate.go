@@ -282,11 +282,11 @@ func (u *UpdateManager) SetHTTPClient(client *http.Client) {
 }
 
 type UpdateScheduler struct {
-	manager    *UpdateManager
-	interval   time.Duration
-	stopChan   chan struct{}
-	isRunning  bool
-	callback   func(*UpdateInfo)
+	manager   *UpdateManager
+	interval  time.Duration
+	stopChan  chan struct{}
+	isRunning bool
+	callback  func(*UpdateInfo)
 }
 
 func NewUpdateScheduler(manager *UpdateManager, interval time.Duration) *UpdateScheduler {

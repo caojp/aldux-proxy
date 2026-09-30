@@ -26,12 +26,12 @@ type ServerInfo struct {
 }
 
 type ServerSelector struct {
-	servers      []*ServerInfo
-	mu           sync.RWMutex
-	selected     *ServerInfo
-	healthCheck  time.Duration
-	stopChan     chan struct{}
-	isRunning    bool
+	servers     []*ServerInfo
+	mu          sync.RWMutex
+	selected    *ServerInfo
+	healthCheck time.Duration
+	stopChan    chan struct{}
+	isRunning   bool
 }
 
 func NewServerSelector(servers []string, healthCheck time.Duration) *ServerSelector {
@@ -335,12 +335,12 @@ func (s *ServerSelector) GetServerStats() []map[string]interface{} {
 }
 
 type ConnectionMonitor struct {
-	selector     *ServerSelector
-	currentConn  net.Conn
-	currentAddr  string
-	retryCount   int
-	maxRetries   int
-	mu           sync.Mutex
+	selector    *ServerSelector
+	currentConn net.Conn
+	currentAddr string
+	retryCount  int
+	maxRetries  int
+	mu          sync.Mutex
 }
 
 func NewConnectionMonitor(selector *ServerSelector, maxRetries int) *ConnectionMonitor {

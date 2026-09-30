@@ -244,7 +244,7 @@ func TestScrambleHTTPHeaders(t *testing.T) {
 
 func TestIsSuspiciousPath(t *testing.T) {
 	tests := []struct {
-		path      string
+		path       string
 		suspicious bool
 	}{
 		{"/proxy/test", true},

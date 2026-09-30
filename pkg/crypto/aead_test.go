@@ -160,6 +160,6 @@ type mockCipher struct {
 	keySize int
 }
 
-func (m *mockCipher) Name() string         { return m.name }
-func (m *mockCipher) KeySize() int         { return m.keySize }
+func (m *mockCipher) Name() string                 { return m.name }
+func (m *mockCipher) KeySize() int                 { return m.keySize }
 func (m *mockCipher) New(key []byte) (AEAD, error) { return nil, nil }

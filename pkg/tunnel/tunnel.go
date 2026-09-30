@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -24,18 +25,22 @@ type TunnelConfig struct {
 }
 
 type Tunnel struct {
-	config          *TunnelConfig
-	handler         func(*WebSocketConn)
-	server          *http.Server
-	tlsConfig       *tls.Config
-	listener        net.Listener
-	stopChan        chan struct{}
-	wg              sync.WaitGroup
-	connectionCount int32
-	totalBytesRead  int64
-	totalBytesWrite int64
-	mu              sync.Mutex
-	upgrader        websocket.Upgrader
+	config    *TunnelConfig
+	handler   func(*WebSocketConn)
+	server    *http.Server
+	tlsConfig *tls.Config
+	listener  net.Listener
+	stopChan  chan struct{}
+	stopOnce  sync.Once
+	wg        sync.WaitGroup
+
+	// 统计计数用原子操作维护：这几个方法在每条连接、每次读写上都会被调用，
+	// 用互斥锁保护单个整数的加减是不必要的开销。
+	connectionCount atomic.Int32
+	totalBytesRead  atomic.Int64
+	totalBytesWrite atomic.Int64
+
+	upgrader websocket.Upgrader
 }
 
 func NewTunnel(config *TunnelConfig) *Tunnel {
@@ -128,24 +133,26 @@ func (t *Tunnel) Start() error {
 }
 
 func (t *Tunnel) Stop() {
-	close(t.stopChan)
-	
+	t.stopOnce.Do(func() {
+		close(t.stopChan)
+	})
+
 	if t.server != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		t.server.Shutdown(ctx)
 	}
-	
+
 	if t.listener != nil {
 		t.listener.Close()
 	}
-	
+
 	done := make(chan struct{})
 	go func() {
 		t.wg.Wait()
 		close(done)
 	}()
-	
+
 	select {
 	case <-done:
 		return
@@ -161,13 +168,21 @@ func (t *Tunnel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wsConn := NewWebSocketConn(conn)
-	if t.handler != nil {
-		t.wg.Add(1)
-		go func() {
-			defer t.wg.Done()
-			t.handler(wsConn)
-		}()
+
+	if t.handler == nil {
+		// 没有处理器时直接关闭，避免连接被升级后无人接管而泄漏
+		wsConn.Close()
+		return
 	}
+
+	t.IncrConnection()
+
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		defer t.DecrConnection()
+		t.handler(wsConn)
+	}()
 }
 
 type WebSocketConn struct {
@@ -176,6 +191,7 @@ type WebSocketConn struct {
 	remote     io.Reader
 	obfuscator *Obfuscator
 	stopChan   chan struct{}
+	stopOnce   sync.Once
 	writeMu    sync.Mutex
 	curReader  io.Reader
 }
@@ -196,6 +212,15 @@ func (wsc *WebSocketConn) LocalAddr() net.Addr {
 	return wsc.conn.LocalAddr()
 }
 
+// logReadResult 打印一次读取的字节数与前几个字节，便于排查 WebSocket 分片问题。
+func logReadResult(source, suffix string, n int, p []byte) {
+	if n <= 8 {
+		fmt.Printf("[WebSocket Read] %s returned %d bytes%s: %v\n", source, n, suffix, p[:n])
+		return
+	}
+	fmt.Printf("[WebSocket Read] %s returned %d bytes%s, first 8: %v\n", source, n, suffix, p[:8])
+}
+
 func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 	if wsc.local != nil {
 		n, err := wsc.local.Read(p)
@@ -203,7 +228,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 			wsc.local = nil
 			// 关键修复：即使 EOF，也要返回已读取的数据，否则数据会被后续读取覆盖
 			if n > 0 {
-				fmt.Printf("[WebSocket Read] local reader returned %d bytes (EOF)\n", n)
+				logReadResult("local reader", " (EOF)", n, p)
 				return n, nil
 			}
 		} else {
@@ -217,11 +242,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			wsc.curReader = nil
 			if n > 0 {
-				if n <= 8 {
-					fmt.Printf("[WebSocket Read] curReader returned %d bytes (EOF): %v\n", n, p[:n])
-				} else {
-					fmt.Printf("[WebSocket Read] curReader returned %d bytes (EOF), first 8: %v\n", n, p[:8])
-				}
+				logReadResult("curReader", " (EOF)", n, p)
 				return n, nil
 			}
 		} else if err != nil {
@@ -254,11 +275,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			if n > 0 {
 				wsc.curReader = nil
-				if n <= 8 {
-					fmt.Printf("[WebSocket Read] new reader returned %d bytes (EOF): %v\n", n, p[:n])
-				} else {
-					fmt.Printf("[WebSocket Read] new reader returned %d bytes (EOF), first 8: %v\n", n, p[:8])
-				}
+				logReadResult("new reader", " (EOF)", n, p)
 				return n, nil
 			}
 			continue // empty message, try next
@@ -268,11 +285,7 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 
 		// Message has more data, save reader for next Read() call
 		wsc.curReader = reader
-		if n <= 8 {
-			fmt.Printf("[WebSocket Read] new reader returned %d bytes (more): %v\n", n, p[:n])
-		} else {
-			fmt.Printf("[WebSocket Read] new reader returned %d bytes (more), first 8: %v\n", n, p[:8])
-		}
+		logReadResult("new reader", " (more)", n, p)
 		return n, nil
 	}
 }
@@ -308,8 +321,11 @@ func (wsc *WebSocketConn) StartObfuscation() {
 	go wsc.obfuscationLoop()
 }
 
+// StopObfuscation 停止混淆循环。可重复调用（清理路径可能被走两次）。
 func (wsc *WebSocketConn) StopObfuscation() {
-	close(wsc.stopChan)
+	wsc.stopOnce.Do(func() {
+		close(wsc.stopChan)
+	})
 }
 
 func (wsc *WebSocketConn) obfuscationLoop() {
@@ -357,39 +373,26 @@ func (t *Tunnel) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (t *Tunnel) handleStats(w http.ResponseWriter, r *http.Request) {
-	t.mu.Lock()
-	connCount := t.connectionCount
-	bytesRead := t.totalBytesRead
-	bytesWrite := t.totalBytesWrite
-	t.mu.Unlock()
-
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(fmt.Sprintf(`{"connections":%d,"bytes_read":%d,"bytes_written":%d}`, connCount, bytesRead, bytesWrite)))
+	w.Write([]byte(fmt.Sprintf(`{"connections":%d,"bytes_read":%d,"bytes_written":%d}`,
+		t.connectionCount.Load(), t.totalBytesRead.Load(), t.totalBytesWrite.Load())))
 }
 
 func (t *Tunnel) IncrConnection() {
-	t.mu.Lock()
-	t.connectionCount++
-	t.mu.Unlock()
+	t.connectionCount.Add(1)
 }
 
 func (t *Tunnel) DecrConnection() {
-	t.mu.Lock()
-	t.connectionCount--
-	t.mu.Unlock()
+	t.connectionCount.Add(-1)
 }
 
 func (t *Tunnel) AddBytesRead(n int64) {
-	t.mu.Lock()
-	t.totalBytesRead += n
-	t.mu.Unlock()
+	t.totalBytesRead.Add(n)
 }
 
 func (t *Tunnel) AddBytesWrite(n int64) {
-	t.mu.Lock()
-	t.totalBytesWrite += n
-	t.mu.Unlock()
+	t.totalBytesWrite.Add(n)
 }
 
 func CreateTLSConfig(certFile, keyFile string) (*tls.Config, error) {

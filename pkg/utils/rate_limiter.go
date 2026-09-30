@@ -57,32 +57,41 @@ func (cl *ConnectionLimiter) GetConnectionCount(userID string) int {
 }
 
 // BandwidthLimiter 带宽限制器
+//
+// 未配置的方向（limit <= 0）limiter 为 nil，Wait* 直接放行。
 type BandwidthLimiter struct {
 	uploadLimiter   *rate.Limiter
 	downloadLimiter *rate.Limiter
 	uploadLimit     int64
 	downloadLimit   int64
+
+	mu       sync.Mutex
+	lastUsed time.Time
 }
 
 // NewBandwidthLimiter 创建带宽限制器
 func NewBandwidthLimiter(uploadBytesPerSec, downloadBytesPerSec int64) *BandwidthLimiter {
-	bl := &BandwidthLimiter{
-		uploadLimit:   uploadBytesPerSec,
-		downloadLimit: downloadBytesPerSec,
+	return &BandwidthLimiter{
+		uploadLimit:     uploadBytesPerSec,
+		downloadLimit:   downloadBytesPerSec,
+		uploadLimiter:   newByteLimiter(uploadBytesPerSec),
+		downloadLimiter: newByteLimiter(downloadBytesPerSec),
+		lastUsed:        time.Now(),
 	}
+}
 
-	if uploadBytesPerSec > 0 {
-		bl.uploadLimiter = rate.NewLimiter(rate.Limit(uploadBytesPerSec), int(uploadBytesPerSec))
+// newByteLimiter 按字节速率创建限流桶；rate <= 0 表示不限速，返回 nil。
+func newByteLimiter(bytesPerSec int64) *rate.Limiter {
+	if bytesPerSec <= 0 {
+		return nil
 	}
-	if downloadBytesPerSec > 0 {
-		bl.downloadLimiter = rate.NewLimiter(rate.Limit(downloadBytesPerSec), int(downloadBytesPerSec))
-	}
-
-	return bl
+	// 桶容量取一秒的量，允许瞬时突发到一整秒的带宽
+	return rate.NewLimiter(rate.Limit(bytesPerSec), int(bytesPerSec))
 }
 
 // WaitUpload 等待上传带宽
 func (bl *BandwidthLimiter) WaitUpload(bytes int) bool {
+	bl.touch()
 	if bl.uploadLimiter == nil {
 		return true
 	}
@@ -91,6 +100,7 @@ func (bl *BandwidthLimiter) WaitUpload(bytes int) bool {
 
 // WaitDownload 等待下载带宽
 func (bl *BandwidthLimiter) WaitDownload(bytes int) bool {
+	bl.touch()
 	if bl.downloadLimiter == nil {
 		return true
 	}
@@ -99,23 +109,32 @@ func (bl *BandwidthLimiter) WaitDownload(bytes int) bool {
 
 // SetLimits 更新带宽限制
 func (bl *BandwidthLimiter) SetLimits(uploadBytesPerSec, downloadBytesPerSec int64) {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+
 	if uploadBytesPerSec != bl.uploadLimit {
 		bl.uploadLimit = uploadBytesPerSec
-		if uploadBytesPerSec > 0 {
-			bl.uploadLimiter = rate.NewLimiter(rate.Limit(uploadBytesPerSec), int(uploadBytesPerSec))
-		} else {
-			bl.uploadLimiter = nil
-		}
+		bl.uploadLimiter = newByteLimiter(uploadBytesPerSec)
 	}
 
 	if downloadBytesPerSec != bl.downloadLimit {
 		bl.downloadLimit = downloadBytesPerSec
-		if downloadBytesPerSec > 0 {
-			bl.downloadLimiter = rate.NewLimiter(rate.Limit(downloadBytesPerSec), int(downloadBytesPerSec))
-		} else {
-			bl.downloadLimiter = nil
-		}
+		bl.downloadLimiter = newByteLimiter(downloadBytesPerSec)
 	}
+}
+
+// touch 记录最后一次使用时间
+func (bl *BandwidthLimiter) touch() {
+	bl.mu.Lock()
+	bl.lastUsed = time.Now()
+	bl.mu.Unlock()
+}
+
+// idleFor 返回距最后一次使用的时长
+func (bl *BandwidthLimiter) idleFor() time.Duration {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+	return time.Since(bl.lastUsed)
 }
 
 // UserLimiter 用户级别的限速管理器
@@ -137,7 +156,7 @@ func NewUserLimiter(maxConnections int, defaultUpload, defaultDownload int64) *U
 	}
 }
 
-// GetBandwidthLimiter 获取用户带宽限制器
+// GetBandwidthLimiter 获取用户带宽限制器，不存在时按默认带宽创建
 func (ul *UserLimiter) GetBandwidthLimiter(userID string) *BandwidthLimiter {
 	ul.mu.RLock()
 	limiter, exists := ul.bandwidthLimiters[userID]
@@ -150,6 +169,8 @@ func (ul *UserLimiter) GetBandwidthLimiter(userID string) *BandwidthLimiter {
 	ul.mu.Lock()
 	defer ul.mu.Unlock()
 
+	// 双重检查：加锁期间可能已被其他 goroutine 建好，
+	// 直接覆盖会丢掉对方已累积的令牌状态。
 	if limiter, exists := ul.bandwidthLimiters[userID]; exists {
 		return limiter
 	}
@@ -166,9 +187,9 @@ func (ul *UserLimiter) SetUserBandwidth(userID string, uploadBytesPerSec, downlo
 
 	if limiter, exists := ul.bandwidthLimiters[userID]; exists {
 		limiter.SetLimits(uploadBytesPerSec, downloadBytesPerSec)
-	} else {
-		ul.bandwidthLimiters[userID] = NewBandwidthLimiter(uploadBytesPerSec, downloadBytesPerSec)
+		return
 	}
+	ul.bandwidthLimiters[userID] = NewBandwidthLimiter(uploadBytesPerSec, downloadBytesPerSec)
 }
 
 // TryAcceptConnection 尝试接受用户连接
@@ -186,7 +207,23 @@ func (ul *UserLimiter) GetUserConnections(userID string) int {
 	return ul.connectionLimiter.GetConnectionCount(userID)
 }
 
-// CleanupIdle 清理空闲用户的限速器
-func (ul *UserLimiter) CleanupIdle(idleDuration time.Duration) {
-	// 可以基于最后使用时间清理，这里简化实现
+// CleanupIdle 清理空闲用户的限速器，返回被清理的数量。
+//
+// 带宽限速桶是按用户动态创建的，不清理会随历史用户数持续增长。
+// 仍有活跃连接的用户不会被清理。
+func (ul *UserLimiter) CleanupIdle(idleDuration time.Duration) int {
+	ul.mu.Lock()
+	defer ul.mu.Unlock()
+
+	removed := 0
+	for userID, limiter := range ul.bandwidthLimiters {
+		if ul.connectionLimiter.GetConnectionCount(userID) > 0 {
+			continue
+		}
+		if limiter.idleFor() >= idleDuration {
+			delete(ul.bandwidthLimiters, userID)
+			removed++
+		}
+	}
+	return removed
 }

@@ -1,9 +1,9 @@
 package utils
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/draw"
@@ -12,9 +12,6 @@ import (
 	"math/big"
 	"sync"
 	"time"
-
-	_ "image/jpeg"
-	_ "image/png"
 )
 
 const (
@@ -24,15 +21,18 @@ const (
 	BorderSize         = 2
 	CaptchaExpireTime  = 5 * time.Minute
 	MaxVerifyDeviation = 10 // 验证偏差：滑块按钮宽度(40)和拼图块宽度(50)差异为5px
+
+	// 装饰形状与噪点的数量
+	decorationCount = 40
+	noiseCount      = 300
 )
 
 type SliderCaptcha struct {
-	ID         string
-	SliderX    int
-	SliderY    int
-	CreatedAt  time.Time
-	Verified   bool
-	SecretHash string
+	ID        string
+	SliderX   int
+	SliderY   int
+	CreatedAt time.Time
+	Verified  bool
 }
 
 type CaptchaStore struct {
@@ -88,50 +88,75 @@ func (s *CaptchaStore) remove(id string) {
 	delete(s.captchas, id)
 }
 
+// markVerified 在锁内把验证码标记为已使用；已被使用或不存在时返回 false。
+//
+// 直接在 get 返回的指针上写 Verified 会与并发验证构成数据竞争，
+// 且两个并发请求可能同时通过「是否已使用」的检查。
+func (s *CaptchaStore) markVerified(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	captcha, exists := s.captchas[id]
+	if !exists || captcha.Verified {
+		return false
+	}
+	captcha.Verified = true
+	return true
+}
+
 type CaptchaResponse struct {
-	CaptchaID     string `json:"captcha_id"`
-	Background    string `json:"background"`
-	Slider        string `json:"slider"`
-	SliderX       int    `json:"slider_x"`
-	SliderY       int    `json:"slider_y"`
-	SliderWidth   int    `json:"slider_width"`
-	SliderHeight  int    `json:"slider_height"`
+	CaptchaID    string `json:"captcha_id"`
+	Background   string `json:"background"`
+	Slider       string `json:"slider"`
+	SliderX      int    `json:"slider_x"`
+	SliderY      int    `json:"slider_y"`
+	SliderWidth  int    `json:"slider_width"`
+	SliderHeight int    `json:"slider_height"`
+}
+
+// randInt 返回 [0, n) 内的密码学安全随机数；n <= 0 时返回 0。
+//
+// 此前每处都写 `rand.Int(rand.Reader, big.NewInt(int64(n)))` 再忽略错误、
+// 调用 .Int64() 转换，全文件重复了近二十遍。
+func randInt(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return 0
+	}
+	return int(v.Int64())
 }
 
 // generateVibrantColor 生成鲜艳的颜色
 func generateVibrantColor() color.RGBA {
-	// 选择一个随机色调，然后生成高饱和度和适中亮度的颜色
-	hue, _ := rand.Int(rand.Reader, big.NewInt(360))
-	h := float64(hue.Int64())
-
-	// 高饱和度 (70-100%)
-	satVal, _ := rand.Int(rand.Reader, big.NewInt(30))
-	s := float64(satVal.Int64() + 70) / 100.0
-
-	// 适中亮度 (50-80%)
-	lightVal, _ := rand.Int(rand.Reader, big.NewInt(30))
-	l := float64(lightVal.Int64() + 50) / 100.0
+	// 随机色调，高饱和度 (70-100%)，适中亮度 (50-80%)
+	h := float64(randInt(360))
+	s := float64(randInt(30)+70) / 100.0
+	l := float64(randInt(30)+50) / 100.0
 
 	return hslToRgb(h, s, l)
 }
 
-// blendColors 混合两个颜色
+// blendColors 按 ratio 把 c2 混合到 c1 上
 func blendColors(c1, c2 color.RGBA, ratio float64) color.RGBA {
 	return color.RGBA{
-		R: uint8(float64(c1.R) * (1 - ratio) + float64(c2.R) * ratio),
-		G: uint8(float64(c1.G) * (1 - ratio) + float64(c2.G) * ratio),
-		B: uint8(float64(c1.B) * (1 - ratio) + float64(c2.B) * ratio),
+		R: uint8(float64(c1.R)*(1-ratio) + float64(c2.R)*ratio),
+		G: uint8(float64(c1.G)*(1-ratio) + float64(c2.G)*ratio),
+		B: uint8(float64(c1.B)*(1-ratio) + float64(c2.B)*ratio),
 		A: 255,
 	}
 }
 
 // generateTransparentColor 生成半透明装饰色
 func generateTransparentColor() color.RGBA {
-	r, _ := rand.Int(rand.Reader, big.NewInt(256))
-	g, _ := rand.Int(rand.Reader, big.NewInt(256))
-	b, _ := rand.Int(rand.Reader, big.NewInt(256))
-	alpha, _ := rand.Int(rand.Reader, big.NewInt(80))
-	return color.RGBA{uint8(r.Int64()), uint8(g.Int64()), uint8(b.Int64()), uint8(alpha.Int64() + 30)}
+	return color.RGBA{
+		R: uint8(randInt(256)),
+		G: uint8(randInt(256)),
+		B: uint8(randInt(256)),
+		A: uint8(randInt(80) + 30),
+	}
 }
 
 // hslToRgb HSL转RGB
@@ -164,24 +189,23 @@ func hslToRgb(h, s, l float64) color.RGBA {
 	}
 }
 
+// blendPixel 把颜色 c 按自身 alpha 叠加到 (x,y)；越界时忽略。
+//
+// drawCircle / drawRectangle / drawTriangle / drawLine 与噪点绘制此前各自
+// 抄了一遍同样的「取原色 → 算 alpha → 混合 → Set」四行。
+func blendPixel(img *image.RGBA, x, y int, c color.RGBA) {
+	if x < 0 || x >= CaptchaWidth || y < 0 || y >= CaptchaHeight {
+		return
+	}
+	orig := img.At(x, y).(color.RGBA)
+	img.Set(x, y, blendColors(orig, c, float64(c.A)/255.0))
+}
+
 // drawRectangle 绘制矩形
 func drawRectangle(img *image.RGBA, x, y, w, h int, c color.RGBA) {
 	for dy := 0; dy < h; dy++ {
 		for dx := 0; dx < w; dx++ {
-			px := x + dx
-			py := y + dy
-			if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
-				// 混合颜色实现半透明效果
-				orig := img.At(px, py).(color.RGBA)
-				alphaRatio := float64(c.A) / 255.0
-				newColor := color.RGBA{
-					R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
-					G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
-					B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
-					A: 255,
-				}
-				img.Set(px, py, newColor)
-			}
+			blendPixel(img, x+dx, y+dy, c)
 		}
 	}
 }
@@ -192,134 +216,121 @@ func drawTriangle(img *image.RGBA, x, y, size int, c color.RGBA) {
 		width := dy * 2
 		startX := x - width/2
 		for dx := 0; dx < width; dx++ {
-			px := startX + dx
-			py := y + dy
-			if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
-				orig := img.At(px, py).(color.RGBA)
-				alphaRatio := float64(c.A) / 255.0
-				newColor := color.RGBA{
-					R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
-					G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
-					B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
-					A: 255,
-				}
-				img.Set(px, py, newColor)
-			}
+			blendPixel(img, startX+dx, y+dy, c)
 		}
 	}
 }
 
 // drawLine 绘制线条
 func drawLine(img *image.RGBA, x, y, length int, c color.RGBA) {
-	angle, _ := rand.Int(rand.Reader, big.NewInt(360))
-	radians := float64(angle.Int64()) * math.Pi / 180.0
+	radians := float64(randInt(360)) * math.Pi / 180.0
 
 	for i := 0; i < length; i++ {
 		px := int(float64(x) + float64(i)*math.Cos(radians))
 		py := int(float64(y) + float64(i)*math.Sin(radians))
-		if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
-			orig := img.At(px, py).(color.RGBA)
-			alphaRatio := float64(c.A) / 255.0
-			newColor := color.RGBA{
-				R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
-				G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
-				B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
-				A: 255,
+		blendPixel(img, px, py, c)
+	}
+}
+
+// drawCircle 绘制实心圆
+func drawCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
+	for y := -r; y <= r; y++ {
+		for x := -r; x <= r; x++ {
+			if x*x+y*y <= r*r {
+				blendPixel(img, cx+x, cy+y, c)
 			}
-			img.Set(px, py, newColor)
 		}
 	}
 }
 
-func GenerateSliderCaptcha() (*CaptchaResponse, error) {
-	bgImg := image.NewRGBA(image.Rect(0, 0, CaptchaWidth, CaptchaHeight))
+// newGradientBackground 生成两色对角线渐变底图
+func newGradientBackground() *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, CaptchaWidth, CaptchaHeight))
+	from := generateVibrantColor()
+	to := generateVibrantColor()
 
-	// 生成渐变背景 - 使用两种随机鲜艳颜色创建对角线渐变
-	color1 := generateVibrantColor()
-	color2 := generateVibrantColor()
-
+	total := float64(CaptchaWidth + CaptchaHeight)
 	for y := 0; y < CaptchaHeight; y++ {
 		for x := 0; x < CaptchaWidth; x++ {
-			// 对角线渐变
-			ratio := float64(x+y) / float64(CaptchaWidth+CaptchaHeight)
-			c := blendColors(color1, color2, ratio)
-			bgImg.Set(x, y, c)
+			img.Set(x, y, blendColors(from, to, float64(x+y)/total))
 		}
 	}
 
-	// 添加装饰性图案 - 多样化形状
-	for i := 0; i < 40; i++ {
-		x, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth)))
-		y, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaHeight)))
-		size, _ := rand.Int(rand.Reader, big.NewInt(25))
-		shapeType, _ := rand.Int(rand.Reader, big.NewInt(4))
+	return img
+}
 
+// drawDecorations 随机叠加装饰形状，提升自动识别难度
+func drawDecorations(img *image.RGBA, count int) {
+	for i := 0; i < count; i++ {
+		x, y := randInt(CaptchaWidth), randInt(CaptchaHeight)
+		size := randInt(25)
 		c := generateTransparentColor()
-		switch shapeType.Int64() {
+
+		switch randInt(4) {
 		case 0:
-			drawCircle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+5, c)
+			drawCircle(img, x, y, size+5, c)
 		case 1:
-			drawRectangle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+10, int(size.Int64())+10, c)
+			drawRectangle(img, x, y, size+10, size+10, c)
 		case 2:
-			drawTriangle(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+8, c)
+			drawTriangle(img, x, y, size+8, c)
 		case 3:
-			drawLine(bgImg, int(x.Int64()), int(y.Int64()), int(size.Int64())+20, c)
+			drawLine(img, x, y, size+20, c)
 		}
 	}
+}
 
-	// 添加噪点纹理增强真实感
-	for i := 0; i < 300; i++ {
-		x, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth)))
-		y, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaHeight)))
-		grayVal, _ := rand.Int(rand.Reader, big.NewInt(60))
-		gray := uint8(grayVal.Int64() + 100)
-		alpha, _ := rand.Int(rand.Reader, big.NewInt(40))
-		c := color.RGBA{gray, gray, gray, uint8(alpha.Int64() + 20)}
-		orig := bgImg.At(int(x.Int64()), int(y.Int64())).(color.RGBA)
-		alphaRatio := float64(c.A) / 255.0
-		newColor := color.RGBA{
-			R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
-			G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
-			B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
-			A: 255,
-		}
-		bgImg.Set(int(x.Int64()), int(y.Int64()), newColor)
+// drawNoise 叠加灰度噪点
+func drawNoise(img *image.RGBA, count int) {
+	for i := 0; i < count; i++ {
+		gray := uint8(randInt(60) + 100)
+		c := color.RGBA{gray, gray, gray, uint8(randInt(40) + 20)}
+
+		blendPixel(img, randInt(CaptchaWidth), randInt(CaptchaHeight), c)
 	}
+}
 
-	sliderX, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaWidth-BlockSize-50)))
-	sliderY, _ := rand.Int(rand.Reader, big.NewInt(int64(CaptchaHeight-BlockSize-20)))
-	sliderX = big.NewInt(sliderX.Int64() + 50)
-	sliderY = big.NewInt(sliderY.Int64() + 10)
+// randomSliderPosition 随机挑选拼图块位置，留出边距避免贴边
+func randomSliderPosition() (x, y int) {
+	x = randInt(CaptchaWidth-BlockSize-50) + 50
+	y = randInt(CaptchaHeight-BlockSize-20) + 10
+	return x, y
+}
 
+// extractPuzzlePiece 从底图抠出拼图块，同时在底图上留下缺口阴影与高亮边框。
+func extractPuzzlePiece(bgImg *image.RGBA, sliderX, sliderY int) *image.RGBA {
 	blockImg := image.NewRGBA(image.Rect(0, 0, BlockSize, BlockSize))
-	draw.Draw(blockImg, blockImg.Bounds(), bgImg, image.Point{int(sliderX.Int64()), int(sliderY.Int64())}, draw.Src)
+	draw.Draw(blockImg, blockImg.Bounds(), bgImg, image.Point{X: sliderX, Y: sliderY}, draw.Src)
 
 	mask := createPuzzleMask(BlockSize)
+
 	for y := 0; y < BlockSize; y++ {
 		for x := 0; x < BlockSize; x++ {
 			if !mask.At(x, y) {
+				// 掩码之外不参与拼图
 				blockImg.Set(x, y, color.Transparent)
+				continue
 			}
+
+			// 缺口：边框高亮，其余铺阴影（后者先画，前者覆盖）
+			px, py := sliderX+x, sliderY+y
+			if isBorder(x, y, BlockSize, BorderSize) {
+				bgImg.Set(px, py, color.RGBA{255, 255, 255, 255})
+				continue
+			}
+			bgImg.Set(px, py, color.RGBA{40, 40, 40, 200})
 		}
 	}
 
-	// 在背景图上绘制拼图块缺口阴影
-	for y := 0; y < BlockSize; y++ {
-		for x := 0; x < BlockSize; x++ {
-			if mask.At(x, y) {
-				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.RGBA{40, 40, 40, 200})
-			}
-		}
-	}
+	return blockImg
+}
 
-	// 绘制拼图块缺口边框
-	for y := 0; y < BlockSize; y++ {
-		for x := 0; x < BlockSize; x++ {
-			if isBorder(x, y, BlockSize, BorderSize) && mask.At(x, y) {
-				bgImg.Set(int(sliderX.Int64())+x, int(sliderY.Int64())+y, color.RGBA{255, 255, 255, 255})
-			}
-		}
-	}
+func GenerateSliderCaptcha() (*CaptchaResponse, error) {
+	bgImg := newGradientBackground()
+	drawDecorations(bgImg, decorationCount)
+	drawNoise(bgImg, noiseCount)
+
+	sliderX, sliderY := randomSliderPosition()
+	blockImg := extractPuzzlePiece(bgImg, sliderX, sliderY)
 
 	bgBase64, err := imageToBase64(bgImg)
 	if err != nil {
@@ -332,23 +343,19 @@ func GenerateSliderCaptcha() (*CaptchaResponse, error) {
 	}
 
 	captchaID := generateCaptchaID()
-
-	captcha := &SliderCaptcha{
+	captchaStore.add(&SliderCaptcha{
 		ID:        captchaID,
-		SliderX:   int(sliderX.Int64()),
-		SliderY:   int(sliderY.Int64()),
+		SliderX:   sliderX,
+		SliderY:   sliderY,
 		CreatedAt: time.Now(),
-		Verified:  false,
-	}
-
-	captchaStore.add(captcha)
+	})
 
 	return &CaptchaResponse{
-		CaptchaID:     captchaID,
+		CaptchaID:    captchaID,
 		Background:   bgBase64,
 		Slider:       sliderBase64,
-		SliderX:      int(sliderX.Int64()),
-		SliderY:      int(sliderY.Int64()),
+		SliderX:      sliderX,
+		SliderY:      sliderY,
 		SliderWidth:  BlockSize,
 		SliderHeight: BlockSize,
 	}, nil
@@ -359,14 +366,13 @@ type VerifyRequest struct {
 	SliderX   int    `json:"slider_x"`
 }
 
+// VerifySliderCaptcha 校验滑块位置。
+//
+// 偏差超限时保留验证码供重试；验证通过则立即消费掉，避免同一验证码被复用。
 func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 	captcha, exists := captchaStore.get(req.CaptchaID)
 	if !exists {
 		return false, "验证码不存在或已过期"
-	}
-
-	if captcha.Verified {
-		return false, "验证码已被使用"
 	}
 
 	if time.Since(captcha.CreatedAt) > CaptchaExpireTime {
@@ -374,53 +380,46 @@ func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 		return false, "验证码已过期"
 	}
 
-	deviation := int(math.Abs(float64(req.SliderX - captcha.SliderX)))
-	if deviation > MaxVerifyDeviation {
+	if math.Abs(float64(req.SliderX-captcha.SliderX)) > MaxVerifyDeviation {
 		return false, "验证失败，请重试"
 	}
 
-	captcha.Verified = true
-
-	token := generateVerifyToken(req.CaptchaID)
+	if !captchaStore.markVerified(req.CaptchaID) {
+		return false, "验证码已被使用"
+	}
 
 	// 验证成功后立即移除验证码，避免重复使用
 	captchaStore.remove(req.CaptchaID)
 
-	return true, token
+	return true, generateVerifyToken(req.CaptchaID)
 }
 
+// ValidateCaptchaToken 校验验证令牌格式
 func ValidateCaptchaToken(token string) bool {
-	return token != "" && len(token) > 10
+	return len(token) > 10
+}
+
+// randomToken 返回 n 字节随机数据的 URL-safe base64 编码，尾部可附加附加信息。
+func randomToken(n int, suffix string) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return base64.URLEncoding.EncodeToString(append(b, suffix...))
 }
 
 func generateCaptchaID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return base64.URLEncoding.EncodeToString(b)
+	return randomToken(16, "")
 }
 
 func generateVerifyToken(captchaID string) string {
-	b := make([]byte, 32)
-	rand.Read(b)
-	return base64.URLEncoding.EncodeToString(append(b, []byte(captchaID)...))
+	return randomToken(32, captchaID)
 }
 
 func imageToBase64(img *image.RGBA) (string, error) {
-	buf := make([]byte, 0, 1024*1024)
-	writer := &bytesWriter{buf: &buf}
-	if err := png.Encode(writer, img); err != nil {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
 		return "", err
 	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf), nil
-}
-
-type bytesWriter struct {
-	buf *[]byte
-}
-
-func (w *bytesWriter) Write(p []byte) (n int, err error) {
-	*w.buf = append(*w.buf, p...)
-	return len(p), nil
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 func createPuzzleMask(size int) *PuzzleMask {
@@ -451,7 +450,7 @@ func createPuzzleMask(size int) *PuzzleMask {
 	notchY := center - notchSize
 
 	for y := notchY - notchSize; y <= notchY; y++ {
-		for x := center - notchSize/2; x <= center + notchSize/2; x++ {
+		for x := center - notchSize/2; x <= center+notchSize/2; x++ {
 			if y >= 0 && y < size && x >= 0 && x < size {
 				mask.data[y][x] = true
 			}
@@ -475,31 +474,4 @@ func (m *PuzzleMask) At(x, y int) bool {
 
 func isBorder(x, y, size, border int) bool {
 	return x < border || x >= size-border || y < border || y >= size-border
-}
-
-func drawCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
-	for y := -r; y <= r; y++ {
-		for x := -r; x <= r; x++ {
-			if x*x + y*y <= r*r {
-				px := cx + x
-				py := cy + y
-				if px >= 0 && px < CaptchaWidth && py >= 0 && py < CaptchaHeight {
-					orig := img.At(px, py).(color.RGBA)
-					alphaRatio := float64(c.A) / 255.0
-					newColor := color.RGBA{
-						R: uint8(float64(orig.R)*(1-alphaRatio) + float64(c.R)*alphaRatio),
-						G: uint8(float64(orig.G)*(1-alphaRatio) + float64(c.G)*alphaRatio),
-						B: uint8(float64(orig.B)*(1-alphaRatio) + float64(c.B)*alphaRatio),
-						A: 255,
-					}
-					img.Set(px, py, newColor)
-				}
-			}
-		}
-	}
-}
-
-func (cr *CaptchaResponse) ToJSON() string {
-	data, _ := json.Marshal(cr)
-	return string(data)
 }

@@ -20,9 +20,9 @@ func TestIsNewerVersion(t *testing.T) {
 	manager := NewUpdateManager("1.0.0", "https://example.com/update.json")
 
 	tests := []struct {
-		current   string
-		new       string
-		isNewer   bool
+		current string
+		new     string
+		isNewer bool
 	}{
 		{"1.0.0", "1.0.1", true},
 		{"1.0.0", "1.1.0", true},

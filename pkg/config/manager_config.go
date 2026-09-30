@@ -1,12 +1,5 @@
 package config
 
-import (
-	"errors"
-	"os"
-
-	"gopkg.in/yaml.v3"
-)
-
 // ManagerConfig Manager 服务配置
 type ManagerConfig struct {
 	Server struct {
@@ -38,7 +31,7 @@ type ManagerConfig struct {
 
 	Security struct {
 		LoginAttempts struct {
-			MaxAttempts   int `yaml:"max_attempts"`
+			MaxAttempts    int `yaml:"max_attempts"`
 			LockoutMinutes int `yaml:"lockout_minutes"`
 		} `yaml:"login_attempts"`
 		TokenBlacklistCleanupMinutes int `yaml:"token_blacklist_cleanup_minutes"`
@@ -52,19 +45,7 @@ type ManagerConfig struct {
 
 // LoadManagerConfig 加载 Manager 配置
 func LoadManagerConfig(path string) (*ManagerConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	var cfg ManagerConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-
-	setManagerDefaults(&cfg)
-	applyEnvOverrides(&cfg)
-	return &cfg, nil
+	return loadYAML(path, setManagerDefaults, applyEnvOverrides)
 }
 
 // NewDefaultManagerConfig 创建带默认值的配置并应用环境变量
@@ -82,20 +63,11 @@ func setManagerDefaults(cfg *ManagerConfig) {
 	if cfg.Server.GRPCAddr == "" {
 		cfg.Server.GRPCAddr = ":50051"
 	}
-	if cfg.Database.DSN == "" {
-		cfg.Database.DSN = ""
-	}
 	if cfg.Redis.Host == "" {
 		cfg.Redis.Host = "localhost"
 	}
 	if cfg.Redis.Port == 0 {
 		cfg.Redis.Port = 6379
-	}
-	if cfg.Redis.Password == "" {
-		cfg.Redis.Password = ""
-	}
-	if cfg.Redis.DB == 0 {
-		cfg.Redis.DB = 0
 	}
 	if cfg.JWT.ExpireHours == 0 {
 		cfg.JWT.ExpireHours = 24
@@ -118,60 +90,16 @@ func setManagerDefaults(cfg *ManagerConfig) {
 }
 
 func applyEnvOverrides(cfg *ManagerConfig) {
-	if v := os.Getenv("MANAGER_HTTP_ADDR"); v != "" {
-		cfg.Server.HTTPAddr = v
-	}
-	if v := os.Getenv("MANAGER_GRPC_ADDR"); v != "" {
-		cfg.Server.GRPCAddr = v
-	}
-	if v := os.Getenv("DB_DSN"); v != "" {
-		cfg.Database.DSN = v
-	}
-	if v := os.Getenv("REDIS_HOST"); v != "" {
-		cfg.Redis.Host = v
-	}
-	if v := os.Getenv("REDIS_PORT"); v != "" {
-		if port, err := parseInt(v); err == nil && port > 0 {
-			cfg.Redis.Port = port
-		}
-	}
-	if v := os.Getenv("REDIS_PASSWORD"); v != "" {
-		cfg.Redis.Password = v
-	}
-	if v := os.Getenv("REDIS_DB"); v != "" {
-		if db, err := parseInt(v); err == nil && db >= 0 {
-			cfg.Redis.DB = db
-		}
-	}
-	if v := os.Getenv("JWT_SECRET"); v != "" {
-		cfg.JWT.Secret = v
-	}
-	if v := os.Getenv("JWT_EXPIRE_HOURS"); v != "" {
-		if hours, err := parseInt(v); err == nil && hours > 0 {
-			cfg.JWT.ExpireHours = hours
-		}
-	}
-	if v := os.Getenv("GRPC_CERT_FILE"); v != "" {
-		cfg.GRPC.CertFile = v
-	}
-	if v := os.Getenv("GRPC_KEY_FILE"); v != "" {
-		cfg.GRPC.KeyFile = v
-	}
-	if v := os.Getenv("GRPC_CA_FILE"); v != "" {
-		cfg.GRPC.CAFile = v
-	}
-}
-
-func parseInt(s string) (int, error) {
-	if s == "" {
-		return 0, errors.New("empty string")
-	}
-	result := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errors.New("invalid character in number")
-		}
-		result = result*10 + int(c-'0')
-	}
-	return result, nil
+	EnvString("MANAGER_HTTP_ADDR", &cfg.Server.HTTPAddr)
+	EnvString("MANAGER_GRPC_ADDR", &cfg.Server.GRPCAddr)
+	EnvString("DB_DSN", &cfg.Database.DSN)
+	EnvString("REDIS_HOST", &cfg.Redis.Host)
+	EnvIntMin("REDIS_PORT", &cfg.Redis.Port, 1)
+	EnvString("REDIS_PASSWORD", &cfg.Redis.Password)
+	EnvIntMin("REDIS_DB", &cfg.Redis.DB, 0)
+	EnvString("JWT_SECRET", &cfg.JWT.Secret)
+	EnvIntMin("JWT_EXPIRE_HOURS", &cfg.JWT.ExpireHours, 1)
+	EnvString("GRPC_CERT_FILE", &cfg.GRPC.CertFile)
+	EnvString("GRPC_KEY_FILE", &cfg.GRPC.KeyFile)
+	EnvString("GRPC_CA_FILE", &cfg.GRPC.CAFile)
 }

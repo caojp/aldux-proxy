@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -10,24 +12,24 @@ import (
 // RateLimitConfig 限流配置
 type RateLimitConfig struct {
 	// 全局配置
-	GlobalEnabled bool     `json:"GlobalEnabled"`
+	GlobalEnabled bool       `json:"GlobalEnabled"`
 	GlobalRate    rate.Limit `json:"GlobalRate"`
-	GlobalBurst   int      `json:"GlobalBurst"`
+	GlobalBurst   int        `json:"GlobalBurst"`
 
 	// IP 限流
-	IPEnabled bool     `json:"IPEnabled"`
+	IPEnabled bool       `json:"IPEnabled"`
 	IPRate    rate.Limit `json:"IPRate"`
-	IPBurst   int      `json:"IPBurst"`
+	IPBurst   int        `json:"IPBurst"`
 
 	// 用户限流
-	UserEnabled bool     `json:"UserEnabled"`
+	UserEnabled bool       `json:"UserEnabled"`
 	UserRate    rate.Limit `json:"UserRate"`
-	UserBurst   int      `json:"UserBurst"`
+	UserBurst   int        `json:"UserBurst"`
 
 	// 认证接口限流（登录等）
-	AuthEnabled bool     `json:"AuthEnabled"`
+	AuthEnabled bool       `json:"AuthEnabled"`
 	AuthRate    rate.Limit `json:"AuthRate"`
-	AuthBurst   int      `json:"AuthBurst"`
+	AuthBurst   int        `json:"AuthBurst"`
 
 	// 白名单
 	WhitelistIPs   []string `json:"WhitelistIPs"`
@@ -42,8 +44,8 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 		GlobalBurst:   200,
 
 		IPEnabled: true,
-		IPRate:     rate.Limit(30), // 每秒30次
-		IPBurst:    60,
+		IPRate:    rate.Limit(30), // 每秒30次
+		IPBurst:   60,
 
 		UserEnabled: true,
 		UserRate:    rate.Limit(20), // 每秒20次
@@ -58,22 +60,41 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 	}
 }
 
+// defaultCleanupInterval 默认清理周期
+const defaultCleanupInterval = 10 * time.Minute
+
+// limiterEntry 一个维度（IP / 用户 / 认证）的限流桶。
+//
+// lastUsed 用原子整数记录（UnixNano），使每次请求更新「最后使用时间」时
+// 无需再抢一次 map 的写锁。
+type limiterEntry struct {
+	limiter  *rate.Limiter
+	lastUsed atomic.Int64
+}
+
+func newLimiterEntry(limit rate.Limit, burst int) *limiterEntry {
+	entry := &limiterEntry{limiter: rate.NewLimiter(limit, burst)}
+	entry.lastUsed.Store(time.Now().UnixNano())
+	return entry
+}
+
 // APIRateLimiter API 限流器
 type APIRateLimiter struct {
 	config *RateLimitConfig
 
 	// 限流器存储
 	globalLimiter *rate.Limiter
-	ipLimiters    map[string]*rate.Limiter
-	userLimiters  map[string]*rate.Limiter
-	authLimiters  map[string]*rate.Limiter
+	ipLimiters    map[string]*limiterEntry
+	userLimiters  map[string]*limiterEntry
+	authLimiters  map[string]*limiterEntry
 
-	// 互斥锁
+	// mu 保护 config 与三张限流器表
 	mu sync.RWMutex
 
 	// 清理配置
 	cleanupInterval time.Duration
 	stopCleanup     chan struct{}
+	stopOnce        sync.Once
 }
 
 // NewAPIRateLimiter 创建 API 限流器
@@ -84,10 +105,10 @@ func NewAPIRateLimiter(config *RateLimitConfig) *APIRateLimiter {
 
 	rl := &APIRateLimiter{
 		config:          config,
-		ipLimiters:      make(map[string]*rate.Limiter),
-		userLimiters:    make(map[string]*rate.Limiter),
-		authLimiters:    make(map[string]*rate.Limiter),
-		cleanupInterval: 10 * time.Minute,
+		ipLimiters:      make(map[string]*limiterEntry),
+		userLimiters:    make(map[string]*limiterEntry),
+		authLimiters:    make(map[string]*limiterEntry),
+		cleanupInterval: defaultCleanupInterval,
 		stopCleanup:     make(chan struct{}),
 	}
 
@@ -116,106 +137,113 @@ func (rl *APIRateLimiter) startCleanup() {
 	}
 }
 
-// cleanupLimiters 清理不活跃的限流器
+// cleanupLimiters 清理长期未使用的限流器。
+//
+// IP / 用户维度是按请求动态建桶的，公网环境下 key 的取值空间没有上界，
+// 不清理会让三张表随访问过的地址数持续增长。
 func (rl *APIRateLimiter) cleanupLimiters() {
+	cutoff := time.Now().Add(-rl.cleanupInterval).UnixNano()
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	// 这里可以实现基于最后使用时间的清理
-	// 简化版：不清理，因为 map 不会无限增长（IP 和 用户数量是有限的）
+	for _, limiters := range []map[string]*limiterEntry{rl.ipLimiters, rl.userLimiters, rl.authLimiters} {
+		for key, entry := range limiters {
+			if entry.lastUsed.Load() < cutoff {
+				delete(limiters, key)
+			}
+		}
+	}
 }
 
-// Stop 停止限流器
+// Stop 停止限流器。可重复调用。
 func (rl *APIRateLimiter) Stop() {
-	close(rl.stopCleanup)
+	rl.stopOnce.Do(func() {
+		close(rl.stopCleanup)
+	})
 }
 
-// isWhitelistedIP 检查 IP 是否在白名单
-func (rl *APIRateLimiter) isWhitelistedIP(ip string) bool {
-	for _, wip := range rl.config.WhitelistIPs {
-		if wip == ip {
-			return true
+// allowFrom 取出（必要时创建）key 对应的限流桶，并判定本次请求是否放行。
+//
+// AllowIP / AllowUser / AllowAuth 三个方法此前各自重复了同一套
+// 「RLock 查 → Lock 建 → Allow」流程。
+func (rl *APIRateLimiter) allowFrom(limiters map[string]*limiterEntry, key string, limit rate.Limit, burst int) bool {
+	rl.mu.RLock()
+	entry, exists := limiters[key]
+	rl.mu.RUnlock()
+
+	if !exists {
+		rl.mu.Lock()
+		// 双重检查：加锁期间可能已被其他 goroutine 建好，
+		// 直接覆盖会丢掉对方已累积的令牌状态。
+		if entry, exists = limiters[key]; !exists {
+			entry = newLimiterEntry(limit, burst)
+			limiters[key] = entry
 		}
+		rl.mu.Unlock()
 	}
-	return false
+
+	entry.lastUsed.Store(time.Now().UnixNano())
+	return entry.limiter.Allow()
 }
 
-// isWhitelistedUser 检查用户是否在白名单
-func (rl *APIRateLimiter) isWhitelistedUser(username string) bool {
-	for _, wuser := range rl.config.WhitelistUsers {
-		if wuser == username {
-			return true
-		}
-	}
-	return false
+// configSnapshot 返回当前配置的只读快照。
+//
+// UpdateConfig 整体替换 config 指针而非原地修改，因此拿到指针后即可安全读取；
+// 直接读 rl.config 则与 UpdateConfig 构成数据竞争。
+func (rl *APIRateLimiter) configSnapshot() *RateLimitConfig {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+	return rl.config
+}
+
+// isWhitelisted 判断 key 是否在名单中
+func isWhitelisted(list []string, key string) bool {
+	return slices.Contains(list, key)
 }
 
 // AllowGlobal 检查全局限流
 func (rl *APIRateLimiter) AllowGlobal() bool {
-	if !rl.config.GlobalEnabled || rl.globalLimiter == nil {
+	cfg := rl.configSnapshot()
+
+	rl.mu.RLock()
+	limiter := rl.globalLimiter
+	rl.mu.RUnlock()
+
+	if !cfg.GlobalEnabled || limiter == nil {
 		return true
 	}
-	return rl.globalLimiter.Allow()
+	return limiter.Allow()
 }
 
 // AllowIP 检查 IP 限流
 func (rl *APIRateLimiter) AllowIP(ip string) bool {
-	if !rl.config.IPEnabled || rl.isWhitelistedIP(ip) {
+	cfg := rl.configSnapshot()
+	if !cfg.IPEnabled || isWhitelisted(cfg.WhitelistIPs, ip) {
 		return true
 	}
 
-	rl.mu.RLock()
-	limiter, exists := rl.ipLimiters[ip]
-	rl.mu.RUnlock()
-
-	if !exists {
-		rl.mu.Lock()
-		limiter = rate.NewLimiter(rl.config.IPRate, rl.config.IPBurst)
-		rl.ipLimiters[ip] = limiter
-		rl.mu.Unlock()
-	}
-
-	return limiter.Allow()
+	return rl.allowFrom(rl.ipLimiters, ip, cfg.IPRate, cfg.IPBurst)
 }
 
 // AllowUser 检查用户限流
 func (rl *APIRateLimiter) AllowUser(username string) bool {
-	if !rl.config.UserEnabled || username == "" || rl.isWhitelistedUser(username) {
+	cfg := rl.configSnapshot()
+	if !cfg.UserEnabled || username == "" || isWhitelisted(cfg.WhitelistUsers, username) {
 		return true
 	}
 
-	rl.mu.RLock()
-	limiter, exists := rl.userLimiters[username]
-	rl.mu.RUnlock()
-
-	if !exists {
-		rl.mu.Lock()
-		limiter = rate.NewLimiter(rl.config.UserRate, rl.config.UserBurst)
-		rl.userLimiters[username] = limiter
-		rl.mu.Unlock()
-	}
-
-	return limiter.Allow()
+	return rl.allowFrom(rl.userLimiters, username, cfg.UserRate, cfg.UserBurst)
 }
 
 // AllowAuth 检查认证接口限流（基于 IP）
 func (rl *APIRateLimiter) AllowAuth(ip string) bool {
-	if !rl.config.AuthEnabled || rl.isWhitelistedIP(ip) {
+	cfg := rl.configSnapshot()
+	if !cfg.AuthEnabled || isWhitelisted(cfg.WhitelistIPs, ip) {
 		return true
 	}
 
-	rl.mu.RLock()
-	limiter, exists := rl.authLimiters[ip]
-	rl.mu.RUnlock()
-
-	if !exists {
-		rl.mu.Lock()
-		limiter = rate.NewLimiter(rl.config.AuthRate, rl.config.AuthBurst)
-		rl.authLimiters[ip] = limiter
-		rl.mu.Unlock()
-	}
-
-	return limiter.Allow()
+	return rl.allowFrom(rl.authLimiters, ip, cfg.AuthRate, cfg.AuthBurst)
 }
 
 // AllowRequest 检查请求是否被允许（综合所有限流规则）
@@ -226,10 +254,8 @@ func (rl *APIRateLimiter) AllowRequest(ip, username string, isAuthEndpoint bool)
 	}
 
 	// 认证接口特殊限流
-	if isAuthEndpoint {
-		if !rl.AllowAuth(ip) {
-			return false
-		}
+	if isAuthEndpoint && !rl.AllowAuth(ip) {
+		return false
 	}
 
 	// IP 限流
@@ -238,10 +264,8 @@ func (rl *APIRateLimiter) AllowRequest(ip, username string, isAuthEndpoint bool)
 	}
 
 	// 用户限流
-	if username != "" {
-		if !rl.AllowUser(username) {
-			return false
-		}
+	if username != "" && !rl.AllowUser(username) {
+		return false
 	}
 
 	return true
@@ -253,10 +277,10 @@ func (rl *APIRateLimiter) GetLimitersStatus() map[string]interface{} {
 	defer rl.mu.RUnlock()
 
 	return map[string]interface{}{
-		"ip_count":    len(rl.ipLimiters),
-		"user_count":  len(rl.userLimiters),
-		"auth_count":  len(rl.authLimiters),
-		"config":      rl.config,
+		"ip_count":   len(rl.ipLimiters),
+		"user_count": len(rl.userLimiters),
+		"auth_count": len(rl.authLimiters),
+		"config":     rl.config,
 	}
 }
 
@@ -267,18 +291,17 @@ func (rl *APIRateLimiter) UpdateConfig(config *RateLimitConfig) {
 
 	rl.config = config
 
-	// 更新全局限流器
-	if config.GlobalEnabled {
-		if rl.globalLimiter != nil {
-			rl.globalLimiter.SetLimit(config.GlobalRate)
-			rl.globalLimiter.SetBurst(config.GlobalBurst)
-		} else {
-			rl.globalLimiter = rate.NewLimiter(config.GlobalRate, config.GlobalBurst)
-		}
+	// 只调整全局限流器；已存在的 IP / 用户限流桶要等被清理后重建才会用上新参数。
+	if !config.GlobalEnabled {
+		return
+	}
+	if rl.globalLimiter == nil {
+		rl.globalLimiter = rate.NewLimiter(config.GlobalRate, config.GlobalBurst)
+		return
 	}
 
-	// 注意：已存在的 IP 和用户限流器不会立即更新，需要等待它们被清理后重新创建
-	// 或者可以选择重置所有限流器
+	rl.globalLimiter.SetLimit(config.GlobalRate)
+	rl.globalLimiter.SetBurst(config.GlobalBurst)
 }
 
 // ResetIPLimiter 重置 IP 限流器
@@ -300,11 +323,21 @@ func (rl *APIRateLimiter) ResetAll() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	rl.ipLimiters = make(map[string]*rate.Limiter)
-	rl.userLimiters = make(map[string]*rate.Limiter)
-	rl.authLimiters = make(map[string]*rate.Limiter)
+	rl.ipLimiters = make(map[string]*limiterEntry)
+	rl.userLimiters = make(map[string]*limiterEntry)
+	rl.authLimiters = make(map[string]*limiterEntry)
 
 	if rl.config.GlobalEnabled {
 		rl.globalLimiter = rate.NewLimiter(rl.config.GlobalRate, rl.config.GlobalBurst)
 	}
+}
+
+// isWhitelistedIP 检查 IP 是否在白名单
+func (rl *APIRateLimiter) isWhitelistedIP(ip string) bool {
+	return slices.Contains(rl.config.WhitelistIPs, ip)
+}
+
+// isWhitelistedUser 检查用户是否在白名单
+func (rl *APIRateLimiter) isWhitelistedUser(username string) bool {
+	return slices.Contains(rl.config.WhitelistUsers, username)
 }
