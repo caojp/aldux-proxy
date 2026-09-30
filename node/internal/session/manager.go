@@ -1,13 +1,17 @@
 package session
 
 import (
-	"aldux-proxy/node/internal/config"
 	"fmt"
 	"sync"
 	"time"
+
+	"aldux-proxy/node/internal/config"
 )
 
 // SessionManager 会话管理器
+//
+// 同时维护两张索引：sessions 按连接 ID 查找，byUser 按用户名列出其全部连接。
+// 任何摘除操作都必须同步两张表，因此统一走 detachLocked。
 type SessionManager struct {
 	sessions map[string]*config.UserSession
 	byUser   map[string][]*config.UserSession
@@ -35,12 +39,13 @@ func (sm *SessionManager) AddSession(username, connectionID, remoteAddr string) 
 		return fmt.Errorf("max connections per user exceeded: %d", sm.maxConnsPerUser)
 	}
 
+	now := time.Now()
 	session := &config.UserSession{
 		Username:     username,
 		ConnectionID: connectionID,
 		RemoteAddr:   remoteAddr,
-		ConnectTime:  time.Now(),
-		LastActive:   time.Now(),
+		ConnectTime:  now,
+		LastActive:   now,
 		IsActive:     true,
 	}
 
@@ -55,22 +60,34 @@ func (sm *SessionManager) RemoveSession(connectionID string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
+	sm.detachLocked(connectionID)
+}
+
+// detachLocked 把会话从两张索引中摘除，连接 ID 不存在时不做任何事。
+// 调用方必须已持有写锁。
+func (sm *SessionManager) detachLocked(connectionID string) {
 	session, exists := sm.sessions[connectionID]
 	if !exists {
 		return
 	}
 
 	session.IsActive = false
+	delete(sm.sessions, connectionID)
 
 	userSessions := sm.byUser[session.Username]
 	for i, s := range userSessions {
 		if s.ConnectionID == connectionID {
-			sm.byUser[session.Username] = append(userSessions[:i], userSessions[i+1:]...)
+			userSessions = append(userSessions[:i], userSessions[i+1:]...)
 			break
 		}
 	}
 
-	delete(sm.sessions, connectionID)
+	// 用户已无连接时移除索引项，避免 byUser 随历史用户数无限增长
+	if len(userSessions) == 0 {
+		delete(sm.byUser, session.Username)
+	} else {
+		sm.byUser[session.Username] = userSessions
+	}
 }
 
 // GetSession 获取会话
@@ -110,15 +127,15 @@ func (sm *SessionManager) KickUser(username string) []string {
 	defer sm.mu.Unlock()
 
 	userSessions := sm.byUser[username]
-	connectionIDs := make([]string, len(userSessions))
+	connectionIDs := make([]string, 0, len(userSessions))
 
-	for i, session := range userSessions {
-		connectionIDs[i] = session.ConnectionID
-		session.IsActive = false
-		delete(sm.sessions, session.ConnectionID)
+	for _, session := range userSessions {
+		connectionIDs = append(connectionIDs, session.ConnectionID)
 	}
 
-	delete(sm.byUser, username)
+	for _, connectionID := range connectionIDs {
+		sm.detachLocked(connectionID)
+	}
 
 	return connectionIDs
 }
@@ -162,26 +179,20 @@ func (sm *SessionManager) CleanupInactiveSessions(timeout time.Duration) int {
 	defer sm.mu.Unlock()
 
 	now := time.Now()
-	cleanedCount := 0
+	expired := make([]string, 0)
 
-	for connID, session := range sm.sessions {
+	// 先收集再摘除，避免在遍历 sessions 的同时改写它
+	for connectionID, session := range sm.sessions {
 		if now.Sub(session.LastActive) > timeout {
-			session.IsActive = false
-			delete(sm.sessions, connID)
-
-			userSessions := sm.byUser[session.Username]
-			for i, s := range userSessions {
-				if s.ConnectionID == connID {
-					sm.byUser[session.Username] = append(userSessions[:i], userSessions[i+1:]...)
-					break
-				}
-			}
-
-			cleanedCount++
+			expired = append(expired, connectionID)
 		}
 	}
 
-	return cleanedCount
+	for _, connectionID := range expired {
+		sm.detachLocked(connectionID)
+	}
+
+	return len(expired)
 }
 
 // SetMaxConnsPerUser 设置每个用户最大连接数

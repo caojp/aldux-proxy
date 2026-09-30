@@ -1,16 +1,18 @@
 package manager
 
 import (
-	"aldux-proxy/node/internal/config"
-	"aldux-proxy/pkg/proto"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"sync"
 	"time"
+
+	"aldux-proxy/node/internal/config"
+	"aldux-proxy/pkg/proto"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -18,6 +20,25 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+)
+
+// 连接、重试与调用超时参数，集中声明。
+const (
+	dialTimeout = 20 * time.Second
+
+	// 调用超时：轻量查询用 short，可能涉及写库的动作用 long
+	callTimeoutShort = 5 * time.Second
+	callTimeoutLong  = 10 * time.Second
+
+	// 建立连接的重试策略（指数退避，上限 30s）
+	connectMaxRetries = 5
+	connectBaseDelay  = 2 * time.Second
+	connectMaxDelay   = 30 * time.Second
+)
+
+var (
+	errNodeClientNotConnected = errors.New("node client is not connected")
+	errAuthClientNotConnected = errors.New("auth client is not connected")
 )
 
 // ManagerClient Manager客户端
@@ -30,8 +51,7 @@ type ManagerClient struct {
 	nodeSecret string
 	mu         sync.RWMutex
 
-	lastHeartbeat time.Time
-	lastConfig    *proto.Config
+	lastConfig *proto.Config
 }
 
 // NewManagerClient 创建Manager客户端
@@ -43,7 +63,7 @@ func NewManagerClient(cfg *config.Config) *ManagerClient {
 
 // Connect 连接到Manager
 func (c *ManagerClient) Connect() error {
-	conn, err := c.connectWithRetry(c.config.ManagerAddress, 5, 2*time.Second)
+	conn, err := c.connectWithRetry(c.config.ManagerAddress, connectMaxRetries, connectBaseDelay)
 	if err != nil {
 		return fmt.Errorf("failed to connect to manager: %w", err)
 	}
@@ -58,63 +78,37 @@ func (c *ManagerClient) Connect() error {
 // connectWithRetry 带重试的连接
 func (c *ManagerClient) connectWithRetry(address string, maxRetries int, baseDelay time.Duration) (*grpc.ClientConn, error) {
 	var lastErr error
+
 	for i := 0; i < maxRetries; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 		conn, err := c.dialWithTLS(ctx, address)
 		cancel()
+
 		if err == nil {
 			return conn, nil
 		}
 		lastErr = err
 
-		delay := time.Duration(math.Pow(2, float64(i))) * baseDelay
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
-		}
-		time.Sleep(delay)
+		time.Sleep(exponentialBackoff(i, baseDelay, connectMaxDelay))
 	}
+
 	return nil, lastErr
+}
+
+// exponentialBackoff 返回第 attempt 次重试前的等待时长：base * 2^attempt，上限 max。
+func exponentialBackoff(attempt int, base, max time.Duration) time.Duration {
+	delay := time.Duration(math.Pow(2, float64(attempt))) * base
+	if delay > max {
+		return max
+	}
+	return delay
 }
 
 // dialWithTLS 创建带TLS支持的gRPC连接
 func (c *ManagerClient) dialWithTLS(ctx context.Context, address string) (*grpc.ClientConn, error) {
-	var creds credentials.TransportCredentials
-
-	// 如果配置了TLS证书，使用TLS连接
-	if c.config.GRPCCertFile != "" || c.config.GRPCSkipVerify {
-		tlsConfig := &tls.Config{
-			InsecureSkipVerify: c.config.GRPCSkipVerify,
-			MinVersion:         tls.VersionTLS12,
-		}
-
-		// 如果提供了CA证书，加载它
-		if c.config.GRPCCAFile != "" {
-			caCert, err := os.ReadFile(c.config.GRPCCAFile)
-			if err != nil {
-				return nil, fmt.Errorf("failed to read CA certificate: %w", err)
-			}
-
-			caCertPool := x509.NewCertPool()
-			if !caCertPool.AppendCertsFromPEM(caCert) {
-				return nil, fmt.Errorf("failed to parse CA certificate")
-			}
-
-			tlsConfig.RootCAs = caCertPool
-		}
-
-		// 如果提供了客户端证书
-		if c.config.GRPCCertFile != "" && c.config.GRPCKeyFile != "" {
-			cert, err := tls.LoadX509KeyPair(c.config.GRPCCertFile, c.config.GRPCKeyFile)
-			if err != nil {
-				return nil, fmt.Errorf("failed to load client certificate: %w", err)
-			}
-			tlsConfig.Certificates = []tls.Certificate{cert}
-		}
-
-		creds = credentials.NewTLS(tlsConfig)
-	} else {
-		// 使用不安全连接（仅用于开发）
-		creds = insecure.NewCredentials()
+	creds, err := c.transportCredentials()
+	if err != nil {
+		return nil, err
 	}
 
 	return grpc.DialContext(ctx, address,
@@ -136,50 +130,104 @@ func (c *ManagerClient) dialWithTLS(ctx context.Context, address string) (*grpc.
 	)
 }
 
-// retryWithBackoff 带重试的操作
-func (c *ManagerClient) retryWithBackoff(operation string, fn func() error) error {
-	var lastErr error
-	maxRetries := 3
-	baseDelay := 1 * time.Second
-
-	for i := 0; i < maxRetries; i++ {
-		if err := fn(); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
-
-		delay := time.Duration(math.Pow(2, float64(i))) * baseDelay
-		if delay > 10*time.Second {
-			delay = 10 * time.Second
-		}
-		time.Sleep(delay)
+// transportCredentials 依据配置构造传输凭据：配置了证书、CA 或显式跳过校验时启用 TLS，
+// 否则退化为明文连接（仅用于开发）。
+//
+// 注意 CAFile 也必须参与判断：只配 ca_file（不带 cert_file、也不跳过校验）时，
+// 旧条件会走到明文分支，把用户明确配置的 CA 静默丢弃。
+func (c *ManagerClient) transportCredentials() (credentials.TransportCredentials, error) {
+	if c.config.GRPC.CertFile == "" && c.config.GRPC.CAFile == "" && !c.config.GRPC.SkipVerify {
+		return insecure.NewCredentials(), nil
 	}
-	return fmt.Errorf("%s failed after %d retries: %w", operation, maxRetries, lastErr)
+
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: c.config.GRPC.SkipVerify,
+		MinVersion:         tls.VersionTLS12,
+	}
+
+	// 如果提供了CA证书，加载它
+	if c.config.GRPC.CAFile != "" {
+		caCert, err := os.ReadFile(c.config.GRPC.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read CA certificate: %w", err)
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, errors.New("failed to parse CA certificate")
+		}
+
+		tlsConfig.RootCAs = caCertPool
+	}
+
+	// 如果提供了客户端证书
+	if c.config.GRPC.CertFile != "" && c.config.GRPC.KeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(c.config.GRPC.CertFile, c.config.GRPC.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load client certificate: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+
+	return credentials.NewTLS(tlsConfig), nil
 }
 
-// Close 关闭连接
+// Close 关闭连接。可重复调用，关闭后各 RPC 方法会返回未连接错误。
 func (c *ManagerClient) Close() {
-	if c.conn != nil {
-		c.conn.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.conn == nil {
+		return
 	}
+
+	c.conn.Close()
+	c.conn = nil
+	c.nodeClient = nil
+	c.authClient = nil
+}
+
+// ensureNodeClient 确认 NodeService 客户端可用
+func (c *ManagerClient) ensureNodeClient() error {
+	if c.nodeClient == nil {
+		return errNodeClientNotConnected
+	}
+	return nil
+}
+
+// ensureAuthClient 确认 AuthService 客户端可用
+func (c *ManagerClient) ensureAuthClient() error {
+	if c.authClient == nil {
+		return errAuthClientNotConnected
+	}
+	return nil
+}
+
+// callContext 返回带节点认证元数据与超时的 context，以及配套的 cancel。
+func (c *ManagerClient) callContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return c.getContext(ctx), cancel
 }
 
 // getContext 获取带认证的context
 func (c *ManagerClient) getContext(ctx context.Context) context.Context {
+	c.mu.RLock()
+	secret := c.nodeSecret
+	c.mu.RUnlock()
+
 	return metadata.NewOutgoingContext(ctx, metadata.Pairs(
 		"node-id", c.config.NodeID,
-		"node-secret", c.nodeSecret,
+		"node-secret", secret,
 	))
 }
 
 // Register 注册节点
 func (c *ManagerClient) Register() (*proto.Config, error) {
-	if c.nodeClient == nil {
-		return nil, fmt.Errorf("node client is not connected")
+	if err := c.ensureNodeClient(); err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := c.callContext(callTimeoutLong)
 	defer cancel()
 
 	address := c.config.PublicAddress
@@ -204,32 +252,33 @@ func (c *ManagerClient) Register() (*proto.Config, error) {
 		return nil, fmt.Errorf("registration rejected: %s", resp.Message)
 	}
 
-	c.nodeSecret = resp.NodeSecret
-	c.lastConfig = resp.Config
-
-	// 更新配置
-	c.config.HeartbeatInterval = resp.Config.HeartbeatInterval
-	c.config.TrafficReportInterval = resp.Config.TrafficReportInterval
-	c.config.LogReportInterval = resp.Config.LogReportInterval
-	c.config.MaxConnectionsPerUser = resp.Config.MaxConnectionsPerUser
-	c.config.SessionTimeout = resp.Config.SessionTimeout
-	c.config.EnableEncryption = resp.Config.EnableEncryption
-	c.config.EnableObfuscation = resp.Config.EnableObfuscation
-	c.config.AllowedCiphers = resp.Config.AllowedCiphers
+	c.applyServerConfig(resp.Config)
 
 	return resp.Config, nil
 }
 
+// applyServerConfig 把 Manager 下发的动态配置写入本地配置，并记录最近一次下发的配置。
+func (c *ManagerClient) applyServerConfig(cfg *proto.Config) {
+	c.lastConfig = cfg
+
+	c.config.HeartbeatInterval = cfg.HeartbeatInterval
+	c.config.TrafficReportInterval = cfg.TrafficReportInterval
+	c.config.LogReportInterval = cfg.LogReportInterval
+	c.config.MaxConnectionsPerUser = cfg.MaxConnectionsPerUser
+	c.config.SessionTimeout = cfg.SessionTimeout
+	c.config.EnableEncryption = cfg.EnableEncryption
+	c.config.EnableObfuscation = cfg.EnableObfuscation
+	c.config.AllowedCiphers = cfg.AllowedCiphers
+}
+
 // SendHeartbeat 发送心跳
 func (c *ManagerClient) SendHeartbeat(stats *config.NodeStats) error {
-	if c.nodeClient == nil {
-		return fmt.Errorf("node client is not connected")
+	if err := c.ensureNodeClient(); err != nil {
+		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := c.callContext(callTimeoutShort)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	resp, err := c.nodeClient.Heartbeat(ctx, &proto.HeartbeatRequest{
 		NodeId:            c.config.NodeID,
@@ -249,31 +298,28 @@ func (c *ManagerClient) SendHeartbeat(stats *config.NodeStats) error {
 		return fmt.Errorf("heartbeat rejected: %s", resp.Message)
 	}
 
-	c.lastHeartbeat = time.Now()
 	return nil
 }
 
 // ReportTraffic 上报流量
 func (c *ManagerClient) ReportTraffic(connections []*config.UserSession, totalUpload, totalDownload int64, periodStart, periodEnd time.Time) error {
-	if c.nodeClient == nil {
-		return fmt.Errorf("node client is not connected")
+	if err := c.ensureNodeClient(); err != nil {
+		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := c.callContext(callTimeoutLong)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	protoConnections := make([]*proto.UserConnection, len(connections))
 	for i, conn := range connections {
 		protoConnections[i] = &proto.UserConnection{
-			Username:     conn.Username,
-			ConnectionId: conn.ConnectionID,
-			RemoteAddr:   conn.RemoteAddr,
-			BytesUpload:  conn.BytesUpload,
+			Username:      conn.Username,
+			ConnectionId:  conn.ConnectionID,
+			RemoteAddr:    conn.RemoteAddr,
+			BytesUpload:   conn.BytesUpload,
 			BytesDownload: conn.BytesDownload,
-			ConnectTime:  conn.ConnectTime.Unix(),
-			LastActive:   conn.LastActive.Unix(),
+			ConnectTime:   conn.ConnectTime.Unix(),
+			LastActive:    conn.LastActive.Unix(),
 		}
 	}
 
@@ -303,31 +349,17 @@ func (c *ManagerClient) ReportLogs(logs []*LogEntry) error {
 		return nil
 	}
 
-	if c.nodeClient == nil {
-		return fmt.Errorf("node client is not connected")
+	if err := c.ensureNodeClient(); err != nil {
+		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := c.callContext(callTimeoutLong)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	protoLogs := make([]*proto.LogEntry, len(logs))
 	for i, log := range logs {
-		level := proto.LogEntry_DEBUG
-		switch log.Level {
-		case "INFO":
-			level = proto.LogEntry_INFO
-		case "WARN":
-			level = proto.LogEntry_WARN
-		case "ERROR":
-			level = proto.LogEntry_ERROR
-		case "FATAL":
-			level = proto.LogEntry_FATAL
-		}
-
 		protoLogs[i] = &proto.LogEntry{
-			Level:        level,
+			Level:        toProtoLevel(log.Level),
 			Message:      log.Message,
 			Username:     log.Username,
 			ConnectionId: log.ConnectionID,
@@ -353,16 +385,30 @@ func (c *ManagerClient) ReportLogs(logs []*LogEntry) error {
 	return nil
 }
 
+// toProtoLevel 把本地日志级别映射为 proto 枚举，未知级别按 DEBUG 处理（不上报）。
+func toProtoLevel(level string) proto.LogEntry_Level {
+	switch level {
+	case "INFO":
+		return proto.LogEntry_INFO
+	case "WARN":
+		return proto.LogEntry_WARN
+	case "ERROR":
+		return proto.LogEntry_ERROR
+	case "FATAL":
+		return proto.LogEntry_FATAL
+	default:
+		return proto.LogEntry_DEBUG
+	}
+}
+
 // VerifyToken 验证用户Token
 func (c *ManagerClient) VerifyToken(token, clientIP string) (bool, string, int64, error) {
-	if c.authClient == nil {
-		return false, "", 0, fmt.Errorf("auth client is not connected")
+	if err := c.ensureAuthClient(); err != nil {
+		return false, "", 0, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := c.callContext(callTimeoutShort)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	resp, err := c.authClient.VerifyToken(ctx, &proto.VerifyTokenRequest{
 		NodeId:   c.config.NodeID,
@@ -382,14 +428,12 @@ func (c *ManagerClient) VerifyToken(token, clientIP string) (bool, string, int64
 
 // CheckUserStatus 检查用户状态
 func (c *ManagerClient) CheckUserStatus(username string) (bool, bool, bool, int64, int64, int64, string) {
-	if c.authClient == nil {
-		return false, true, true, 0, 0, 0, "auth client is not connected"
+	if err := c.ensureAuthClient(); err != nil {
+		return false, true, true, 0, 0, 0, err.Error()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := c.callContext(callTimeoutShort)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	resp, err := c.authClient.CheckUserStatus(ctx, &proto.CheckUserStatusRequest{
 		Username: username,
@@ -403,14 +447,12 @@ func (c *ManagerClient) CheckUserStatus(username string) (bool, bool, bool, int6
 
 // GetConfig 获取配置
 func (c *ManagerClient) GetConfig() (*proto.Config, error) {
-	if c.nodeClient == nil {
-		return nil, fmt.Errorf("node client is not connected")
+	if err := c.ensureNodeClient(); err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := c.callContext(callTimeoutLong)
 	defer cancel()
-
-	ctx = c.getContext(ctx)
 
 	resp, err := c.nodeClient.GetConfig(ctx, &proto.ConfigRequest{
 		NodeId:     c.config.NodeID,

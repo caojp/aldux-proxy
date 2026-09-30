@@ -1,11 +1,6 @@
 package server
 
 import (
-	"aldux-proxy/node/internal/config"
-	"aldux-proxy/node/internal/logger"
-	"aldux-proxy/node/internal/manager"
-	"aldux-proxy/node/internal/proxy"
-	"aldux-proxy/node/internal/session"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -21,8 +16,52 @@ import (
 	"syscall"
 	"time"
 
+	"aldux-proxy/node/internal/config"
+	"aldux-proxy/node/internal/logger"
+	"aldux-proxy/node/internal/manager"
+	"aldux-proxy/node/internal/proxy"
+	"aldux-proxy/node/internal/session"
+
 	"github.com/gorilla/websocket"
 )
+
+// 日志模块名集中声明，避免各处手写字符串导致同一模块出现多种拼写。
+const (
+	moduleNode      = "NodeServer"
+	moduleWebSocket = "WebSocket"
+	moduleHeartbeat = "Heartbeat"
+	moduleTraffic   = "Traffic"
+	moduleSession   = "Session"
+	moduleKick      = "KickUser"
+	moduleProxy     = "Proxy"
+)
+
+// 服务器超时与周期参数。
+const (
+	httpReadTimeout  = 30 * time.Second
+	httpWriteTimeout = 30 * time.Second
+	httpIdleTimeout  = 60 * time.Second
+
+	shutdownTimeout = 30 * time.Second
+
+	// Manager 的 HTTP API 超时（handleManagerProxy 使用）
+	managerProxyTimeout = 30 * time.Second
+
+	sessionCleanupInterval = 5 * time.Minute
+	sessionIdleTimeout     = 30 * time.Minute
+
+	logBufferSize = 1000
+)
+
+// Manager 地址端口约定：配置里给的是 gRPC 端口，透传认证请求时要换成 HTTP 端口。
+const (
+	managerDefaultAPIBase = "http://localhost:8090"
+	managerGRPCPort       = ":50051"
+	managerHTTPPort       = ":8090"
+)
+
+// managerProxyPrefixes 需要透传到 Manager HTTP API 的路径前缀。
+var managerProxyPrefixes = []string{"/api/v1/auth/", "/api/v1/user/", "/api/v1/captcha/"}
 
 // NodeServer 节点服务器
 type NodeServer struct {
@@ -30,10 +69,18 @@ type NodeServer struct {
 	managerClient  *manager.ManagerClient
 	sessionManager *session.SessionManager
 	logger         *logger.NodeLogger
+	log            *logger.ScopedLogger // 模块名为 moduleNode
 	proxyHandler   *proxy.ProxyHandler
+
+	// managerHTTP 复用同一个客户端，以保留 TCP 连接池；
+	// 此前每次请求都新建 http.Client，既无法复用连接也无法复用 TLS 会话。
+	managerHTTP *http.Client
 
 	totalUpload   int64
 	totalDownload int64
+	// reportMu 串行化流量上报：周期上报与关闭前的补报可能并发触发，
+	// 而 periodStart 是普通字段，不加锁会产生数据竞争。
+	reportMu sync.Mutex
 
 	connections map[*websocket.Conn]*ConnectionContext
 	connMu      sync.RWMutex
@@ -71,6 +118,7 @@ func NewNodeServer(cfg *config.Config) (*NodeServer, error) {
 		connections:    make(map[*websocket.Conn]*ConnectionContext),
 		periodStart:    time.Now(),
 		shutdownCh:     make(chan struct{}),
+		managerHTTP:    &http.Client{Timeout: managerProxyTimeout},
 	}
 
 	// 初始化WebSocket upgrader
@@ -84,14 +132,15 @@ func NewNodeServer(cfg *config.Config) (*NodeServer, error) {
 	ns.logger = logger.NewNodeLogger(
 		managerClient,
 		time.Duration(cfg.LogReportInterval)*time.Second,
-		1000,
+		logBufferSize,
 	)
+	ns.log = ns.logger.Module(moduleNode)
 
 	ns.proxyHandler = proxy.NewProxyHandler(
 		sessionManager,
 		&ns.totalUpload,
 		&ns.totalDownload,
-		ns.logger,
+		ns.logger.Module(moduleProxy),
 	)
 
 	return ns, nil
@@ -101,27 +150,18 @@ func NewNodeServer(cfg *config.Config) (*NodeServer, error) {
 func (ns *NodeServer) checkOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 
-	// 如果没有配置允许的Origin列表，允许所有Origin（开发模式）
-	if len(ns.config.AllowedOrigins) == 0 {
+	// 没有配置白名单（开发模式），或请求不带 Origin 头（直接访问）时一律放行
+	if len(ns.config.AllowedOrigins) == 0 || origin == "" {
 		return true
 	}
 
-	// 如果没有Origin头，可能是直接访问，允许
-	if origin == "" {
-		return true
-	}
-
-	// 检查Origin是否在白名单中
 	for _, allowed := range ns.config.AllowedOrigins {
-		if strings.EqualFold(allowed, "*") {
-			return true
-		}
-		if strings.EqualFold(allowed, origin) {
+		if strings.EqualFold(allowed, "*") || strings.EqualFold(allowed, origin) {
 			return true
 		}
 	}
 
-	ns.logger.Warn("Rejected WebSocket connection from invalid origin: "+origin, "", "", "WebSocket")
+	ns.log.Module(moduleWebSocket).Warn("Rejected WebSocket connection from invalid origin: " + origin)
 	return false
 }
 
@@ -133,13 +173,13 @@ func (ns *NodeServer) Start() error {
 	}
 	defer ns.managerClient.Close()
 
-	ns.logger.Info("Connecting to Manager...", "", "", "NodeServer")
+	ns.log.Info("Connecting to Manager...")
 
 	// 注册节点
 	if _, err := ns.managerClient.Register(); err != nil {
 		return fmt.Errorf("failed to register node: %w", err)
 	}
-	ns.logger.Info("Node registered successfully", "", "", "NodeServer")
+	ns.log.Info("Node registered successfully")
 
 	// 启动后台任务
 	go ns.startHeartbeatLoop()
@@ -151,30 +191,65 @@ func (ns *NodeServer) Start() error {
 	return ns.startWebSocketServer()
 }
 
-// startWebSocketServer 启动WebSocket服务器
+// startWebSocketServer 组装并启动 HTTP(S) 服务器
 func (ns *NodeServer) startWebSocketServer() error {
-	mux := http.NewServeMux()
-	mux.HandleFunc(ns.config.WebSocketPath, ns.handleWebSocket)
+	handler := ns.buildRouter()
 
-	// 添加健康检查接口
-	mux.HandleFunc("/health", ns.handleHealthCheck)
+	tlsConfig, err := ns.loadTLSConfig()
+	if err != nil {
+		// 证书缺失或损坏时降级为 HTTP，保持原有行为
+		ns.log.Warn("Failed to load TLS certificate, using HTTP")
+		ns.log.Warn(fmt.Sprintf("Error: %v", err))
+		ns.log.Info(fmt.Sprintf("Starting HTTP server on %s", ns.config.ListenAddress))
 
-	// 添加代理到Manager的API（认证相关）
-	mux.HandleFunc("/api/v1/auth/", ns.handleManagerProxy)
-	mux.HandleFunc("/api/v1/user/", ns.handleManagerProxy)
-	mux.HandleFunc("/api/v1/captcha/", ns.handleManagerProxy)
-
-	// 加载TLS证书
-	certFile := "../../certs/server.crt"
-	keyFile := "../../certs/server.key"
-
-	if _, err := os.Stat(certFile); os.IsNotExist(err) {
-		certFile = "certs/server.crt"
-		keyFile = "certs/server.key"
+		ns.httpServer = ns.newHTTPServer(handler, nil)
+		return ns.httpServer.ListenAndServe()
 	}
 
-	tlsConfig := &tls.Config{
-		Certificates: make([]tls.Certificate, 1),
+	ns.log.Info(fmt.Sprintf("Starting WebSocket server on %s%s", ns.config.ListenAddress, ns.config.WebSocketPath))
+
+	ns.httpServer = ns.newHTTPServer(handler, tlsConfig)
+	return ns.httpServer.ListenAndServeTLS("", "")
+}
+
+// buildRouter 注册全部 HTTP 路由
+func (ns *NodeServer) buildRouter() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(ns.config.WebSocketPath, ns.handleWebSocket)
+	mux.HandleFunc("/health", ns.handleHealthCheck)
+
+	// 认证相关接口透传到 Manager 的 HTTP API
+	for _, prefix := range managerProxyPrefixes {
+		mux.HandleFunc(prefix, ns.handleManagerProxy)
+	}
+
+	return mux
+}
+
+// newHTTPServer 用统一的超时参数构造 http.Server
+func (ns *NodeServer) newHTTPServer(handler http.Handler, tlsConfig *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:         ns.config.ListenAddress,
+		Handler:      handler,
+		TLSConfig:    tlsConfig,
+		ReadTimeout:  httpReadTimeout,
+		WriteTimeout: httpWriteTimeout,
+		IdleTimeout:  httpIdleTimeout,
+	}
+}
+
+// loadTLSConfig 加载 TLS 证书并构造 tls.Config
+func (ns *NodeServer) loadTLSConfig() (*tls.Config, error) {
+	certFile, keyFile := resolveCertPaths()
+
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
@@ -184,35 +259,17 @@ func (ns *NodeServer) startWebSocketServer() error {
 			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
 			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
 		},
-	}
+	}, nil
+}
 
-	var err error
-	tlsConfig.Certificates[0], err = tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		ns.logger.Warn("Failed to load TLS certificate, using HTTP", "", "", "NodeServer")
-		ns.logger.Warn(fmt.Sprintf("Error: %v", err), "", "", "NodeServer")
-		ns.logger.Info(fmt.Sprintf("Starting HTTP server on %s", ns.config.ListenAddress), "", "", "NodeServer")
-		ns.httpServer = &http.Server{
-			Addr:         ns.config.ListenAddress,
-			Handler:      mux,
-			ReadTimeout:  30 * time.Second,
-			WriteTimeout: 30 * time.Second,
-			IdleTimeout:  60 * time.Second,
-		}
-		return ns.httpServer.ListenAndServe()
+// resolveCertPaths 返回实际存在的证书路径：优先相对源码目录的 ../..，
+// 不存在时回退到工作目录下的 certs/。
+func resolveCertPaths() (certFile, keyFile string) {
+	certFile, keyFile = "../../certs/server.crt", "../../certs/server.key"
+	if _, err := os.Stat(certFile); os.IsNotExist(err) {
+		certFile, keyFile = "certs/server.crt", "certs/server.key"
 	}
-
-	ns.httpServer = &http.Server{
-		Addr:         ns.config.ListenAddress,
-		Handler:      mux,
-		TLSConfig:    tlsConfig,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
-	}
-
-	ns.logger.Info(fmt.Sprintf("Starting WebSocket server on %s%s", ns.config.ListenAddress, ns.config.WebSocketPath), "", "", "NodeServer")
-	return ns.httpServer.ListenAndServeTLS("", "")
+	return certFile, keyFile
 }
 
 // handleHealthCheck 健康检查
@@ -228,10 +285,12 @@ func (ns *NodeServer) handleHealthCheck(w http.ResponseWriter, r *http.Request) 
 
 // handleWebSocket 处理WebSocket连接
 func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	log := ns.log.Module(moduleWebSocket)
+
 	// 从查询参数获取Token
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		ns.logger.Warn("No token provided", "", "", "WebSocket")
+		log.Warn("No token provided")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -241,7 +300,7 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// 验证Token
 	valid, username, _, err := ns.managerClient.VerifyToken(token, clientIP)
 	if err != nil || !valid {
-		ns.logger.Warn(fmt.Sprintf("Token verification failed: %v", err), "", "", "WebSocket")
+		log.Warn(fmt.Sprintf("Token verification failed: %v", err))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -249,7 +308,7 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// 检查用户状态
 	enabled, expired, trafficExceeded, _, _, _, message := ns.managerClient.CheckUserStatus(username)
 	if !enabled || expired || trafficExceeded {
-		ns.logger.Warn(fmt.Sprintf("User connection rejected: %s", message), username, "", "WebSocket")
+		log.ForUser(username, "").Warn(fmt.Sprintf("User connection rejected: %s", message))
 		http.Error(w, message, http.StatusForbidden)
 		return
 	}
@@ -257,21 +316,22 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// 升级WebSocket连接
 	conn, err := ns.upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		ns.logger.Error("WebSocket upgrade failed", username, "", "WebSocket", err)
+		log.ForUser(username, "").Error("WebSocket upgrade failed", err)
 		return
 	}
 
 	// 生成连接ID
 	connectionID := fmt.Sprintf("conn-%d", time.Now().UnixNano())
+	userLog := log.ForUser(username, connectionID)
 
 	// 添加会话
 	if err := ns.sessionManager.AddSession(username, connectionID, clientIP); err != nil {
-		ns.logger.Error(fmt.Sprintf("Failed to add session: %v", err), username, connectionID, "WebSocket", nil)
+		userLog.Error(fmt.Sprintf("Failed to add session: %v", err), err)
 		conn.Close()
 		return
 	}
 
-	ns.logger.Info(fmt.Sprintf("User connected: %s from %s", username, clientIP), username, connectionID, "WebSocket")
+	userLog.Info(fmt.Sprintf("User connected: %s from %s", username, clientIP))
 
 	// 保存连接
 	ctx := &ConnectionContext{
@@ -291,68 +351,73 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 // handleConnection 处理连接
 func (ns *NodeServer) handleConnection(conn *websocket.Conn, ctx *ConnectionContext) {
+	log := ns.log.Module(moduleWebSocket).ForUser(ctx.Username, ctx.ConnectionID)
+
 	defer func() {
 		conn.Close()
 		ns.connMu.Lock()
 		delete(ns.connections, conn)
 		ns.connMu.Unlock()
 		ns.sessionManager.RemoveSession(ctx.ConnectionID)
-		ns.logger.Info("User disconnected", ctx.Username, ctx.ConnectionID, "WebSocket")
+		log.Info("User disconnected")
 	}()
 
 	// 使用代理处理器处理连接
 	ns.proxyHandler.HandleWebSocket(conn, ctx.Username, ctx.ConnectionID)
 }
 
-// startHeartbeatLoop 启动心跳循环
-func (ns *NodeServer) startHeartbeatLoop() {
-	ticker := time.NewTicker(time.Duration(ns.config.HeartbeatInterval) * time.Second)
+// every 按 interval 周期执行 fn，直到服务器开始关闭。
+//
+// 三个后台循环此前各自维护一份 ticker + for range 骨架，且都不会随关闭退出。
+func (ns *NodeServer) every(interval time.Duration, fn func()) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-ticker.C:
+			fn()
+		case <-ns.shutdownCh:
+			return
+		}
+	}
+}
+
+// startHeartbeatLoop 启动心跳循环
+func (ns *NodeServer) startHeartbeatLoop() {
+	log := ns.log.Module(moduleHeartbeat)
+
+	ns.every(time.Duration(ns.config.HeartbeatInterval)*time.Second, func() {
 		stats := &config.NodeStats{
 			ActiveConnections: ns.sessionManager.GetActiveCount(),
 		}
 
 		if err := ns.managerClient.SendHeartbeat(stats); err != nil {
-			ns.logger.Warn(fmt.Sprintf("Heartbeat failed: %v", err), "", "", "Heartbeat")
+			log.Warn(fmt.Sprintf("Heartbeat failed: %v", err))
 		}
-	}
+	})
 }
 
 // startTrafficReportLoop 启动流量上报循环
 func (ns *NodeServer) startTrafficReportLoop() {
-	ticker := time.NewTicker(time.Duration(ns.config.TrafficReportInterval) * time.Second)
-	defer ticker.Stop()
+	log := ns.log.Module(moduleTraffic)
 
-	for range ticker.C {
-		connections := ns.sessionManager.GetAllSessions()
-		totalUpload := atomic.LoadInt64(&ns.totalUpload)
-		totalDownload := atomic.LoadInt64(&ns.totalDownload)
-		periodEnd := time.Now()
-
-		if err := ns.managerClient.ReportTraffic(connections, totalUpload, totalDownload, ns.periodStart, periodEnd); err != nil {
-			ns.logger.Warn(fmt.Sprintf("Traffic report failed: %v", err), "", "", "Traffic")
+	ns.every(time.Duration(ns.config.TrafficReportInterval)*time.Second, func() {
+		if err := ns.reportTraffic(); err != nil {
+			log.Warn(fmt.Sprintf("Traffic report failed: %v", err))
 		}
-
-		// 重置周期
-		ns.periodStart = periodEnd
-		atomic.StoreInt64(&ns.totalUpload, 0)
-		atomic.StoreInt64(&ns.totalDownload, 0)
-	}
+	})
 }
 
 // startSessionCleanupLoop 启动会话清理循环
 func (ns *NodeServer) startSessionCleanupLoop() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
+	log := ns.log.Module(moduleSession)
 
-	for range ticker.C {
-		cleaned := ns.sessionManager.CleanupInactiveSessions(30 * time.Minute)
-		if cleaned > 0 {
-			ns.logger.Info(fmt.Sprintf("Cleaned %d inactive sessions", cleaned), "", "", "Session")
+	ns.every(sessionCleanupInterval, func() {
+		if cleaned := ns.sessionManager.CleanupInactiveSessions(sessionIdleTimeout); cleaned > 0 {
+			log.Info(fmt.Sprintf("Cleaned %d inactive sessions", cleaned))
 		}
-	}
+	})
 }
 
 // KickUser 踢出用户
@@ -367,7 +432,8 @@ func (ns *NodeServer) KickUser(username, reason string) int64 {
 	}
 	ns.connMu.RUnlock()
 
-	ns.logger.Info(fmt.Sprintf("User kicked: %s, reason: %s, connections: %d", username, reason, len(connectionIDs)), username, "", "KickUser")
+	ns.log.Module(moduleKick).ForUser(username, "").Info(
+		fmt.Sprintf("User kicked: %s, reason: %s, connections: %d", username, reason, len(connectionIDs)))
 
 	return int64(len(connectionIDs))
 }
@@ -376,10 +442,9 @@ func (ns *NodeServer) KickUser(username, reason string) int64 {
 func getClientIP(r *http.Request) string {
 	// 检查X-Forwarded-For头
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
-		}
+		// 可能是 "client, proxy1, proxy2"，取最左侧的原始客户端地址
+		first, _, _ := strings.Cut(xff, ",")
+		return strings.TrimSpace(first)
 	}
 
 	// 检查X-Real-IP头
@@ -406,28 +471,23 @@ func (ns *NodeServer) Shutdown() error {
 	close(ns.shutdownCh)
 	ns.shutdownMu.Unlock()
 
-	ns.logger.Info("Initiating graceful shutdown...", "", "", "NodeServer")
+	ns.log.Info("Initiating graceful shutdown...")
 
 	// 关闭所有活跃的WebSocket连接
-	ns.connMu.Lock()
-	for conn := range ns.connections {
-		conn.Close()
-	}
-	ns.connections = make(map[*websocket.Conn]*ConnectionContext)
-	ns.connMu.Unlock()
+	ns.closeAllConnections()
 
 	// 关闭HTTP服务器
 	if ns.httpServer != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := ns.httpServer.Shutdown(ctx); err != nil {
-			ns.logger.Warn(fmt.Sprintf("HTTP server shutdown error: %v", err), "", "", "NodeServer")
+			ns.log.Warn(fmt.Sprintf("HTTP server shutdown error: %v", err))
 		}
 	}
 
 	// 上报剩余流量
-	if err := ns.flushRemainingTraffic(); err != nil {
-		ns.logger.Warn(fmt.Sprintf("Failed to flush remaining traffic: %v", err), "", "", "NodeServer")
+	if err := ns.reportTraffic(); err != nil {
+		ns.log.Warn(fmt.Sprintf("Failed to flush remaining traffic: %v", err))
 	}
 
 	// 刷新日志
@@ -436,83 +496,105 @@ func (ns *NodeServer) Shutdown() error {
 	// 关闭Manager客户端
 	ns.managerClient.Close()
 
-	ns.logger.Info("Graceful shutdown completed", "", "", "NodeServer")
+	ns.log.Info("Graceful shutdown completed")
 	return nil
+}
+
+// closeAllConnections 关闭并清空所有活跃的 WebSocket 连接
+func (ns *NodeServer) closeAllConnections() {
+	ns.connMu.Lock()
+	defer ns.connMu.Unlock()
+
+	for conn := range ns.connections {
+		conn.Close()
+	}
+	ns.connections = make(map[*websocket.Conn]*ConnectionContext)
 }
 
 // handleManagerProxy 代理请求到Manager
 func (ns *NodeServer) handleManagerProxy(w http.ResponseWriter, r *http.Request) {
-	// 构建Manager的地址（假设Manager运行在 8090 端口）
-	managerURL := "http://localhost:8090" + r.URL.Path
-
-	// 如果Manager配置了地址，使用配置的地址，但将gRPC端口(50051)替换为HTTP端口(8090)
-	if ns.config.ManagerAddress != "" {
-		managerAddr := ns.config.ManagerAddress
-		// 将gRPC端口50051替换为HTTP API端口8090
-		managerAddr = strings.Replace(managerAddr, ":50051", ":8090", 1)
-		managerURL = "http://" + managerAddr + r.URL.Path
+	// 浏览器 CORS 预检无需转发到后端
+	if r.Method == http.MethodOptions {
+		writeCORSPreflight(w)
+		return
 	}
 
+	log := ns.log.Module(moduleProxy)
+
 	// 创建新请求
-	proxyReq, err := http.NewRequest(r.Method, managerURL, r.Body)
+	proxyReq, err := http.NewRequest(r.Method, ns.managerAPIURL(r.URL.Path), r.Body)
 	if err != nil {
-		ns.logger.Error("Failed to create proxy request", "", "", "Proxy", err)
+		log.Error("Failed to create proxy request", err)
 		http.Error(w, "Proxy error", http.StatusInternalServerError)
 		return
 	}
-
-	// 复制请求头
-	for key, values := range r.Header {
-		for _, value := range values {
-			proxyReq.Header.Add(key, value)
-		}
-	}
-
-	if r.Method == "OPTIONS" {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
+	copyHeader(proxyReq.Header, r.Header)
 
 	// 执行代理请求
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
-	proxyResp, err := client.Do(proxyReq)
+	proxyResp, err := ns.managerHTTP.Do(proxyReq)
 	if err != nil {
-		ns.logger.Error(fmt.Sprintf("Proxy request failed: %v", err), "", "", "Proxy", nil)
+		log.Error(fmt.Sprintf("Proxy request failed: %v", err), nil)
 		http.Error(w, "Backend unavailable", http.StatusBadGateway)
 		return
 	}
 	defer proxyResp.Body.Close()
 
-	// 复制响应头
-	for key, values := range proxyResp.Header {
-		for _, value := range values {
-			w.Header().Add(key, value)
-		}
-	}
-
-	// 设置响应状态码
+	copyHeader(w.Header(), proxyResp.Header)
 	w.WriteHeader(proxyResp.StatusCode)
 
 	// 复制响应体
-	_, err = io.Copy(w, proxyResp.Body)
-	if err != nil {
-		ns.logger.Error(fmt.Sprintf("Failed to copy proxy response: %v", err), "", "", "Proxy", nil)
+	if _, err := io.Copy(w, proxyResp.Body); err != nil {
+		log.Error(fmt.Sprintf("Failed to copy proxy response: %v", err), nil)
 	}
 }
 
-// flushRemainingTraffic 上报剩余流量
-func (ns *NodeServer) flushRemainingTraffic() error {
+// managerAPIURL 把 Manager 的 gRPC 地址换算成 HTTP API 地址并拼接请求路径
+func (ns *NodeServer) managerAPIURL(path string) string {
+	if ns.config.ManagerAddress == "" {
+		return managerDefaultAPIBase + path
+	}
+
+	// Manager 的 HTTP API 监听 8090，而配置里填的是 gRPC 端口 50051
+	return "http://" + strings.Replace(ns.config.ManagerAddress, managerGRPCPort, managerHTTPPort, 1) + path
+}
+
+// copyHeader 逐项复制 HTTP 头
+func copyHeader(dst, src http.Header) {
+	for key, values := range src {
+		for _, value := range values {
+			dst.Add(key, value)
+		}
+	}
+}
+
+// writeCORSPreflight 回应浏览器 CORS 预检请求
+func writeCORSPreflight(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+	w.WriteHeader(http.StatusOK)
+}
+
+// reportTraffic 上报本周期流量并重置周期计数。
+//
+// 周期上报与关闭前的补报共用此实现：关闭时重置计数已无意义，行为等价。
+// 两次上报可能并发发生，故整体串行化。
+func (ns *NodeServer) reportTraffic() error {
+	ns.reportMu.Lock()
+	defer ns.reportMu.Unlock()
+
 	connections := ns.sessionManager.GetAllSessions()
 	totalUpload := atomic.LoadInt64(&ns.totalUpload)
 	totalDownload := atomic.LoadInt64(&ns.totalDownload)
 	periodEnd := time.Now()
 
-	return ns.managerClient.ReportTraffic(connections, totalUpload, totalDownload, ns.periodStart, periodEnd)
+	err := ns.managerClient.ReportTraffic(connections, totalUpload, totalDownload, ns.periodStart, periodEnd)
+
+	ns.periodStart = periodEnd
+	atomic.StoreInt64(&ns.totalUpload, 0)
+	atomic.StoreInt64(&ns.totalDownload, 0)
+
+	return err
 }
 
 // Run 运行服务器并等待信号

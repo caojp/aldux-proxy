@@ -1,69 +1,78 @@
 package proxy
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"aldux-proxy/node/internal/logger"
 	"aldux-proxy/node/internal/session"
 	"aldux-proxy/pkg/mux"
 	"aldux-proxy/pkg/proxy"
 	"aldux-proxy/pkg/tunnel"
-	"context"
-	"fmt"
-	"io"
-	"net"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/gorilla/websocket"
 )
 
+// 代理层超时与端口分配参数。
+const (
+	connectTimeout  = 10 * time.Second
+	keepAlivePeriod = 30 * time.Second
+
+	// UDP ASSOCIATE 的本地中继端口在 [base, base+span) 内随机选取
+	udpRelayPortBase = 10000
+	udpRelayPortSpan = 50000
+)
+
+// ProxyHandler 处理单个用户 WebSocket 上多路复用的 SOCKS5 流。
 type ProxyHandler struct {
 	sessionManager *session.SessionManager
 	totalUpload    *int64
 	totalDownload  *int64
-	logger         ProxyLogger
+	log            *logger.ScopedLogger
 }
 
-type ProxyLogger interface {
-	Info(message, username, connectionID, module string)
-	Warn(message, username, connectionID, module string)
-	Error(message, username, connectionID, module string, err error)
-}
-
-func NewProxyHandler(sm *session.SessionManager, tu, td *int64, logger ProxyLogger) *ProxyHandler {
+// NewProxyHandler 创建代理处理器。log 应已绑定模块名，用户上下文由 HandleWebSocket 补充。
+func NewProxyHandler(sm *session.SessionManager, tu, td *int64, log *logger.ScopedLogger) *ProxyHandler {
 	return &ProxyHandler{
 		sessionManager: sm,
 		totalUpload:    tu,
 		totalDownload:  td,
-		logger:         logger,
+		log:            log,
 	}
 }
 
+// HandleWebSocket 在一条 WebSocket 上建立 mux 会话，并逐条处理其中的 SOCKS5 流。
 func (ph *ProxyHandler) HandleWebSocket(conn *websocket.Conn, username, connectionID string) {
 	defer conn.Close()
 
+	log := ph.log.ForUser(username, connectionID)
+
 	wsConn := tunnel.NewWebSocketConn(conn)
 
-	ph.logger.Info("Starting obfuscation", username, connectionID, "Proxy")
+	log.Info("Starting obfuscation")
 	wsConn.StartObfuscation()
 
-	ph.logger.Info("Establishing mux session", username, connectionID, "Proxy")
+	log.Info("Establishing mux session")
 
 	muxSession, err := mux.NewServerSession(wsConn)
 	if err != nil {
-		ph.logger.Error(fmt.Sprintf("Mux session failed: %v", err), username, connectionID, "Proxy", err)
+		log.Error(fmt.Sprintf("Mux session failed: %v", err), err)
 		return
 	}
 	defer muxSession.Close()
 
-	ph.logger.Info("Mux session established", username, connectionID, "Proxy")
+	log.Info("Mux session established")
 
 	var wg sync.WaitGroup
 
 	for {
 		stream, err := muxSession.AcceptStream()
 		if err != nil {
-			ph.logger.Warn(fmt.Sprintf("Stream accept failed: %v", err), username, connectionID, "Proxy")
+			log.Warn(fmt.Sprintf("Stream accept failed: %v", err))
 			break
 		}
 
@@ -74,13 +83,15 @@ func (ph *ProxyHandler) HandleWebSocket(conn *websocket.Conn, username, connecti
 	wg.Wait()
 }
 
+// handleStream 读取一条流上的 SOCKS5 请求，并按命令分发。
 func (ph *ProxyHandler) handleStream(stream net.Conn, username, connectionID string, wg *sync.WaitGroup) {
 	defer wg.Done()
 	defer stream.Close()
 
+	log := ph.log.ForUser(username, connectionID)
+
 	trafficStream := &TrafficStatStream{
 		Conn:         stream,
-		username:     username,
 		connectionID: connectionID,
 		upload:       ph.totalUpload,
 		download:     ph.totalDownload,
@@ -89,151 +100,85 @@ func (ph *ProxyHandler) handleStream(stream net.Conn, username, connectionID str
 
 	req, err := proxy.ReadRequest(trafficStream)
 	if err != nil {
-		ph.logger.Warn(fmt.Sprintf("Failed to read request: %v", err), username, connectionID, "Proxy")
+		log.Warn(fmt.Sprintf("Failed to read request: %v", err))
 		return
 	}
 
-	if req.Command == proxy.UDPAssociate {
-		ph.handleUDPAssociate(trafficStream, req, username, connectionID)
-		return
+	switch req.Command {
+	case proxy.Connect:
+		ph.handleCONNECT(trafficStream, req, log)
+	case proxy.UDPAssociate:
+		ph.handleUDPAssociate(trafficStream, req, log)
+	default:
+		proxy.ReplyFailure(trafficStream, proxy.CommandNotSupported)
 	}
-
-	if req.Command != proxy.Connect {
-		resp := &proxy.Response{
-			Version: proxy.Version,
-			Reply:   proxy.CommandNotSupported,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		}
-		proxy.WriteResponse(trafficStream, resp)
-		return
-	}
-
-	ph.handleCONNECT(trafficStream, req, username, connectionID)
 }
 
-func (ph *ProxyHandler) handleCONNECT(stream net.Conn, req *proxy.Request, username, connectionID string) {
+// handleCONNECT 建立到目标地址的 TCP 连接并双向转发。
+func (ph *ProxyHandler) handleCONNECT(stream net.Conn, req *proxy.Request, log *logger.ScopedLogger) {
 	target := formatAddress(req.DstAddr, req.DstPort)
-	ph.logger.Info(fmt.Sprintf("TCP CONNECT: %s", target), username, connectionID, "Proxy")
+	log.Info(fmt.Sprintf("TCP CONNECT: %s", target))
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
 
 	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
+		Timeout:   connectTimeout,
+		KeepAlive: keepAlivePeriod,
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	targetConn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {
-		ph.logger.Warn(fmt.Sprintf("Failed to connect to target: %v", err), username, connectionID, "Proxy")
-		resp := &proxy.Response{
-			Version: proxy.Version,
-			Reply:   proxy.GeneralFailure,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		}
-		proxy.WriteResponse(stream, resp)
+		log.Warn(fmt.Sprintf("Failed to connect to target: %v", err))
+		proxy.ReplyFailure(stream, proxy.GeneralFailure)
 		return
 	}
 	defer targetConn.Close()
 
-	tcpConn, ok := targetConn.(*net.TCPConn)
-	if ok {
+	if tcpConn, ok := targetConn.(*net.TCPConn); ok {
 		tcpConn.SetKeepAlive(true)
-		tcpConn.SetKeepAlivePeriod(30 * time.Second)
+		tcpConn.SetKeepAlivePeriod(keepAlivePeriod)
 		tcpConn.SetLinger(0)
 	}
 
-	resp := &proxy.Response{
-		Version: proxy.Version,
-		Reply:   proxy.Succeeded,
-		BndAddr: "0.0.0.0",
-		BndPort: 0,
-	}
-	if err := proxy.WriteResponse(stream, resp); err != nil {
-		ph.logger.Warn(fmt.Sprintf("Failed to send response: %v", err), username, connectionID, "Proxy")
+	if err := proxy.Reply(stream, proxy.Succeeded, proxy.UnspecifiedHost, 0); err != nil {
+		log.Warn(fmt.Sprintf("Failed to send response: %v", err))
 		return
 	}
 
-	ph.logger.Info(fmt.Sprintf("Starting TCP relay: %s", target), username, connectionID, "Proxy")
+	log.Info(fmt.Sprintf("Starting TCP relay: %s", target))
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// 上传方向：从 stream 读取，写入 targetConn
-	go func() {
-		defer wg.Done()
-		_, err := io.Copy(targetConn, stream)
-		if err != nil && err != io.EOF {
-			ph.logger.Warn(fmt.Sprintf("Relay upload error: %v", err), username, connectionID, "Proxy")
-		}
-		// 关闭两个连接，通知另一个方向退出
-		targetConn.Close()
-		stream.Close()
-	}()
-
-	// 下载方向：从 targetConn 读取，写入 stream
-	go func() {
-		defer wg.Done()
-		_, err := io.Copy(stream, targetConn)
-		if err != nil && err != io.EOF {
-			ph.logger.Warn(fmt.Sprintf("Relay download error: %v", err), username, connectionID, "Proxy")
-		}
-		// 关闭两个连接，通知另一个方向退出
-		targetConn.Close()
-		stream.Close()
-	}()
-
-	wg.Wait()
+	proxy.Relay(stream, targetConn, stream, func(direction string, err error) {
+		log.Warn(fmt.Sprintf("Relay %s error: %v", direction, err))
+	})
 }
 
-func formatAddress(addr string, port uint16) string {
-	if strings.Contains(addr, ":") {
-		return fmt.Sprintf("[%s]:%d", addr, port)
-	}
-	return fmt.Sprintf("%s:%d", addr, port)
-}
+// handleUDPAssociate 处理 UDP ASSOCIATE。
+//
+// 当前实现只在本地开一个 UDP 端口并应答，尚未真正转发 UDP 数据报；
+// 随后阻塞等待客户端关闭，以免立刻返回导致 handleStream 的 defer 关掉整条流。
+func (ph *ProxyHandler) handleUDPAssociate(stream net.Conn, req *proxy.Request, log *logger.ScopedLogger) {
+	log.Info(fmt.Sprintf("UDP ASSOCIATE: %s:%d", req.DstAddr, req.DstPort))
 
-func (ph *ProxyHandler) handleUDPAssociate(stream net.Conn, req *proxy.Request, username, connectionID string) {
-	ph.logger.Info(fmt.Sprintf("UDP ASSOCIATE: %s:%d", req.DstAddr, req.DstPort), username, connectionID, "Proxy")
-
-	relayAddr := fmt.Sprintf("127.0.0.1:%d", 10000+time.Now().UnixNano()%50000)
+	relayAddr := fmt.Sprintf("127.0.0.1:%d", udpRelayPortBase+time.Now().UnixNano()%udpRelayPortSpan)
 	udpAddr, err := net.ResolveUDPAddr("udp", relayAddr)
 	if err != nil {
-		ph.logger.Error(fmt.Sprintf("Failed to resolve UDP address: %v", err), username, connectionID, "Proxy", err)
-		resp := &proxy.Response{
-			Version: proxy.Version,
-			Reply:   proxy.GeneralFailure,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		}
-		proxy.WriteResponse(stream, resp)
+		log.Error(fmt.Sprintf("Failed to resolve UDP address: %v", err), err)
+		proxy.ReplyFailure(stream, proxy.GeneralFailure)
 		return
 	}
 
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		ph.logger.Error(fmt.Sprintf("Failed to listen UDP: %v", err), username, connectionID, "Proxy", err)
-		resp := &proxy.Response{
-			Version: proxy.Version,
-			Reply:   proxy.GeneralFailure,
-			BndAddr: "0.0.0.0",
-			BndPort: 0,
-		}
-		proxy.WriteResponse(stream, resp)
+		log.Error(fmt.Sprintf("Failed to listen UDP: %v", err), err)
+		proxy.ReplyFailure(stream, proxy.GeneralFailure)
 		return
 	}
 	defer udpConn.Close()
 
-	resp := &proxy.Response{
-		Version: proxy.Version,
-		Reply:   proxy.Succeeded,
-		BndAddr: "127.0.0.1",
-		BndPort: uint16(udpConn.LocalAddr().(*net.UDPAddr).Port),
-	}
-	if err := proxy.WriteResponse(stream, resp); err != nil {
-		ph.logger.Warn(fmt.Sprintf("Failed to send UDP response: %v", err), username, connectionID, "Proxy")
+	bndPort := uint16(udpConn.LocalAddr().(*net.UDPAddr).Port)
+	if err := proxy.Reply(stream, proxy.Succeeded, "127.0.0.1", bndPort); err != nil {
+		log.Warn(fmt.Sprintf("Failed to send UDP response: %v", err))
 		return
 	}
 
@@ -241,29 +186,7 @@ func (ph *ProxyHandler) handleUDPAssociate(stream net.Conn, req *proxy.Request, 
 	_, _ = stream.Read(buf)
 }
 
-type TrafficStatStream struct {
-	net.Conn
-	username     string
-	connectionID string
-	upload       *int64
-	download     *int64
-	sessionMgr   *session.SessionManager
-}
-
-func (t *TrafficStatStream) Read(p []byte) (int, error) {
-	n, err := t.Conn.Read(p)
-	if n > 0 {
-		atomic.AddInt64(t.download, int64(n))
-		t.sessionMgr.UpdateTraffic(t.connectionID, 0, int64(n))
-	}
-	return n, err
-}
-
-func (t *TrafficStatStream) Write(p []byte) (int, error) {
-	n, err := t.Conn.Write(p)
-	if n > 0 {
-		atomic.AddInt64(t.upload, int64(n))
-		t.sessionMgr.UpdateTraffic(t.connectionID, int64(n), 0)
-	}
-	return n, err
+// formatAddress 把 SOCKS5 请求中的地址与端口拼成 host:port（IPv6 自动加方括号）。
+func formatAddress(addr string, port uint16) string {
+	return net.JoinHostPort(addr, strconv.FormatUint(uint64(port), 10))
 }

@@ -129,3 +129,56 @@ func (nl *NodeLogger) StartReportLoop() {
 func (nl *NodeLogger) Flush() {
 	nl.flush()
 }
+
+// ScopedLogger 绑定了模块名与用户上下文的日志器。
+//
+// Log 系列方法的签名是 (message, username, connectionID, module, ...)，而绝大多数
+// 调用点都属于某个固定模块、且没有用户上下文，于是全仓出现了 30 多处
+// `logger.Info(msg, "", "", "NodeServer")` —— 两个空串参数纯粹是噪音，还容易写错位置。
+// 把作用域一次性绑定好，调用点只需关心消息本身。
+type ScopedLogger struct {
+	nl           *NodeLogger
+	module       string
+	username     string
+	connectionID string
+}
+
+// Module 返回绑定到指定模块名的日志器。
+func (nl *NodeLogger) Module(module string) *ScopedLogger {
+	return &ScopedLogger{nl: nl, module: module}
+}
+
+// Module 在保留用户上下文的前提下切换到另一个模块名。
+func (s *ScopedLogger) Module(module string) *ScopedLogger {
+	return &ScopedLogger{nl: s.nl, module: module, username: s.username, connectionID: s.connectionID}
+}
+
+// ForUser 附加用户与连接上下文，便于日志按会话检索。
+func (s *ScopedLogger) ForUser(username, connectionID string) *ScopedLogger {
+	return &ScopedLogger{nl: s.nl, module: s.module, username: username, connectionID: connectionID}
+}
+
+// Debug 记录调试日志
+func (s *ScopedLogger) Debug(message string) {
+	s.nl.Debug(message, s.username, s.connectionID, s.module)
+}
+
+// Info 记录信息日志
+func (s *ScopedLogger) Info(message string) {
+	s.nl.Info(message, s.username, s.connectionID, s.module)
+}
+
+// Warn 记录警告日志
+func (s *ScopedLogger) Warn(message string) {
+	s.nl.Warn(message, s.username, s.connectionID, s.module)
+}
+
+// Error 记录错误日志
+func (s *ScopedLogger) Error(message string, err error) {
+	s.nl.Error(message, s.username, s.connectionID, s.module, err)
+}
+
+// Fatal 记录致命错误日志
+func (s *ScopedLogger) Fatal(message string, err error) {
+	s.nl.Fatal(message, s.username, s.connectionID, s.module, err)
+}

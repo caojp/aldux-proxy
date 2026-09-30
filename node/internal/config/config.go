@@ -6,27 +6,39 @@ import (
 	"time"
 )
 
-// Config 节点配置
-type Config struct {
-	NodeID              string
-	NodeName            string
-	ManagerAddress      string
-	NodeSecret          string
-	ListenAddress       string
-	PublicAddress       string
-	WebSocketPath       string
-	Location            string
-	MaxConnections      int64
-	MaxBandwidth        int64
+// NodeSettings 与配置文件 YAML 中的 node: 段一一对应。
+//
+// 该结构同时承担两个角色：既是 YAML 反序列化的目标，又内嵌进运行期的 Config。
+// 此前 loader.go 里的 NodeConfig.Node 与 Config 各自声明了一遍完全相同的字段，
+// 增删一个配置项必须同时改两处，漏改就会静默失效。
+type NodeSettings struct {
+	NodeID         string   `yaml:"id"`
+	NodeName       string   `yaml:"name"`
+	ManagerAddress string   `yaml:"manager_address"`
+	NodeSecret     string   `yaml:"secret"`
+	ListenAddress  string   `yaml:"listen_address"`
+	PublicAddress  string   `yaml:"public_address"`
+	WebSocketPath  string   `yaml:"websocket_path"`
+	Location       string   `yaml:"location"`
+	MaxConnections int64    `yaml:"max_connections"`
+	MaxBandwidth   int64    `yaml:"max_bandwidth"`
+	AllowedOrigins []string `yaml:"allowed_origins"`
+}
 
-	// WebSocket 安全配置
-	AllowedOrigins []string // 允许的 Origin 列表（空列表表示允许所有）
+// GRPCSettings 与配置文件 YAML 中的 grpc: 段一一对应。
+type GRPCSettings struct {
+	CertFile   string `yaml:"cert_file"`
+	KeyFile    string `yaml:"key_file"`
+	CAFile     string `yaml:"ca_file"`
+	SkipVerify bool   `yaml:"skip_verify"`
+}
+
+// Config 节点运行期配置 = 静态配置（YAML 文件 / 环境变量）+ Manager 下发的动态配置。
+type Config struct {
+	NodeSettings
 
 	// gRPC TLS 配置
-	GRPCCertFile   string // gRPC客户端证书文件
-	GRPCKeyFile    string // gRPC客户端私钥文件
-	GRPCCAFile     string // gRPC CA证书文件
-	GRPCSkipVerify bool   // 是否跳过gRPC证书验证
+	GRPC GRPCSettings
 
 	// 动态配置（从Manager获取）
 	HeartbeatInterval     int64
@@ -42,15 +54,16 @@ type Config struct {
 // DefaultConfig 默认配置
 func DefaultConfig() *Config {
 	return &Config{
-		NodeID:              "node-001",
-		NodeName:            "Default Node",
-		ManagerAddress:      "localhost:50051",
-		ListenAddress:       ":8443",
-		PublicAddress:       "",
-		WebSocketPath:       "/ws",
-		Location:            "Unknown",
-		MaxConnections:      1000,
-		MaxBandwidth:        1000000000, // 1Gbps
+		NodeSettings: NodeSettings{
+			NodeID:         "node-001",
+			NodeName:       "Default Node",
+			ManagerAddress: "localhost:50051",
+			ListenAddress:  ":8443",
+			WebSocketPath:  "/ws",
+			Location:       "Unknown",
+			MaxConnections: 1000,
+			MaxBandwidth:   1000000000, // 1Gbps
+		},
 
 		HeartbeatInterval:     30,
 		TrafficReportInterval: 30,
@@ -87,38 +100,38 @@ type UserSession struct {
 
 // Validate 验证配置
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.NodeID) == "" {
-		return errors.New("node ID is required")
+	required := []struct {
+		value string
+		err   error
+	}{
+		{c.NodeID, errors.New("node ID is required")},
+		{c.NodeName, errors.New("node name is required")},
+		{c.ManagerAddress, errors.New("manager address is required")},
+		{c.ListenAddress, errors.New("listen address is required")},
+		{c.WebSocketPath, errors.New("websocket path is required")},
 	}
-	if strings.TrimSpace(c.NodeName) == "" {
-		return errors.New("node name is required")
+	for _, field := range required {
+		if strings.TrimSpace(field.value) == "" {
+			return field.err
+		}
 	}
-	if strings.TrimSpace(c.ManagerAddress) == "" {
-		return errors.New("manager address is required")
+
+	positive := []struct {
+		value int64
+		err   error
+	}{
+		{c.MaxConnections, errors.New("max connections must be positive")},
+		{c.HeartbeatInterval, errors.New("heartbeat interval must be positive")},
+		{c.TrafficReportInterval, errors.New("traffic report interval must be positive")},
+		{c.LogReportInterval, errors.New("log report interval must be positive")},
+		{c.MaxConnectionsPerUser, errors.New("max connections per user must be positive")},
+		{c.SessionTimeout, errors.New("session timeout must be positive")},
 	}
-	if strings.TrimSpace(c.ListenAddress) == "" {
-		return errors.New("listen address is required")
+	for _, field := range positive {
+		if field.value <= 0 {
+			return field.err
+		}
 	}
-	if strings.TrimSpace(c.WebSocketPath) == "" {
-		return errors.New("websocket path is required")
-	}
-	if c.MaxConnections <= 0 {
-		return errors.New("max connections must be positive")
-	}
-	if c.HeartbeatInterval <= 0 {
-		return errors.New("heartbeat interval must be positive")
-	}
-	if c.TrafficReportInterval <= 0 {
-		return errors.New("traffic report interval must be positive")
-	}
-	if c.LogReportInterval <= 0 {
-		return errors.New("log report interval must be positive")
-	}
-	if c.MaxConnectionsPerUser <= 0 {
-		return errors.New("max connections per user must be positive")
-	}
-	if c.SessionTimeout <= 0 {
-		return errors.New("session timeout must be positive")
-	}
+
 	return nil
 }
