@@ -40,7 +40,6 @@ type NodeRepositoryInterface interface {
 	List(page, pageSize int) ([]*model.Node, int64, error)
 	GetOnlineCount() (int64, error)
 	UpdateHeartbeat(nodeID string, cpuUsage, memoryUsage, networkRX, networkTX int64, loadAverage float64, activeConnections int64) error
-	UpdateStatus(nodeID string, status string) error
 	UpdateTraffic(nodeID string, upload, download int64) error
 	GetAll() ([]*model.Node, error)
 	GetOnlineNodes() ([]*model.Node, error)
@@ -76,8 +75,17 @@ type SessionRepositoryInterface interface {
 	Delete(id uint) error
 	DeleteByTokenID(tokenID string) error
 	DeleteByUser(userID uint) error
+	GetByID(id uint) (*model.UserSession, error)
 	GetByTokenID(tokenID string) (*model.UserSession, error)
 	GetByUser(userID uint) ([]*model.UserSession, error)
 	List(page, pageSize int) ([]*model.UserSession, int64, error)
 	CleanupExpired() error
+}
+
+// UserPreferenceRepositoryInterface 用户偏好设置仓库接口。
+// API 层此前直接依赖具体类型 *UserPreferenceRepository，补上接口以消除 DIP 违规。
+type UserPreferenceRepositoryInterface interface {
+	GetByUser(userID uint) (*model.UserPreference, error)
+	Upsert(pref *model.UserPreference) error
+	Update(userID uint, updates map[string]interface{}) error
 }

@@ -3,7 +3,19 @@ package service
 import (
 	"aldux-proxy/manager/internal/repository"
 	"encoding/json"
+	"fmt"
 	"time"
+)
+
+// 密码长度下限。
+//
+// 此前 6 与 8 这两个数字硬编码在 ValidatePassword、defaultPasswordValidation、
+// strongPasswordValidation 三处，改一处很容易漏掉另外两处，导致校验规则不一致。
+const (
+	// MinPasswordLength 未启用强密码策略时的最短长度。
+	MinPasswordLength = 6
+	// MinStrongPasswordLength 启用强密码策略时的最短长度。
+	MinStrongPasswordLength = 8
 )
 
 // SecurityConfig 安全配置
@@ -150,35 +162,26 @@ func (s *SecurityService) IsIPWhitelisted(ip string) bool {
 // ValidatePassword 验证密码强度
 func (s *SecurityService) ValidatePassword(password string) (bool, string) {
 	config, err := s.GetConfig()
-	if err != nil {
-		// 如果获取配置失败，使用默认验证
+	if err != nil || !config.RequireStrongPassword {
+		// 获取配置失败、或未要求强密码时，退化为默认（仅校验长度）策略
 		return s.defaultPasswordValidation(password)
 	}
 
-	if !config.RequireStrongPassword {
-		// 如果不要求强密码，只检查长度
-		if len(password) < 6 {
-			return false, "密码长度不能少于6位"
-		}
-		return true, ""
-	}
-
-	// 强密码验证
 	return s.strongPasswordValidation(password)
 }
 
 // defaultPasswordValidation 默认密码验证
 func (s *SecurityService) defaultPasswordValidation(password string) (bool, string) {
-	if len(password) < 6 {
-		return false, "密码长度不能少于6位"
+	if len(password) < MinPasswordLength {
+		return false, fmt.Sprintf("密码长度不能少于%d位", MinPasswordLength)
 	}
 	return true, ""
 }
 
 // strongPasswordValidation 强密码验证
 func (s *SecurityService) strongPasswordValidation(password string) (bool, string) {
-	if len(password) < 8 {
-		return false, "密码长度不能少于8位"
+	if len(password) < MinStrongPasswordLength {
+		return false, fmt.Sprintf("密码长度不能少于%d位", MinStrongPasswordLength)
 	}
 
 	hasUpper := false

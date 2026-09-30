@@ -6,6 +6,7 @@ import (
 	"aldux-proxy/manager/internal/service"
 	"aldux-proxy/pkg/utils"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -24,37 +25,44 @@ type APIHandler struct {
 	securityService    *service.SecurityService
 	sessionService     *service.SessionService
 	totpService        *service.TOTPService
-	errorLogRepo       *repository.ErrorLogRepository
+	errorLogRepo       repository.ErrorLogRepositoryInterface
 	rateLimiter        *utils.APIRateLimiter
-	userPreferenceRepo *repository.UserPreferenceRepository
+	userPreferenceRepo repository.UserPreferenceRepositoryInterface
+}
+
+// HandlerDeps 是 APIHandler 的依赖集合。
+//
+// 用命名结构体替代 11 个位置参数：新增依赖不必再改动调用点的实参顺序，
+// 调用处也能自解释"传的是什么"（对照开闭原则与可读性）。
+// 仓库依赖一律声明为接口，HTTP 层只依赖抽象（依赖倒置）。
+type HandlerDeps struct {
+	UserService        *service.UserService
+	NodeService        *service.NodeService
+	AuthService        *service.AuthService
+	AuditService       *service.AuditService
+	MetricsService     *service.MetricsService
+	SecurityService    *service.SecurityService
+	SessionService     *service.SessionService
+	TOTPService        *service.TOTPService
+	ErrorLogRepo       repository.ErrorLogRepositoryInterface
+	RateLimiter        *utils.APIRateLimiter
+	UserPreferenceRepo repository.UserPreferenceRepositoryInterface
 }
 
 // NewAPIHandler 创建API处理器
-func NewAPIHandler(
-	userService *service.UserService,
-	nodeService *service.NodeService,
-	authService *service.AuthService,
-	auditService *service.AuditService,
-	metricsService *service.MetricsService,
-	securityService *service.SecurityService,
-	sessionService *service.SessionService,
-	totpService *service.TOTPService,
-	errorLogRepo *repository.ErrorLogRepository,
-	rateLimiter *utils.APIRateLimiter,
-	userPreferenceRepo *repository.UserPreferenceRepository,
-) *APIHandler {
+func NewAPIHandler(deps HandlerDeps) *APIHandler {
 	return &APIHandler{
-		userService:        userService,
-		nodeService:        nodeService,
-		authService:        authService,
-		auditService:       auditService,
-		metricsService:     metricsService,
-		securityService:    securityService,
-		sessionService:     sessionService,
-		totpService:        totpService,
-		errorLogRepo:       errorLogRepo,
-		rateLimiter:        rateLimiter,
-		userPreferenceRepo: userPreferenceRepo,
+		userService:        deps.UserService,
+		nodeService:        deps.NodeService,
+		authService:        deps.AuthService,
+		auditService:       deps.AuditService,
+		metricsService:     deps.MetricsService,
+		securityService:    deps.SecurityService,
+		sessionService:     deps.SessionService,
+		totpService:        deps.TOTPService,
+		errorLogRepo:       deps.ErrorLogRepo,
+		rateLimiter:        deps.RateLimiter,
+		userPreferenceRepo: deps.UserPreferenceRepo,
 	}
 }
 
@@ -81,76 +89,6 @@ type LoginResponse struct {
 	ExpiresAt int64       `json:"expires_at"`
 	UserInfo  interface{} `json:"user_info"`
 	Nodes     interface{} `json:"nodes"`
-}
-
-// Register 注册路由
-func (h *APIHandler) Register(mux *http.ServeMux) {
-	// 健康检查接口（无需认证）
-	mux.HandleFunc("/api/health", h.HealthCheck)
-
-	// Prometheus metrics 指标端点
-	if h.metricsService != nil {
-		mux.Handle("/metrics", h.metricsService.HTTPHandler())
-	}
-
-	// 滑块验证码接口（无需认证）
-	mux.HandleFunc("/api/v1/captcha/slider", h.GetSliderCaptcha)
-	mux.HandleFunc("/api/v1/captcha/slider/verify", h.VerifySliderCaptcha)
-
-	// 认证接口（应用限流）
-	mux.HandleFunc("/api/v1/auth/login", h.RateLimitMiddleware(h.Login, true))
-	mux.HandleFunc("/api/v1/auth/logout", h.RateLimitMiddleware(h.Logout, true))
-	mux.HandleFunc("/api/v1/auth/refresh", h.RateLimitMiddleware(h.RefreshToken, true))
-
-	// 用户接口 (需要认证 + 限流)
-	mux.HandleFunc("/api/v1/users", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermUserManage)(h.ListUsers), false)))
-	mux.HandleFunc("/api/v1/users/", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermUserManage)(h.HandleUser), false)))
-	mux.HandleFunc("/api/v1/user/profile", h.AuthMiddleware(h.RateLimitMiddleware(h.GetProfile, false)))
-	mux.HandleFunc("/api/v1/user/password", h.AuthMiddleware(h.RateLimitMiddleware(h.ChangePassword, false)))
-	mux.HandleFunc("/api/v1/user/kick", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermUserManage)(h.KickUser), false)))
-
-	// 节点接口
-	mux.HandleFunc("/api/v1/nodes", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermNodeManage)(h.ListNodes), false)))
-	mux.HandleFunc("/api/v1/nodes/", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermNodeManage)(h.HandleNode), false)))
-	mux.HandleFunc("/api/v1/nodes/online", h.AuthMiddleware(h.RateLimitMiddleware(h.GetOnlineNodes, false)))
-	mux.HandleFunc("/api/v1/user/nodes", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserNodes, false)))
-
-	// 日志接口
-	mux.HandleFunc("/api/v1/logs/errors", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermLogView)(h.GetErrorLogs), false)))
-	mux.HandleFunc("/api/v1/logs/recent", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermLogView)(h.GetRecentErrors), false)))
-	mux.HandleFunc("/api/v1/logs/audit", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermLogView)(h.GetAuditLogs), false)))
-
-	// 限流管理接口
-	mux.HandleFunc("/api/v1/admin/rate-limit/status", h.AuthMiddleware(h.RequirePermission(model.PermSystemConfig)(h.GetRateLimitStatus)))
-	mux.HandleFunc("/api/v1/admin/rate-limit/config", h.AuthMiddleware(h.RequirePermission(model.PermSystemConfig)(h.HandleRateLimitConfig)))
-	mux.HandleFunc("/api/v1/admin/rate-limit/reset", h.AuthMiddleware(h.RequirePermission(model.PermSystemConfig)(h.ResetRateLimit)))
-
-	// 安全配置接口
-	mux.HandleFunc("/api/v1/admin/security/config", h.AuthMiddleware(h.RequirePermission(model.PermSystemConfig)(h.HandleSecurityConfig)))
-
-	// 会话管理接口
-	mux.HandleFunc("/api/v1/user/sessions", h.AuthMiddleware(h.RateLimitMiddleware(h.GetMySessions, false)))
-	mux.HandleFunc("/api/v1/user/sessions/revoke", h.AuthMiddleware(h.RateLimitMiddleware(h.RevokeMySession, false)))
-	mux.HandleFunc("/api/v1/user/sessions/revoke-all", h.AuthMiddleware(h.RateLimitMiddleware(h.RevokeAllMySessions, false)))
-	mux.HandleFunc("/api/v1/admin/sessions", h.AuthMiddleware(h.RateLimitMiddleware(h.RequirePermission(model.PermUserManage)(h.ListAllSessions), false)))
-
-	// TOTP 双因素认证接口
-	mux.HandleFunc("/api/v1/user/totp/status", h.AuthMiddleware(h.RateLimitMiddleware(h.GetTOTPStatus, false)))
-	mux.HandleFunc("/api/v1/user/totp/generate", h.AuthMiddleware(h.RateLimitMiddleware(h.GenerateTOTPSecret, false)))
-	mux.HandleFunc("/api/v1/user/totp/verify", h.AuthMiddleware(h.RateLimitMiddleware(h.VerifyTOTPSetup, false)))
-	mux.HandleFunc("/api/v1/user/totp/disable", h.AuthMiddleware(h.RateLimitMiddleware(h.DisableTOTP, false)))
-
-	// 用户偏好设置接口
-	mux.HandleFunc("/api/v1/user/preferences", h.AuthMiddleware(h.RateLimitMiddleware(h.HandleUserPreferences, false)))
-
-	// 仪表盘接口
-	mux.HandleFunc("/api/v1/dashboard/stats", h.AuthMiddleware(h.RateLimitMiddleware(h.GetDashboardStats, false)))
-
-	// 菜单接口（根据用户权限返回可见菜单）
-	mux.HandleFunc("/api/v1/user/menus", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserMenus, false)))
-
-	// 通知接口（根据用户权限返回通知列表）
-	mux.HandleFunc("/api/v1/user/notifications", h.AuthMiddleware(h.RateLimitMiddleware(h.GetUserNotifications, false)))
 }
 
 // MenuItem 菜单项
@@ -199,11 +137,6 @@ var allMenus = []MenuGroup{
 
 // GetUserMenus 根据用户权限返回可见菜单
 func (h *APIHandler) GetUserMenus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	userRole := r.Header.Get("X-User-Role")
 
 	// 根据用户角色过滤菜单
@@ -236,275 +169,75 @@ type Notification struct {
 	Read      bool   `json:"read"`
 }
 
-// GetUserNotifications 根据用户权限返回通知列表
-func (h *APIHandler) GetUserNotifications(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	userRole := r.Header.Get("X-User-Role")
-	username := h.getUsernameFromContext(r)
-
-	var notifications []Notification
-
-	// 管理员：获取最近的审计日志
-	if model.HasPermission(userRole, model.PermAuditView) && h.auditService != nil {
-		logs, _, err := h.auditService.Query("", "", "", time.Time{}, time.Time{}, 1, 10)
-		if err == nil {
-			for _, log := range logs {
-				notifType := "info"
-				if log.Action == "login" || log.Action == "logout" {
-					notifType = "success"
-				}
-				if strings.Contains(strings.ToLower(log.Action), "delete") || strings.Contains(strings.ToLower(log.Action), "fail") {
-					notifType = "warning"
-				}
-				msg := log.Reason
-				if msg == "" {
-					msg = log.Resource + " " + log.Action
-				}
-				notifications = append(notifications, Notification{
-					ID:        int(log.ID),
-					Title:     fmt.Sprintf("%s - %s", log.Username, log.Action),
-					Message:   msg,
-					Type:      notifType,
-					CreatedAt: log.Timestamp.Format("2006-01-02 15:04:05"),
-					Read:      false,
-				})
-			}
-		}
-	}
-
-	// 管理员：获取最近的错误日志
-	if model.HasPermission(userRole, model.PermLogView) && h.errorLogRepo != nil {
-		logs, err := h.errorLogRepo.GetRecentErrors(5)
-		if err == nil {
-			for _, log := range logs {
-				notifications = append(notifications, Notification{
-					ID:        int(log.ID) + 10000,
-					Title:     fmt.Sprintf("错误: %s", log.Level),
-					Message:   log.Message,
-					Type:      "error",
-					CreatedAt: log.CreatedAt.Format("2006-01-02 15:04:05"),
-					Read:      false,
-				})
-			}
-		}
-	}
-
-	// 普通用户：个人通知
-	if !model.HasPermission(userRole, model.PermAuditView) {
-		notifications = append(notifications, Notification{
-			ID:        1,
-			Title:     "账户安全",
-			Message:   fmt.Sprintf("您的账户当前角色: %s，请定期检查会话管理", userRole),
-			Type:      "info",
-			CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
-			Read:      false,
-		})
-		if username != "" {
-			notifications = append(notifications, Notification{
-				ID:        2,
-				Title:     "登录提醒",
-				Message:   fmt.Sprintf("用户 %s，请确保密码安全并启用双因素认证", username),
-				Type:      "success",
-				CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
-				Read:      false,
-			})
-		}
-	}
-
-	if notifications == nil {
-		notifications = []Notification{}
-	}
-
-	h.writeSuccess(w, notifications)
-}
-
 // HealthCheck 健康检查
 func (h *APIHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	status := map[string]interface{}{
+	// 保持裸 JSON 形状（不带 success/data 包装），供负载均衡与监控探针直接消费。
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":    "healthy",
 		"timestamp": time.Now().Unix(),
 		"service":   "aldux-proxy-manager",
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(status)
+	})
 }
 
-// Login 用户登录
+// Login 用户登录。
+// 编排顺序：验证码 → 账户锁定 → 密码 → 账户状态 → 双因素 → 发令牌。
+// 每一步的判定细节见 login.go。
 func (h *APIHandler) Login(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	var req LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
+	ctx := loginCtx{
+		h:         h,
+		username:  req.Username,
+		clientIP:  getClientIP(r),
+		userAgent: r.UserAgent(),
+	}
 
-	// 验证滑块验证码（支持两种方式）
-	if req.CaptchaToken != "" {
-		// 使用验证token验证
-		if !utils.ValidateCaptchaToken(req.CaptchaToken) {
-			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "invalid captcha token")
-			h.writeError(w, "验证码无效", http.StatusBadRequest)
-			return
-		}
-	} else if req.CaptchaID != "" {
-		// 使用传统方式验证滑块
-		verifyReq := &utils.VerifyRequest{
-			CaptchaID: req.CaptchaID,
-			SliderX:   req.CaptchaSliderX,
-		}
-		verified, msg := utils.VerifySliderCaptcha(verifyReq)
-		if !verified {
-			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "captcha failed: "+msg)
-			h.writeError(w, msg, http.StatusBadRequest)
-			return
-		}
-	} else {
-		h.writeError(w, "请完成滑块验证", http.StatusBadRequest)
+	if !h.verifyCaptcha(w, &req, ctx) {
+		return
+	}
+	if !h.checkAccountLock(w, req.Username, ctx) {
 		return
 	}
 
-	// 检查是否被永久锁定
-	if locked, reason := h.authService.IsPermanentlyLocked(req.Username); locked {
-		h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "account permanently locked: "+reason)
-		h.writeError(w, "账户已被永久锁定，请联系管理员", http.StatusForbidden)
-		return
-	}
-
-	// 检查是否被临时锁定
-	if locked, unlockTime := h.authService.IsLockedOut(req.Username); locked {
-		remaining := time.Until(unlockTime)
-		h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "account temporarily locked")
-		h.writeError(w, fmt.Sprintf("账户已被临时锁定，请在 %d 秒后重试", int(remaining.Seconds())), http.StatusTooManyRequests)
-		return
-	}
-
-	// 验证密码
 	user, err := h.userService.VerifyPassword(req.Username, req.Password)
 	if err != nil {
-		// 记录失败的登录尝试
-		h.authService.RecordLoginAttempt(req.Username, false, clientIP, userAgent)
-		h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "invalid credentials")
-		if h.metricsService != nil {
-			h.metricsService.RecordLoginAttempt(false)
-		}
-		remaining := h.authService.GetRemainingAttempts(req.Username)
-		if remaining > 0 {
-			h.writeError(w, fmt.Sprintf("用户名或密码错误，剩余尝试次数: %d", remaining), http.StatusUnauthorized)
-		} else {
-			h.writeError(w, "登录失败次数过多，账户已被临时锁定", http.StatusTooManyRequests)
-		}
+		h.rejectBadCredentials(w, &req, ctx)
 		return
 	}
 
-	// 检查用户是否启用
 	if !user.Enabled {
-		h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "account disabled")
-		h.writeError(w, "账户已被禁用，请联系管理员", http.StatusForbidden)
+		ctx.reject(w, "account disabled", "账户已被禁用，请联系管理员", http.StatusForbidden)
 		return
 	}
 
-	// 验证TOTP双因素认证（如果启用）
-	if user.TOTPEnabled {
-		if h.totpService == nil {
-			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "TOTP service not available")
-			h.writeError(w, "TOTP服务不可用", http.StatusInternalServerError)
-			return
-		}
-
-		if req.TOTPCode == "" {
-			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "TOTP code required")
-			h.writeError(w, "需要TOTP验证码", http.StatusUnauthorized)
-			return
-		}
-
-		if !h.totpService.VerifyTOTPCode(user, req.TOTPCode) {
-			h.auditService.LogLogin(req.Username, clientIP, userAgent, false, "invalid TOTP code")
-			h.writeError(w, "TOTP验证码无效", http.StatusUnauthorized)
-			return
-		}
+	if !h.verifyTOTP(w, user, req.TOTPCode, ctx) {
+		return
 	}
 
 	// 记录成功的登录尝试
-	h.authService.RecordLoginAttempt(req.Username, true, clientIP, userAgent)
-	h.auditService.LogLogin(req.Username, clientIP, userAgent, true, "")
-	if h.metricsService != nil {
-		h.metricsService.RecordLoginAttempt(true)
-	}
+	h.authService.RecordLoginAttempt(req.Username, true, ctx.clientIP, ctx.userAgent)
+	ctx.audit(true, "")
+	h.recordLoginMetric(true)
 
-	// 生成Token
-	token, tokenID, _, expiresAt, err := h.authService.GenerateToken(user.ID, user.Username, clientIP)
+	token, expiresAt, err := h.issueLoginToken(user, ctx)
 	if err != nil {
 		h.writeError(w, "Failed to generate token", http.StatusInternalServerError)
 		return
 	}
 
-	// 创建会话记录
-	if h.sessionService != nil {
-		_, _ = h.sessionService.CreateSession(
-			user.ID,
-			user.Username,
-			tokenID,
-			"", // fingerprint 可以在后续实现基于浏览器指纹的验证
-			clientIP,
-			userAgent,
-			expiresAt,
-		)
-	}
-
-	// 获取在线节点
-	nodes, err := h.nodeService.GetOnlineNodes()
-	if err != nil {
-		nodes = []*model.Node{}
-	}
-
-	// 返回用户信息（隐藏敏感字段）
-	userInfo := map[string]interface{}{
-		"id":            user.ID,
-		"username":      user.Username,
-		"email":         user.Email,
-		"role":          user.Role,
-		"traffic_total": user.TrafficTotal,
-		"traffic_used":  user.TrafficUsed,
-		"enabled":       user.Enabled,
-		"locked":        user.Locked,
-		"totp_enabled":  user.TOTPEnabled,
-		"expires_at":    user.ExpiresAt.Unix(),
-		"created_at":    user.CreatedAt,
-	}
-
 	h.writeSuccess(w, LoginResponse{
 		Token:     token,
 		ExpiresAt: expiresAt.Unix(),
-		UserInfo:  userInfo,
-		Nodes:     nodes,
+		UserInfo:  buildUserInfo(user),
+		Nodes:     h.onlineNodes(),
 	})
 }
 
 // GetSliderCaptcha 获取滑块验证码
 func (h *APIHandler) GetSliderCaptcha(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	captcha, err := utils.GenerateSliderCaptcha()
 	if err != nil {
 		h.writeError(w, "Failed to generate captcha", http.StatusInternalServerError)
@@ -516,14 +249,8 @@ func (h *APIHandler) GetSliderCaptcha(w http.ResponseWriter, r *http.Request) {
 
 // VerifySliderCaptcha 验证滑块验证码
 func (h *APIHandler) VerifySliderCaptcha(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	var req utils.VerifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -539,12 +266,7 @@ func (h *APIHandler) VerifySliderCaptcha(w http.ResponseWriter, r *http.Request)
 
 // Logout 用户登出
 func (h *APIHandler) Logout(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	token := h.extractToken(r)
+	token := bearerToken(r)
 	if token == "" {
 		h.writeError(w, "No token provided", http.StatusUnauthorized)
 		return
@@ -579,12 +301,7 @@ func (h *APIHandler) Logout(w http.ResponseWriter, r *http.Request) {
 
 // RefreshToken 刷新Token
 func (h *APIHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	token := h.extractToken(r)
+	token := bearerToken(r)
 	if token == "" {
 		h.writeError(w, "No token provided", http.StatusUnauthorized)
 		return
@@ -639,19 +356,7 @@ func (h *APIHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 
 // ListUsers 获取用户列表
 func (h *APIHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	page, pageSize := pagination(r, DefaultPageSize, MaxPageSize)
 
 	users, total, err := h.userService.ListUsers(page, pageSize)
 	if err != nil {
@@ -659,12 +364,7 @@ func (h *APIHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeSuccess(w, map[string]interface{}{
-		"items": users,
-		"total": total,
-		"page":  page,
-		"size":  pageSize,
-	})
+	h.writePage(w, users, total, page, pageSize, nil)
 }
 
 // HandleUser 处理用户CRUD
@@ -710,8 +410,7 @@ func (h *APIHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		ExpireDays   int    `json:"expire_days"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -729,19 +428,17 @@ func (h *APIHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
+	actor := h.actor(r)
 
 	expiresAt := time.Now().AddDate(0, 0, req.ExpireDays)
 	user, err := h.userService.CreateUser(req.Username, req.Password, req.TrafficTotal, expiresAt)
 	if err != nil {
-		h.auditService.LogUserCreate(operator, req.Username, clientIP, userAgent, nil, false, err.Error())
+		h.auditService.LogUserCreate(actor.Operator, req.Username, actor.ClientIP, actor.UserAgent, nil, false, err.Error())
 		h.writeError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	h.auditService.LogUserCreate(operator, req.Username, clientIP, userAgent, user, true, "")
+	h.auditService.LogUserCreate(actor.Operator, req.Username, actor.ClientIP, actor.UserAgent, user, true, "")
 
 	h.writeSuccess(w, user)
 }
@@ -767,14 +464,11 @@ func (h *APIHandler) UpdateUser(w http.ResponseWriter, userID uint, r *http.Requ
 	oldUser := *user
 
 	var updates map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &updates, "Invalid request") {
 		return
 	}
 
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
+	actor := h.actor(r)
 
 	// 更新字段
 	if trafficTotal, ok := updates["traffic_total"].(float64); ok {
@@ -788,12 +482,12 @@ func (h *APIHandler) UpdateUser(w http.ResponseWriter, userID uint, r *http.Requ
 	}
 
 	if err := h.userService.UpdateUser(user); err != nil {
-		h.auditService.LogUserUpdate(operator, user.Username, clientIP, userAgent, oldUser, nil, false, err.Error())
+		h.auditService.LogUserUpdate(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, oldUser, nil, false, err.Error())
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	h.auditService.LogUserUpdate(operator, user.Username, clientIP, userAgent, oldUser, user, true, "")
+	h.auditService.LogUserUpdate(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, oldUser, user, true, "")
 
 	h.writeSuccess(w, user)
 }
@@ -806,17 +500,15 @@ func (h *APIHandler) DeleteUser(w http.ResponseWriter, userID uint, r *http.Requ
 		return
 	}
 
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
+	actor := h.actor(r)
 
 	if err := h.userService.DeleteUser(userID); err != nil {
-		h.auditService.LogUserDelete(operator, user.Username, clientIP, userAgent, user, false, err.Error())
+		h.auditService.LogUserDelete(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, user, false, err.Error())
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	h.auditService.LogUserDelete(operator, user.Username, clientIP, userAgent, user, true, "")
+	h.auditService.LogUserDelete(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, user, true, "")
 
 	h.writeSuccess(w, nil)
 }
@@ -853,11 +545,6 @@ func (h *APIHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 
 // ChangePassword 修改密码
 func (h *APIHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	username := h.getUsernameFromContext(r)
 	if username == "" {
 		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
@@ -872,8 +559,7 @@ func (h *APIHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword string `json:"new_password"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -899,18 +585,12 @@ func (h *APIHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 
 // KickUser 踢出用户
 func (h *APIHandler) KickUser(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	var req struct {
 		Username string `json:"username"`
 		Reason   string `json:"reason"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -927,19 +607,7 @@ func (h *APIHandler) KickUser(w http.ResponseWriter, r *http.Request) {
 
 // ListNodes 获取节点列表
 func (h *APIHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	page, pageSize := pagination(r, DefaultPageSize, MaxPageSize)
 
 	nodes, total, err := h.nodeService.ListNodes(page, pageSize)
 	if err != nil {
@@ -947,12 +615,7 @@ func (h *APIHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeSuccess(w, map[string]interface{}{
-		"items": nodes,
-		"total": total,
-		"page":  page,
-		"size":  pageSize,
-	})
+	h.writePage(w, nodes, total, page, pageSize, nil)
 }
 
 // HandleNode 处理节点CRUD
@@ -996,11 +659,6 @@ func (h *APIHandler) DeleteNode(w http.ResponseWriter, nodeID string) {
 
 // GetOnlineNodes 获取在线节点（管理员）
 func (h *APIHandler) GetOnlineNodes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	nodes, err := h.nodeService.GetOnlineNodes()
 	if err != nil {
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
@@ -1012,14 +670,9 @@ func (h *APIHandler) GetOnlineNodes(w http.ResponseWriter, r *http.Request) {
 
 // GetUserNodes 获取用户可用节点（普通用户可用）
 func (h *APIHandler) GetUserNodes(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	nodes, err := h.nodeService.GetOnlineNodes()
 	if err != nil {
-		h.writeSuccess(w, []interface{}{})
+		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -1028,13 +681,7 @@ func (h *APIHandler) GetUserNodes(w http.ResponseWriter, r *http.Request) {
 
 // GetErrorLogs 获取错误日志
 func (h *APIHandler) GetErrorLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if h.errorLogRepo == nil {
-		h.writeError(w, "Error log repository not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Error log repository", h.errorLogRepo != nil) {
 		return
 	}
 
@@ -1042,14 +689,7 @@ func (h *APIHandler) GetErrorLogs(w http.ResponseWriter, r *http.Request) {
 	username := r.URL.Query().Get("username")
 	nodeID := r.URL.Query().Get("node_id")
 
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 50
-	}
+	page, pageSize := pagination(r, DefaultLogPageSize, MaxPageSize)
 
 	logs, total, err := h.errorLogRepo.List(page, pageSize, level, username, nodeID)
 	if err != nil {
@@ -1057,35 +697,18 @@ func (h *APIHandler) GetErrorLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeSuccess(w, map[string]interface{}{
-		"items": logs,
-		"total": total,
-		"page":  page,
-		"size":  pageSize,
-	})
+	h.writePage(w, logs, total, page, pageSize, nil)
 }
 
 // GetAuditLogs 获取审计日志
 func (h *APIHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	username := r.URL.Query().Get("username")
 	action := r.URL.Query().Get("action")
 	resource := r.URL.Query().Get("resource")
 	startTimeStr := r.URL.Query().Get("start_time")
 	endTimeStr := r.URL.Query().Get("end_time")
 
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 50
-	}
+	page, pageSize := pagination(r, DefaultLogPageSize, MaxPageSize)
 
 	var startTime, endTime time.Time
 	if startTimeStr != "" {
@@ -1105,11 +728,7 @@ func (h *APIHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeSuccess(w, map[string]interface{}{
-		"items":    logs,
-		"total":    total,
-		"page":     page,
-		"size":     pageSize,
+	h.writePage(w, logs, total, page, pageSize, map[string]interface{}{
 		"username": username,
 		"action":   action,
 		"resource": resource,
@@ -1118,13 +737,7 @@ func (h *APIHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 // GetRecentErrors 获取最近错误
 func (h *APIHandler) GetRecentErrors(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if h.errorLogRepo == nil {
-		h.writeError(w, "Error log repository not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Error log repository", h.errorLogRepo != nil) {
 		return
 	}
 
@@ -1144,11 +757,6 @@ func (h *APIHandler) GetRecentErrors(w http.ResponseWriter, r *http.Request) {
 
 // GetDashboardStats 获取仪表盘统计
 func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	userRole := r.Header.Get("X-User-Role")
 	userID := h.getUserIDFromContext(r)
 
@@ -1220,17 +828,18 @@ func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 // AuthMiddleware 认证中间件
 func (h *APIHandler) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := h.extractToken(r)
+		token := bearerToken(r)
 		if token == "" {
 			h.writeError(w, "No token provided", http.StatusUnauthorized)
 			return
 		}
 
-		valid, username, userID := h.authService.ValidateToken(token)
-		if !valid {
+		claims, err := h.authService.ValidateAndParse(token)
+		if err != nil {
 			h.writeError(w, "Invalid token", http.StatusUnauthorized)
 			return
 		}
+		username, userID := claims.Username, claims.UserID
 
 		// 检查用户状态（是否被禁用、是否过期等）
 		var userRole string
@@ -1244,12 +853,11 @@ func (h *APIHandler) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		// 更新会话最后活跃时间（异步执行，不影响请求性能）
-		if h.sessionService != nil {
-			if claims, err := h.authService.ParseToken(token); err == nil {
-				go func(tokenID string) {
-					_ = h.sessionService.UpdateSessionActivity(tokenID)
-				}(claims.ID)
-			}
+		if h.sessionService != nil && claims.ID != "" {
+			tokenID := claims.ID
+			go func() {
+				_ = h.sessionService.UpdateSessionActivity(tokenID)
+			}()
 		}
 
 		// 将用户名和角色存入上下文
@@ -1264,30 +872,20 @@ func (h *APIHandler) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// RequireRole 角色权限中间件 - 要求用户拥有指定角色之一
-func (h *APIHandler) RequireRole(roles ...string) func(http.HandlerFunc) http.HandlerFunc {
+// requireAccess 生成权限中间件：先要求已认证，再用 check 判定是否放行。
+// RequirePermission 等具体策略共用这一骨架，避免逐字重复的 401/403 分支。
+func (h *APIHandler) requireAccess(check func(role string) bool) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			userRole := r.Header.Get("X-User-Role")
-			if userRole == "" {
+			role := r.Header.Get("X-User-Role")
+			if role == "" {
 				h.writeError(w, "Unauthorized", http.StatusUnauthorized)
 				return
 			}
-
-			// 检查用户角色是否在允许列表中
-			allowed := false
-			for _, role := range roles {
-				if userRole == role {
-					allowed = true
-					break
-				}
-			}
-
-			if !allowed {
+			if !check(role) {
 				h.writeError(w, "Permission denied", http.StatusForbidden)
 				return
 			}
-
 			next(w, r)
 		}
 	}
@@ -1295,23 +893,9 @@ func (h *APIHandler) RequireRole(roles ...string) func(http.HandlerFunc) http.Ha
 
 // RequirePermission 权限中间件 - 要求用户拥有指定权限
 func (h *APIHandler) RequirePermission(permission string) func(http.HandlerFunc) http.HandlerFunc {
-	return func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			userRole := r.Header.Get("X-User-Role")
-			if userRole == "" {
-				h.writeError(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-
-			// 检查用户是否拥有指定权限
-			if !model.HasPermission(userRole, permission) {
-				h.writeError(w, "Permission denied", http.StatusForbidden)
-				return
-			}
-
-			next(w, r)
-		}
-	}
+	return h.requireAccess(func(role string) bool {
+		return model.HasPermission(role, permission)
+	})
 }
 
 // RateLimitMiddleware 限流中间件
@@ -1336,13 +920,7 @@ func (h *APIHandler) RateLimitMiddleware(next http.HandlerFunc, isAuthEndpoint b
 
 // GetRateLimitStatus 获取限流状态
 func (h *APIHandler) GetRateLimitStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if h.rateLimiter == nil {
-		h.writeError(w, "Rate limiter not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Rate limiter", h.rateLimiter != nil) {
 		return
 	}
 
@@ -1352,8 +930,7 @@ func (h *APIHandler) GetRateLimitStatus(w http.ResponseWriter, r *http.Request) 
 
 // HandleRateLimitConfig 处理限流配置（GET/POST）
 func (h *APIHandler) HandleRateLimitConfig(w http.ResponseWriter, r *http.Request) {
-	if h.rateLimiter == nil {
-		h.writeError(w, "Rate limiter not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Rate limiter", h.rateLimiter != nil) {
 		return
 	}
 
@@ -1376,8 +953,7 @@ func (h *APIHandler) getRateLimitConfig(w http.ResponseWriter) {
 // updateRateLimitConfig 更新限流配置
 func (h *APIHandler) updateRateLimitConfig(w http.ResponseWriter, r *http.Request) {
 	var config utils.RateLimitConfig
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		h.writeError(w, "Invalid config: "+err.Error(), http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &config, "Invalid config") {
 		return
 	}
 
@@ -1387,13 +963,7 @@ func (h *APIHandler) updateRateLimitConfig(w http.ResponseWriter, r *http.Reques
 
 // ResetRateLimit 重置限流（全部、指定IP或指定用户）
 func (h *APIHandler) ResetRateLimit(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if h.rateLimiter == nil {
-		h.writeError(w, "Rate limiter not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Rate limiter", h.rateLimiter != nil) {
 		return
 	}
 
@@ -1403,8 +973,7 @@ func (h *APIHandler) ResetRateLimit(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -1431,18 +1000,6 @@ func (h *APIHandler) ResetRateLimit(w http.ResponseWriter, r *http.Request) {
 	h.writeSuccess(w, map[string]string{"message": "Rate limiter reset successfully"})
 }
 
-// extractToken 从请求中提取Token
-func (h *APIHandler) extractToken(r *http.Request) string {
-	// 从Authorization头提取
-	authHeader := r.Header.Get("Authorization")
-	if strings.HasPrefix(authHeader, "Bearer ") {
-		return strings.TrimPrefix(authHeader, "Bearer ")
-	}
-
-	// 从查询参数提取
-	return r.URL.Query().Get("token")
-}
-
 // getUsernameFromContext 从上下文中获取用户名
 func (h *APIHandler) getUsernameFromContext(r *http.Request) string {
 	return r.Header.Get("X-Username")
@@ -1460,14 +1017,12 @@ func (h *APIHandler) getUserIDFromContext(r *http.Request) uint {
 
 // GetMySessions 获取当前用户的所有会话
 func (h *APIHandler) GetMySessions(w http.ResponseWriter, r *http.Request) {
-	if h.sessionService == nil {
-		h.writeError(w, "Session service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Session service", h.sessionService != nil) {
 		return
 	}
 
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1482,14 +1037,12 @@ func (h *APIHandler) GetMySessions(w http.ResponseWriter, r *http.Request) {
 
 // RevokeMySession 撤销当前用户的指定会话
 func (h *APIHandler) RevokeMySession(w http.ResponseWriter, r *http.Request) {
-	if h.sessionService == nil {
-		h.writeError(w, "Session service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Session service", h.sessionService != nil) {
 		return
 	}
 
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1497,19 +1050,21 @@ func (h *APIHandler) RevokeMySession(w http.ResponseWriter, r *http.Request) {
 		SessionID uint `json:"session_id"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
-	// 验证会话是否属于当前用户
-	session, err := h.sessionService.GetSessionByTokenID("")
-	if err != nil {
-		// 直接尝试撤销，让service处理权限验证
+	if req.SessionID == 0 {
+		h.writeError(w, "session_id is required", http.StatusBadRequest)
+		return
 	}
-	_ = session
 
-	if err := h.sessionService.RevokeSession(req.SessionID); err != nil {
+	// 仅允许撤销归属于当前用户的会话
+	if err := h.sessionService.RevokeSessionOwnedBy(userID, req.SessionID); err != nil {
+		if errors.Is(err, service.ErrSessionNotFound) {
+			h.writeError(w, "Session not found", http.StatusNotFound)
+			return
+		}
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1519,14 +1074,12 @@ func (h *APIHandler) RevokeMySession(w http.ResponseWriter, r *http.Request) {
 
 // RevokeAllMySessions 撤销当前用户的所有会话
 func (h *APIHandler) RevokeAllMySessions(w http.ResponseWriter, r *http.Request) {
-	if h.sessionService == nil {
-		h.writeError(w, "Session service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Session service", h.sessionService != nil) {
 		return
 	}
 
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1540,20 +1093,11 @@ func (h *APIHandler) RevokeAllMySessions(w http.ResponseWriter, r *http.Request)
 
 // ListAllSessions 获取所有会话列表（管理员）
 func (h *APIHandler) ListAllSessions(w http.ResponseWriter, r *http.Request) {
-	if h.sessionService == nil {
-		h.writeError(w, "Session service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Session service", h.sessionService != nil) {
 		return
 	}
 
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	page, pageSize := pagination(r, DefaultPageSize, MaxPageSize)
 
 	sessions, total, err := h.sessionService.ListSessions(page, pageSize)
 	if err != nil {
@@ -1561,18 +1105,19 @@ func (h *APIHandler) ListAllSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeSuccess(w, map[string]interface{}{
-		"sessions":  sessions,
-		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
-	})
+	h.writePage(w, sessions, total, page, pageSize, nil)
+}
+
+// writeJSON 是所有 JSON 响应的唯一出口（统一 Content-Type、状态码与编码）。
+func writeJSON(w http.ResponseWriter, code int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 // writeSuccess 写入成功响应
 func (h *APIHandler) writeSuccess(w http.ResponseWriter, data interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(Response{
+	writeJSON(w, http.StatusOK, Response{
 		Success: true,
 		Data:    data,
 	})
@@ -1580,9 +1125,7 @@ func (h *APIHandler) writeSuccess(w http.ResponseWriter, data interface{}) {
 
 // writeError 写入错误响应
 func (h *APIHandler) writeError(w http.ResponseWriter, message string, code int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(Response{
+	writeJSON(w, code, Response{
 		Success: false,
 		Message: message,
 	})
@@ -1629,8 +1172,7 @@ func getClientIP(r *http.Request) string {
 
 // HandleSecurityConfig 处理安全配置（GET/POST）
 func (h *APIHandler) HandleSecurityConfig(w http.ResponseWriter, r *http.Request) {
-	if h.securityService == nil {
-		h.writeError(w, "Security service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Security service", h.securityService != nil) {
 		return
 	}
 
@@ -1657,8 +1199,7 @@ func (h *APIHandler) getSecurityConfig(w http.ResponseWriter, r *http.Request) {
 // updateSecurityConfig 更新安全配置
 func (h *APIHandler) updateSecurityConfig(w http.ResponseWriter, r *http.Request) {
 	var config service.SecurityConfig
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		h.writeError(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &config, "Invalid request") {
 		return
 	}
 
@@ -1668,24 +1209,19 @@ func (h *APIHandler) updateSecurityConfig(w http.ResponseWriter, r *http.Request
 	}
 
 	// 记录审计日志
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
-	h.auditService.LogSystemConfig(operator, "security_config", clientIP, userAgent, nil, &config, true, "")
+	h.logSystemConfig(r, "security_config", &config)
 
 	h.writeSuccess(w, map[string]string{"message": "Security config updated successfully"})
 }
 
 // GetTOTPStatus 获取TOTP状态
 func (h *APIHandler) GetTOTPStatus(w http.ResponseWriter, r *http.Request) {
-	if h.totpService == nil {
-		h.writeError(w, "TOTP service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "TOTP service", h.totpService != nil) {
 		return
 	}
 
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1703,13 +1239,7 @@ func (h *APIHandler) GetTOTPStatus(w http.ResponseWriter, r *http.Request) {
 
 // GenerateTOTPSecret 生成TOTP密钥
 func (h *APIHandler) GenerateTOTPSecret(w http.ResponseWriter, r *http.Request) {
-	if h.totpService == nil {
-		h.writeError(w, "TOTP service not enabled", http.StatusServiceUnavailable)
-		return
-	}
-
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !h.requireEnabled(w, "TOTP service", h.totpService != nil) {
 		return
 	}
 
@@ -1734,19 +1264,12 @@ func (h *APIHandler) GenerateTOTPSecret(w http.ResponseWriter, r *http.Request) 
 
 // VerifyTOTPSetup 验证TOTP设置并启用
 func (h *APIHandler) VerifyTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	if h.totpService == nil {
-		h.writeError(w, "TOTP service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "TOTP service", h.totpService != nil) {
 		return
 	}
 
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1754,8 +1277,7 @@ func (h *APIHandler) VerifyTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		Code string `json:"code"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request", http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -1771,10 +1293,7 @@ func (h *APIHandler) VerifyTOTPSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 记录审计日志
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
-	h.auditService.LogSystemConfig(operator, "totp_enable", clientIP, userAgent, nil, nil, true, "")
+	h.logSystemConfig(r, "totp_enable", nil)
 
 	h.writeSuccess(w, map[string]interface{}{
 		"message":        "TOTP enabled successfully",
@@ -1784,19 +1303,12 @@ func (h *APIHandler) VerifyTOTPSetup(w http.ResponseWriter, r *http.Request) {
 
 // DisableTOTP 禁用TOTP
 func (h *APIHandler) DisableTOTP(w http.ResponseWriter, r *http.Request) {
-	if h.totpService == nil {
-		h.writeError(w, "TOTP service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "TOTP service", h.totpService != nil) {
 		return
 	}
 
-	if r.Method != http.MethodPost {
-		h.writeError(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1807,19 +1319,15 @@ func (h *APIHandler) DisableTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 记录审计日志
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
-	h.auditService.LogSystemConfig(operator, "totp_disable", clientIP, userAgent, nil, nil, true, "")
+	h.logSystemConfig(r, "totp_disable", nil)
 
 	h.writeSuccess(w, map[string]string{"message": "TOTP disabled successfully"})
 }
 
 // HandleUserPreferences 处理用户偏好设置（GET/PUT）
 func (h *APIHandler) HandleUserPreferences(w http.ResponseWriter, r *http.Request) {
-	userID := h.getUserIDFromContext(r)
-	if userID == 0 {
-		h.writeError(w, "Unauthorized", http.StatusUnauthorized)
+	userID, ok := h.requireUserID(w, r)
+	if !ok {
 		return
 	}
 
@@ -1835,8 +1343,7 @@ func (h *APIHandler) HandleUserPreferences(w http.ResponseWriter, r *http.Reques
 
 // getUserPreferences 获取用户偏好设置
 func (h *APIHandler) getUserPreferences(w http.ResponseWriter, userID uint) {
-	if h.userPreferenceRepo == nil {
-		h.writeError(w, "Preference service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Preference service", h.userPreferenceRepo != nil) {
 		return
 	}
 
@@ -1851,8 +1358,7 @@ func (h *APIHandler) getUserPreferences(w http.ResponseWriter, userID uint) {
 
 // updateUserPreferences 更新用户偏好设置
 func (h *APIHandler) updateUserPreferences(w http.ResponseWriter, r *http.Request, userID uint) {
-	if h.userPreferenceRepo == nil {
-		h.writeError(w, "Preference service not enabled", http.StatusServiceUnavailable)
+	if !h.requireEnabled(w, "Preference service", h.userPreferenceRepo != nil) {
 		return
 	}
 
@@ -1863,8 +1369,7 @@ func (h *APIHandler) updateUserPreferences(w http.ResponseWriter, r *http.Reques
 		PreferredNode    string `json:"preferred_node"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
+	if !h.decodeJSON(w, r, &req, "Invalid request") {
 		return
 	}
 
@@ -1881,10 +1386,7 @@ func (h *APIHandler) updateUserPreferences(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 记录审计日志
-	operator := h.getUsernameFromContext(r)
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
-	h.auditService.LogSystemConfig(operator, "user_preferences_update", clientIP, userAgent, nil, updates, true, "")
+	h.logSystemConfig(r, "user_preferences_update", updates)
 
 	h.writeSuccess(w, map[string]string{"message": "Preferences updated successfully"})
 }

@@ -12,9 +12,9 @@ import (
 
 // UserService 用户服务
 type UserService struct {
-	userRepo  repository.UserRepositoryInterface
-	connRepo  repository.ConnectionRepositoryInterface
-	nodeRepo  repository.NodeRepositoryInterface
+	userRepo repository.UserRepositoryInterface
+	connRepo repository.ConnectionRepositoryInterface
+	nodeRepo repository.NodeRepositoryInterface
 }
 
 // NewUserService 创建用户服务
@@ -24,9 +24,9 @@ func NewUserService(
 	nodeRepo repository.NodeRepositoryInterface,
 ) *UserService {
 	return &UserService{
-		userRepo:  userRepo,
-		connRepo:  connRepo,
-		nodeRepo:  nodeRepo,
+		userRepo: userRepo,
+		connRepo: connRepo,
+		nodeRepo: nodeRepo,
 	}
 }
 

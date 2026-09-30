@@ -15,6 +15,7 @@ import (
 	"aldux-proxy/pkg/utils"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -72,11 +73,19 @@ func setupTestHandler() (*APIHandler, *gorm.DB, func()) {
 
 	rateLimiter := utils.NewAPIRateLimiter(utils.DefaultRateLimitConfig())
 
-	handler := NewAPIHandler(
-		userService, nodeService, authService, auditService,
-		metricsService, securityService, sessionService, totpService,
-		errorLogRepo, rateLimiter, userPrefRepo,
-	)
+	handler := NewAPIHandler(HandlerDeps{
+		UserService:        userService,
+		NodeService:        nodeService,
+		AuthService:        authService,
+		AuditService:       auditService,
+		MetricsService:     metricsService,
+		SecurityService:    securityService,
+		SessionService:     sessionService,
+		TOTPService:        totpService,
+		ErrorLogRepo:       errorLogRepo,
+		RateLimiter:        rateLimiter,
+		UserPreferenceRepo: userPrefRepo,
+	})
 
 	// 创建 admin 用户
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
@@ -685,18 +694,18 @@ func TestUpdateRateLimitConfig(t *testing.T) {
 	token := getAuthToken(handler, "admin")
 
 	body, _ := json.Marshal(utils.RateLimitConfig{
-		GlobalEnabled: true,
-		GlobalRate:    200,
-		GlobalBurst:   400,
-		IPEnabled:     true,
-		IPRate:        60,
-		IPBurst:       120,
-		UserEnabled:   true,
-		UserRate:      40,
-		UserBurst:     80,
-		AuthEnabled:   true,
-		AuthRate:      10,
-		AuthBurst:     20,
+		GlobalEnabled:  true,
+		GlobalRate:     200,
+		GlobalBurst:    400,
+		IPEnabled:      true,
+		IPRate:         60,
+		IPBurst:        120,
+		UserEnabled:    true,
+		UserRate:       40,
+		UserBurst:      80,
+		AuthEnabled:    true,
+		AuthRate:       10,
+		AuthBurst:      20,
 		WhitelistIPs:   []string{},
 		WhitelistUsers: []string{},
 	})
@@ -1006,4 +1015,162 @@ func TestPermissionDenied(t *testing.T) {
 // itoa 将 uint 转为 string
 func itoa(id uint) string {
 	return strconv.FormatUint(uint64(id), 10)
+}
+
+// ============ 13. 路由层契约（方法校验 / 分页归一化 / 响应形状） ============
+
+// 方法策略已上移到路由表，此处锁定"错误方法必须被 405 拒绝"这一契约。
+func TestRouteTable_RejectsWrongMethod(t *testing.T) {
+	handler, _, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	token := getAuthToken(handler, "admin")
+
+	// /api/v1/users 只允许 GET
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/v1/users", nil)
+	r.Header.Set("Authorization", token)
+	mux.ServeHTTP(w, r)
+
+	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+	resp := parseResponse(t, w)
+	assert.False(t, resp["success"].(bool))
+
+	// /api/v1/user/sessions/revoke 只允许 POST
+	w2 := httptest.NewRecorder()
+	r2 := httptest.NewRequest("GET", "/api/v1/user/sessions/revoke", nil)
+	r2.Header.Set("Authorization", token)
+	mux.ServeHTTP(w2, r2)
+
+	assert.Equal(t, http.StatusMethodNotAllowed, w2.Code)
+}
+
+// 非法分页参数必须被归一化，而不是原样透传。
+// 契约：page<1 → 1；page_size 非数字/小于 1/超过上限 → 回落到默认值。
+func TestPagination_NormalizesIllegalParams(t *testing.T) {
+	handler, _, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	token := getAuthToken(handler, "admin")
+
+	cases := []struct {
+		query      string
+		expectPage float64
+		expectSize float64
+	}{
+		{"?page=0&page_size=0", 1, DefaultPageSize},
+		{"?page=-5&page_size=-1", 1, DefaultPageSize},
+		{"?page=abc&page_size=xyz", 1, DefaultPageSize},
+		{"?page=2&page_size=99999", 2, DefaultPageSize},
+	}
+
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/api/v1/users"+tc.query, nil)
+		r.Header.Set("Authorization", token)
+		mux.ServeHTTP(w, r)
+
+		assert.Equal(t, http.StatusOK, w.Code, "query=%s", tc.query)
+		data := parseResponse(t, w)["data"].(map[string]interface{})
+		assert.Equal(t, tc.expectPage, data["page"], "query=%s", tc.query)
+		assert.Equal(t, tc.expectSize, data["size"], "query=%s", tc.query)
+	}
+}
+
+// 所有列表接口应共用同一响应形状：items / total / page / size。
+func TestListEndpoints_ShareResponseShape(t *testing.T) {
+	handler, db, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	token := getAuthToken(handler, "admin")
+	createTestNode(db, "shape-node", "Shape Node", "online")
+
+	for _, path := range []string{"/api/v1/users", "/api/v1/nodes", "/api/v1/admin/sessions"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", token)
+		mux.ServeHTTP(w, r)
+
+		require.Equal(t, http.StatusOK, w.Code, "path=%s", path)
+		data := parseResponse(t, w)["data"].(map[string]interface{})
+		for _, key := range []string{"items", "total", "page", "size"} {
+			assert.Contains(t, data, key, "path=%s 缺少字段 %s", path, key)
+		}
+	}
+}
+
+// RevokeMySession 此前存在越权漏洞（dead code 未做归属校验），此处锁定修复。
+func TestRevokeMySession_RejectsForeignSession(t *testing.T) {
+	handler, _, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	// victim 拥有一个会话
+	victim := createTestUser(handler, "victim", "VictimPass123!", "user")
+	require.NotZero(t, victim.ID, "victim 必须真实落库，否则本测试会因错误的理由通过")
+
+	admin, err := handler.userService.GetUserByUsername("admin")
+	require.NoError(t, err)
+	require.NotEqual(t, admin.ID, victim.ID)
+
+	victimSession, err := handler.sessionService.CreateSession(
+		victim.ID, "victim", "victim-token-id", "", "127.0.0.1", "test",
+		time.Now().Add(1*time.Hour),
+	)
+	require.NoError(t, err)
+	require.Equal(t, victim.ID, victimSession.UserID)
+
+	// attacker 用管理员令牌尝试撤销 victim 的会话
+	token := getAuthToken(handler, "admin")
+	body, _ := json.Marshal(map[string]uint{"session_id": victimSession.ID})
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/v1/user/sessions/revoke", bytes.NewBuffer(body))
+	r.Header.Set("Authorization", token)
+	mux.ServeHTTP(w, r)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	resp := parseResponse(t, w)
+	assert.False(t, resp["success"].(bool))
+
+	// 会话必须仍然存在
+	_, err = handler.sessionService.GetSessionByID(victimSession.ID)
+	assert.NoError(t, err, "他人的会话不应被撤销")
+}
+
+// 不存在的会话同样返回 404，且不区分"不存在"与"不属于你"，避免信息泄露。
+func TestRevokeMySession_UnknownSessionReturns404(t *testing.T) {
+	handler, _, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	token := getAuthToken(handler, "admin")
+	body, _ := json.Marshal(map[string]uint{"session_id": 999999})
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/v1/user/sessions/revoke", bytes.NewBuffer(body))
+	r.Header.Set("Authorization", token)
+	mux.ServeHTTP(w, r)
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// 缺少 session_id 应被视为参数错误，而不是静默成功。
+func TestRevokeMySession_RequiresSessionID(t *testing.T) {
+	handler, _, cleanup := setupTestHandler()
+	defer cleanup()
+	mux := newMux(handler)
+
+	token := getAuthToken(handler, "admin")
+	body, _ := json.Marshal(map[string]uint{})
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/v1/user/sessions/revoke", bytes.NewBuffer(body))
+	r.Header.Set("Authorization", token)
+	mux.ServeHTTP(w, r)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
 }

@@ -230,8 +230,8 @@ func (s *NodeGRPCServer) Register(ctx context.Context, req *proto.RegisterReques
 	}
 
 	return &proto.RegisterResponse{
-		Success:   true,
-		Message:   "node registered successfully",
+		Success:    true,
+		Message:    "node registered successfully",
 		NodeSecret: nodeSecret,
 		Config: &proto.Config{
 			Version:               1,
@@ -275,10 +275,10 @@ func (s *NodeGRPCServer) Heartbeat(ctx context.Context, req *proto.HeartbeatRequ
 	}
 
 	return &proto.HeartbeatResponse{
-		Success:        true,
-		Message:        "heartbeat received",
+		Success:         true,
+		Message:         "heartbeat received",
 		ServerTimestamp: time.Now().Unix(),
-		ConfigUpdated:  false,
+		ConfigUpdated:   false,
 	}, nil
 }
 
@@ -290,12 +290,12 @@ func (s *NodeGRPCServer) ReportTraffic(ctx context.Context, req *proto.TrafficRe
 	connections := make([]*model.UserConnection, len(req.Connections))
 	for i, conn := range req.Connections {
 		connections[i] = &model.UserConnection{
-			Username:     conn.Username,
-			ConnectionID: conn.ConnectionId,
-			RemoteAddr:   conn.RemoteAddr,
-			BytesUpload:  conn.BytesUpload,
+			Username:      conn.Username,
+			ConnectionID:  conn.ConnectionId,
+			RemoteAddr:    conn.RemoteAddr,
+			BytesUpload:   conn.BytesUpload,
 			BytesDownload: conn.BytesDownload,
-			ConnectTime:  time.Unix(conn.ConnectTime, 0),
+			ConnectTime:   time.Unix(conn.ConnectTime, 0),
 		}
 	}
 
@@ -385,8 +385,8 @@ func (s *NodeGRPCServer) GetConfig(ctx context.Context, req *proto.ConfigRequest
 	}
 
 	return &proto.ConfigResponse{
-		Success:  true,
-		Message:  "config retrieved",
+		Success:   true,
+		Message:   "config retrieved",
 		HasUpdate: true,
 		Config: &proto.Config{
 			Version:               1,
@@ -505,10 +505,10 @@ func (s *NodeGRPCServer) VerifyToken(ctx context.Context, req *proto.VerifyToken
 	}
 
 	return &proto.VerifyTokenResponse{
-		Valid:      true,
-		Username:   username,
-		UserId:     int64(userID),
-		ExpiresAt:  time.Now().Add(24 * time.Hour).Unix(),
+		Valid:     true,
+		Username:  username,
+		UserId:    int64(userID),
+		ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
 		UserMetadata: map[string]string{
 			"client_ip": req.ClientIp,
 		},

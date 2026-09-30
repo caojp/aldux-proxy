@@ -98,42 +98,17 @@ func (r *UserRepository) Delete(id uint) error {
 
 // GetByID 根据ID获取用户
 func (r *UserRepository) GetByID(id uint) (*model.User, error) {
-	var user model.User
-	err := r.db.First(&user, id).Error
-	if err != nil {
-		return nil, err
-	}
-	return &user, nil
+	return findOne[model.User](r.db.Where("id = ?", id))
 }
 
 // GetByUsername 根据用户名获取用户
 func (r *UserRepository) GetByUsername(username string) (*model.User, error) {
-	var user model.User
-	err := r.db.Where("username = ?", username).First(&user).Error
-	if err != nil {
-		return nil, err
-	}
-	return &user, nil
+	return findOne[model.User](r.db.Where("username = ?", username))
 }
 
 // List 获取用户列表
 func (r *UserRepository) List(page, pageSize int) ([]*model.User, int64, error) {
-	var users []*model.User
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	err := r.db.Model(&model.User{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	err = r.db.Offset(offset).Limit(pageSize).Find(&users).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return users, total, nil
+	return Paginate[*model.User](r.db, &model.User{}, ListOptions{Page: page, PageSize: pageSize})
 }
 
 // NodeRepository 节点仓库
@@ -167,37 +142,30 @@ func (r *NodeRepository) Delete(id string) error {
 
 // GetByID 根据ID获取节点
 func (r *NodeRepository) GetByID(id string) (*model.Node, error) {
-	var node model.Node
-	err := r.db.First(&node, "id = ?", id).Error
-	if err != nil {
-		return nil, err
-	}
-	return &node, nil
+	return findOne[model.Node](r.db.Where("id = ?", id))
 }
 
 // GetByName 根据名称获取节点
 func (r *NodeRepository) GetByName(name string) (*model.Node, error) {
-	var node model.Node
-	err := r.db.Where("name = ?", name).First(&node).Error
-	if err != nil {
-		return nil, err
-	}
-	return &node, nil
+	return findOne[model.Node](r.db.Where("name = ?", name))
+}
+
+// onlineNodeScope 在线判定：状态为 online 且心跳在 5 分钟内
+func onlineNodeScope(q *gorm.DB) *gorm.DB {
+	return q.Where("status = ? AND last_heartbeat > ?", "online", time.Now().Add(-5*time.Minute))
 }
 
 // GetOnlineCount 获取在线节点数量
 func (r *NodeRepository) GetOnlineCount() (int64, error) {
 	var count int64
-	fiveMinutesAgo := time.Now().Add(-5 * time.Minute)
-	err := r.db.Model(&model.Node{}).Where("status = ? AND last_heartbeat > ?", "online", fiveMinutesAgo).Count(&count).Error
+	err := onlineNodeScope(r.db.Model(&model.Node{})).Count(&count).Error
 	return count, err
 }
 
 // GetOnlineNodes 获取所有在线节点
 func (r *NodeRepository) GetOnlineNodes() ([]*model.Node, error) {
 	var nodes []*model.Node
-	fiveMinutesAgo := time.Now().Add(-5 * time.Minute)
-	err := r.db.Where("status = ? AND last_heartbeat > ?", "online", fiveMinutesAgo).Find(&nodes).Error
+	err := onlineNodeScope(r.db.Model(&model.Node{})).Find(&nodes).Error
 	return nodes, err
 }
 
@@ -206,14 +174,6 @@ func (r *NodeRepository) GetAll() ([]*model.Node, error) {
 	var nodes []*model.Node
 	err := r.db.Find(&nodes).Error
 	return nodes, err
-}
-
-// UpdateStatus 更新节点状态
-func (r *NodeRepository) UpdateStatus(nodeID string, status string) error {
-	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{
-		"status":     status,
-		"updated_at": time.Now(),
-	}).Error
 }
 
 // UpdateTraffic 更新节点流量
@@ -227,35 +187,20 @@ func (r *NodeRepository) UpdateTraffic(nodeID string, upload, download int64) er
 
 // List 获取节点列表
 func (r *NodeRepository) List(page, pageSize int) ([]*model.Node, int64, error) {
-	var nodes []*model.Node
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	err := r.db.Model(&model.Node{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	err = r.db.Offset(offset).Limit(pageSize).Find(&nodes).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return nodes, total, nil
+	return Paginate[*model.Node](r.db, &model.Node{}, ListOptions{Page: page, PageSize: pageSize})
 }
 
 // UpdateHeartbeat 更新节点心跳
 func (r *NodeRepository) UpdateHeartbeat(nodeID string, cpuUsage, memoryUsage, networkRX, networkTX int64, loadAverage float64, activeConnections int64) error {
 	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{
-		"cpu_usage":         cpuUsage,
-		"memory_usage":      memoryUsage,
-		"network_rx":        networkRX,
-		"network_tx":        networkTX,
-		"load_average":      loadAverage,
+		"cpu_usage":          cpuUsage,
+		"memory_usage":       memoryUsage,
+		"network_rx":         networkRX,
+		"network_tx":         networkTX,
+		"load_average":       loadAverage,
 		"active_connections": activeConnections,
-		"last_heartbeat":    time.Now(),
-		"updated_at":        time.Now(),
+		"last_heartbeat":     time.Now(),
+		"updated_at":         time.Now(),
 	}).Error
 }
 
@@ -293,12 +238,7 @@ func (r *ConnectionRepository) Update(conn *model.UserConnection) error {
 
 // GetByConnectionID 根据连接ID获取
 func (r *ConnectionRepository) GetByConnectionID(connectionID string) (*model.UserConnection, error) {
-	var conn model.UserConnection
-	err := r.db.Where("connection_id = ?", connectionID).First(&conn).Error
-	if err != nil {
-		return nil, err
-	}
-	return &conn, nil
+	return findOne[model.UserConnection](r.db.Where("connection_id = ?", connectionID))
 }
 
 // GetActiveByUsername 获取用户的活跃连接
@@ -355,22 +295,11 @@ func (r *ConnectionRepository) GetCountByUser(userID uint) (int64, error) {
 
 // List 获取连接列表
 func (r *ConnectionRepository) List(page, pageSize int) ([]*model.UserConnection, int64, error) {
-	var connections []*model.UserConnection
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	err := r.db.Model(&model.UserConnection{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	err = r.db.Offset(offset).Limit(pageSize).Order("created_at DESC").Find(&connections).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return connections, total, nil
+	return Paginate[*model.UserConnection](r.db, &model.UserConnection{}, ListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    "created_at DESC",
+	})
 }
 
 // CloseConnection 关闭连接
@@ -401,36 +330,32 @@ func (r *TrafficLogRepository) Create(log *model.TrafficLog) error {
 	return r.db.Create(log).Error
 }
 
-// GetUserTraffic 获取用户指定时间段的流量
-func (r *TrafficLogRepository) GetUserTraffic(userID uint, start, end time.Time) (int64, int64, error) {
-	type Result struct {
+// sumTraffic 按指定列汇总某个对象在时间段内的上下行流量。
+// GetUserTraffic / GetNodeTraffic 只有过滤列不同，收敛到这一个实现。
+// scope 由调用方以编译期常量传入，不来自外部输入。
+func (r *TrafficLogRepository) sumTraffic(scope string, value any, start, end time.Time) (int64, int64, error) {
+	type trafficSum struct {
 		TotalUpload   int64
 		TotalDownload int64
 	}
-	var result Result
+	var result trafficSum
 
 	err := r.db.Model(&model.TrafficLog{}).
 		Select("SUM(bytes_upload) as total_upload, SUM(bytes_download) as total_download").
-		Where("user_id = ? AND period_start >= ? AND period_end <= ?", userID, start, end).
+		Where(scope+" = ? AND period_start >= ? AND period_end <= ?", value, start, end).
 		Scan(&result).Error
 
 	return result.TotalUpload, result.TotalDownload, err
 }
 
+// GetUserTraffic 获取用户指定时间段的流量
+func (r *TrafficLogRepository) GetUserTraffic(userID uint, start, end time.Time) (int64, int64, error) {
+	return r.sumTraffic("user_id", userID, start, end)
+}
+
 // GetNodeTraffic 获取节点指定时间段的流量
 func (r *TrafficLogRepository) GetNodeTraffic(nodeID string, start, end time.Time) (int64, int64, error) {
-	type Result struct {
-		TotalUpload   int64
-		TotalDownload int64
-	}
-	var result Result
-
-	err := r.db.Model(&model.TrafficLog{}).
-		Select("SUM(bytes_upload) as total_upload, SUM(bytes_download) as total_download").
-		Where("node_id = ? AND period_start >= ? AND period_end <= ?", nodeID, start, end).
-		Scan(&result).Error
-
-	return result.TotalUpload, result.TotalDownload, err
+	return r.sumTraffic("node_id", nodeID, start, end)
 }
 
 // ErrorLogRepository 错误日志仓库
@@ -459,33 +384,25 @@ func (r *ErrorLogRepository) BatchCreate(logs []*model.ErrorLog) error {
 
 // List 获取错误日志列表
 func (r *ErrorLogRepository) List(page, pageSize int, level, username, nodeID string) ([]*model.ErrorLog, int64, error) {
-	var logs []*model.ErrorLog
-	var total int64
-
-	query := r.db.Model(&model.ErrorLog{})
-
-	if level != "" {
-		query = query.Where("level = ?", level)
-	}
-	if username != "" {
-		query = query.Where("username = ?", username)
-	}
-	if nodeID != "" {
-		query = query.Where("node_id = ?", nodeID)
+	filter := func(q *gorm.DB) *gorm.DB {
+		if level != "" {
+			q = q.Where("level = ?", level)
+		}
+		if username != "" {
+			q = q.Where("username = ?", username)
+		}
+		if nodeID != "" {
+			q = q.Where("node_id = ?", nodeID)
+		}
+		return q
 	}
 
-	err := query.Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	offset := (page - 1) * pageSize
-	err = query.Order("timestamp DESC").Offset(offset).Limit(pageSize).Find(&logs).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return logs, total, nil
+	return Paginate[*model.ErrorLog](r.db, &model.ErrorLog{}, ListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    "timestamp DESC",
+		Filter:   filter,
+	})
 }
 
 // GetRecentErrors 获取最近的错误
@@ -522,8 +439,7 @@ func NewSystemConfigRepository(db *gorm.DB) *SystemConfigRepository {
 
 // Get 获取配置值
 func (r *SystemConfigRepository) Get(key string) (string, error) {
-	var config model.SystemConfig
-	err := r.db.Where("`key` = ?", key).First(&config).Error
+	config, err := findOne[model.SystemConfig](r.db.Where("`key` = ?", key))
 	if err != nil {
 		return "", err
 	}
@@ -604,14 +520,14 @@ func (r *SessionRepository) DeleteByUser(userID uint) error {
 	return r.db.Where("user_id = ?", userID).Delete(&model.UserSession{}).Error
 }
 
+// GetByID 根据主键获取会话
+func (r *SessionRepository) GetByID(id uint) (*model.UserSession, error) {
+	return findOne[model.UserSession](r.db.Where("id = ?", id))
+}
+
 // GetByTokenID 根据TokenID获取会话
 func (r *SessionRepository) GetByTokenID(tokenID string) (*model.UserSession, error) {
-	var session model.UserSession
-	err := r.db.Where("token_id = ?", tokenID).First(&session).Error
-	if err != nil {
-		return nil, err
-	}
-	return &session, nil
+	return findOne[model.UserSession](r.db.Where("token_id = ?", tokenID))
 }
 
 // GetByUser 获取用户所有会话
@@ -623,22 +539,11 @@ func (r *SessionRepository) GetByUser(userID uint) ([]*model.UserSession, error)
 
 // List 获取会话列表
 func (r *SessionRepository) List(page, pageSize int) ([]*model.UserSession, int64, error) {
-	var sessions []*model.UserSession
-	var total int64
-
-	offset := (page - 1) * pageSize
-
-	err := r.db.Model(&model.UserSession{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	err = r.db.Order("last_active DESC").Offset(offset).Limit(pageSize).Find(&sessions).Error
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return sessions, total, nil
+	return Paginate[*model.UserSession](r.db, &model.UserSession{}, ListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    "last_active DESC",
+	})
 }
 
 // CleanupExpired 清理过期会话
@@ -656,83 +561,94 @@ func NewUserPreferenceRepository(db *gorm.DB) *UserPreferenceRepository {
 	return &UserPreferenceRepository{db: db}
 }
 
-// GetByUser 根据用户ID获取偏好设置
+// defaultPreference 尚未落库时的默认偏好设置（全部关闭 / 未指定节点）
+func defaultPreference(userID uint) *model.UserPreference {
+	return &model.UserPreference{UserID: userID}
+}
+
+// preferenceUpdateColumns 允许通过 map 更新的列，防止外部写入任意字段
+var preferenceUpdateColumns = map[string]bool{
+	"remember_password": true,
+	"auto_login":        true,
+	"auto_connect":      true,
+	"preferred_node":    true,
+}
+
+// applyPreferenceUpdates 把 map 形式的更新应用到偏好设置对象上，
+// 供"记录不存在时按同样的入参建一条"复用。
+func applyPreferenceUpdates(pref *model.UserPreference, updates map[string]interface{}) {
+	if v, ok := updates["remember_password"].(bool); ok {
+		pref.RememberPassword = v
+	}
+	if v, ok := updates["auto_login"].(bool); ok {
+		pref.AutoLogin = v
+	}
+	if v, ok := updates["auto_connect"].(bool); ok {
+		pref.AutoConnect = v
+	}
+	if v, ok := updates["preferred_node"].(string); ok {
+		pref.PreferredNode = v
+	}
+}
+
+// GetByUser 根据用户ID获取偏好设置；没有记录时返回默认值而不是 ErrRecordNotFound
 func (r *UserPreferenceRepository) GetByUser(userID uint) (*model.UserPreference, error) {
-	var pref model.UserPreference
-	err := r.db.Where("user_id = ?", userID).First(&pref).Error
+	pref, err := findOne[model.UserPreference](r.db.Where("user_id = ?", userID))
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			// 返回默认设置
-			return &model.UserPreference{
-				UserID:         userID,
-				RememberPassword: false,
-				AutoLogin:      false,
-				AutoConnect:    false,
-				PreferredNode:  "",
-			}, nil
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return defaultPreference(userID), nil
 		}
 		return nil, err
 	}
-	return &pref, nil
+	return pref, nil
 }
 
 // Upsert 创建或更新用户偏好设置
 func (r *UserPreferenceRepository) Upsert(pref *model.UserPreference) error {
 	now := time.Now()
-	
-	var existing model.UserPreference
-	err := r.db.Where("user_id = ?", pref.UserID).First(&existing).Error
+
+	existing, err := findOne[model.UserPreference](r.db.Where("user_id = ?", pref.UserID))
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			// 创建新记录
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			pref.CreatedAt = now
 			pref.UpdatedAt = now
 			return r.db.Create(pref).Error
 		}
 		return err
 	}
-	
-	// 更新现有记录
+
+	// 更新现有记录，保留原有主键与创建时间
 	pref.ID = existing.ID
 	pref.CreatedAt = existing.CreatedAt
 	pref.UpdatedAt = now
 	return r.db.Save(pref).Error
 }
 
-// Update 更新偏好设置
+// Update 按列更新偏好设置；记录不存在时按同样的入参新建一条。
+//
+// 注意：不会修改调用方传入的 map —— 原实现直接往里塞 updated_at 属于隐式副作用。
 func (r *UserPreferenceRepository) Update(userID uint, updates map[string]interface{}) error {
 	now := time.Now()
-	updates["updated_at"] = now
-	
-	result := r.db.Model(&model.UserPreference{}).Where("user_id = ?", userID).Updates(updates)
+
+	columns := make(map[string]interface{}, len(updates)+1)
+	for k, v := range updates {
+		if preferenceUpdateColumns[k] {
+			columns[k] = v
+		}
+	}
+	columns["updated_at"] = now
+
+	result := r.db.Model(&model.UserPreference{}).Where("user_id = ?", userID).Updates(columns)
 	if result.Error != nil {
 		return result.Error
 	}
-	
-	// 如果没有记录被更新，创建新记录
-	if result.RowsAffected == 0 {
-		pref := &model.UserPreference{
-			UserID:         userID,
-			CreatedAt:      now,
-			UpdatedAt:      now,
-		}
-		
-		// 应用更新
-		if v, ok := updates["remember_password"].(bool); ok {
-			pref.RememberPassword = v
-		}
-		if v, ok := updates["auto_login"].(bool); ok {
-			pref.AutoLogin = v
-		}
-		if v, ok := updates["auto_connect"].(bool); ok {
-			pref.AutoConnect = v
-		}
-		if v, ok := updates["preferred_node"].(string); ok {
-			pref.PreferredNode = v
-		}
-		
-		return r.db.Create(pref).Error
+	if result.RowsAffected > 0 {
+		return nil
 	}
-	
-	return nil
+
+	pref := defaultPreference(userID)
+	applyPreferenceUpdates(pref, columns)
+	pref.CreatedAt = now
+	pref.UpdatedAt = now
+	return r.db.Create(pref).Error
 }

@@ -23,10 +23,10 @@ const (
 
 // SecuritySettings 安全设置（可配置）
 type SecuritySettings struct {
-	MaxLoginAttempts      int
-	MaxPermanentLock      int
-	LockoutDuration       time.Duration
-	BlacklistCleanupTime  time.Duration
+	MaxLoginAttempts     int
+	MaxPermanentLock     int
+	LockoutDuration      time.Duration
+	BlacklistCleanupTime time.Duration
 }
 
 // AuthService 认证服务
@@ -37,11 +37,11 @@ type AuthService struct {
 	userRepo      repository.UserRepositoryInterface
 	settings      SecuritySettings
 
-	blacklistRepo    repository.BlacklistRepositoryInterface
-	blacklistMutex   sync.RWMutex
+	blacklistRepo  repository.BlacklistRepositoryInterface
+	blacklistMutex sync.RWMutex
 
-	loginAttempts   map[string]*LoginAttempt
-	attemptsMutex   sync.RWMutex
+	loginAttempts map[string]*LoginAttempt
+	attemptsMutex sync.RWMutex
 }
 
 // LoginAttempt 登录尝试记录
@@ -69,11 +69,11 @@ func NewAuthServiceWithBlacklist(jwtSecret string, jwtExpireHours int, auditServ
 	}
 
 	as := &AuthService{
-		jwtSecret:      []byte(jwtSecret),
-		jwtExpireTime:  time.Duration(jwtExpireHours) * time.Hour,
-		auditService:   auditService,
-		userRepo:       userRepo,
-		blacklistRepo:  blacklistRepo,
+		jwtSecret:     []byte(jwtSecret),
+		jwtExpireTime: time.Duration(jwtExpireHours) * time.Hour,
+		auditService:  auditService,
+		userRepo:      userRepo,
+		blacklistRepo: blacklistRepo,
 		settings: SecuritySettings{
 			MaxLoginAttempts:     DefaultMaxLoginAttempts,
 			MaxPermanentLock:     DefaultMaxPermanentLock,
@@ -238,15 +238,27 @@ func (s *AuthService) RefreshToken(tokenString string) (newToken string, oldToke
 	return newToken, oldTokenID, newTokenID, expiresAt, nil
 }
 
-// ValidateToken 验证Token是否有效
-func (s *AuthService) ValidateToken(tokenString string) (bool, string, uint) {
+// ValidateAndParse 解析并校验令牌，返回其 claims。
+// 中间件需要同时拿到"是否有效"和 claims（会话 ID），此方法把这两件事
+// 合并为一次 JWT 解析；此前 ValidateToken + ParseToken 会把同一个 JWT 解两遍。
+func (s *AuthService) ValidateAndParse(tokenString string) (*Claims, error) {
 	claims, err := s.ParseToken(tokenString)
 	if err != nil {
-		return false, "", 0
+		return nil, err
 	}
 
 	// 检查Token是否在黑名单中
 	if s.IsBlacklisted(claims.ID) {
+		return nil, ErrTokenBlacklisted
+	}
+
+	return claims, nil
+}
+
+// ValidateToken 验证Token是否有效
+func (s *AuthService) ValidateToken(tokenString string) (bool, string, uint) {
+	claims, err := s.ValidateAndParse(tokenString)
+	if err != nil {
 		return false, "", 0
 	}
 

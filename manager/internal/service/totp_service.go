@@ -11,9 +11,9 @@ import (
 
 // TOTPService TOTP服务
 type TOTPService struct {
-	userRepo    repository.UserRepositoryInterface
-	auth        *auth.TOTPAuthenticator
-	issuer      string
+	userRepo repository.UserRepositoryInterface
+	auth     *auth.TOTPAuthenticator
+	issuer   string
 }
 
 // NewTOTPService 创建TOTP服务

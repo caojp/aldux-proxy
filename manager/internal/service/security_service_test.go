@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -166,4 +168,52 @@ func TestSecurityService_strongPasswordValidation(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestPasswordLengthConstants 固化密码长度下限这一契约。
+// 此前 6 与 8 硬编码在三处，此处确保常量值不被误改。
+func TestPasswordLengthConstants(t *testing.T) {
+	assert.Equal(t, 6, MinPasswordLength)
+	assert.Equal(t, 8, MinStrongPasswordLength)
+	assert.Less(t, MinPasswordLength, MinStrongPasswordLength)
+}
+
+// TestSecurityService_ValidatePassword_WeakPolicy 未启用强密码策略时只校验长度，
+// 且长度下限应为 MinPasswordLength 而非强密码的 MinStrongPasswordLength。
+func TestSecurityService_ValidatePassword_WeakPolicy(t *testing.T) {
+	mockRepo := new(MockSystemConfigRepository)
+	mockRepo.On("Get", "security_config").
+		Return(`{"require_strong_password": false}`, nil)
+
+	service := NewSecurityService(mockRepo)
+
+	// 恰好 MinPasswordLength 位：通过（且不含大小写/数字/特殊字符要求）
+	ok, msg := service.ValidatePassword(strings.Repeat("a", MinPasswordLength))
+	assert.True(t, ok, "弱策略下 %d 位纯小写密码应通过", MinPasswordLength)
+	assert.Empty(t, msg)
+
+	// 少一位：拒绝，且提示中出现该长度
+	ok, msg = service.ValidatePassword(strings.Repeat("a", MinPasswordLength-1))
+	assert.False(t, ok)
+	assert.Contains(t, msg, strconv.Itoa(MinPasswordLength))
+}
+
+// TestSecurityService_ValidatePassword_StrongPolicyBoundary 强策略下长度下限为 MinStrongPasswordLength。
+func TestSecurityService_ValidatePassword_StrongPolicyBoundary(t *testing.T) {
+	mockRepo := new(MockSystemConfigRepository)
+	mockRepo.On("Get", "security_config").
+		Return(`{"require_strong_password": true}`, nil)
+
+	service := NewSecurityService(mockRepo)
+
+	// 恰好 MinStrongPasswordLength 位且满足复杂度：通过
+	strong := strings.Repeat("a", MinStrongPasswordLength-3) + "A1!"
+	ok, _ := service.ValidatePassword(strong)
+	assert.True(t, ok, "%d 位且满足复杂度应通过", MinStrongPasswordLength)
+
+	// 少一位：即使满足复杂度也应因长度被拒
+	short := strings.Repeat("a", MinStrongPasswordLength-4) + "A1!"
+	ok, msg := service.ValidatePassword(short)
+	assert.False(t, ok)
+	assert.Contains(t, msg, strconv.Itoa(MinStrongPasswordLength))
 }

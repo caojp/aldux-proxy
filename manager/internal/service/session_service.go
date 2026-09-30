@@ -3,7 +3,10 @@ package service
 import (
 	"aldux-proxy/manager/internal/model"
 	"aldux-proxy/manager/internal/repository"
+	"errors"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // SessionService 会话服务
@@ -57,9 +60,31 @@ func (s *SessionService) GetUserSessions(userID uint) ([]*model.UserSession, err
 	return s.sessionRepo.GetByUser(userID)
 }
 
+// GetSessionByID 根据主键获取会话
+func (s *SessionService) GetSessionByID(id uint) (*model.UserSession, error) {
+	return s.sessionRepo.GetByID(id)
+}
+
 // GetSessionByTokenID 根据TokenID获取会话
 func (s *SessionService) GetSessionByTokenID(tokenID string) (*model.UserSession, error) {
 	return s.sessionRepo.GetByTokenID(tokenID)
+}
+
+// RevokeSessionOwnedBy 撤销归属于 userID 的会话。
+// 会话不存在时返回 ErrSessionNotFound，不属于该用户时返回 ErrSessionNotOwned，
+// 由 API 层转换为 404，避免越权撤销他人会话。
+func (s *SessionService) RevokeSessionOwnedBy(userID, sessionID uint) error {
+	session, err := s.sessionRepo.GetByID(sessionID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrSessionNotFound
+		}
+		return err
+	}
+	if session.UserID != userID {
+		return ErrSessionNotFound // 不泄露"存在但不属于你"
+	}
+	return s.sessionRepo.Delete(sessionID)
 }
 
 // RevokeSession 撤销会话

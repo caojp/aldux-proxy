@@ -60,11 +60,11 @@ func (s *NodeService) RegisterNode(nodeID, nodeName, address string, port int, l
 		existing.MaxBandwidth = maxBandwidth
 		existing.Status = "online"
 		existing.LastHeartbeat = time.Now()
-		
+
 		// 生成新的节点密钥
 		nodeSecret := generateNodeSecret()
 		existing.NodeSecret = hashNodeSecret(nodeSecret)
-		
+
 		if err := s.nodeRepo.Update(existing); err != nil {
 			return nil, "", err
 		}
