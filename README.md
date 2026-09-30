@@ -762,23 +762,24 @@ services:
       redis:
         condition: service_healthy
     environment:
-      - DB_DSN=aldux:<DB_PASSWORD>@tcp(mysql:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      # 真实密钥同样通过 docker-compose.override.yml 或 .env 提供，见上一节
+      - DB_DSN=aldux:${DB_PASSWORD:-CHANGE_ME}@tcp(mysql:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_PASSWORD=<REDIS_PASSWORD>
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-CHANGE_ME}
       - REDIS_DB=0
-      - JWT_SECRET=your-very-long-secure-secret-key-at-least-32-characters
+      - JWT_SECRET=${JWT_SECRET:-CHANGE_ME}
     volumes:
       - ./configs:/app/configs
       - ./certs:/app/certs
       - ./logs:/app/logs
     ports:
-      - "8080:8080"
+      - "8090:8090"
       - "50051:50051"
     networks:
       - aldux-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8090/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -1033,103 +1034,119 @@ journalctl -u aldux-node -f
 
 ### 管理节点配置 (manager.yaml)
 
+对应 `configs/manager.example.yaml`：
+
 ```yaml
 server:
-  http_addr: ":9090"
-  grpc_addr: ":50051"
+  http_addr: ":8090"      # HTTP API / 管理面板
+  grpc_addr: ":50051"     # 面向 node 的 gRPC
 
 database:
-  driver: sqlite
-  dsn: data/aldux-proxy.db
+  dsn: "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
+
+redis:
+  host: "<DB_HOST>"
+  port: 6379
+  password: "<REDIS_PASSWORD>"
+  db: 0
+
+jwt:
+  # 至少 32 位；不足时 manager 会直接启动失败
+  secret: "change-this-secret-in-production-please"
+  expire_hours: 24
+
+grpc:
+  cert_file: "/etc/aldux-proxy/grpc/server.crt"
+  key_file: "/etc/aldux-proxy/grpc/server.key"
+  ca_file: "/etc/aldux-proxy/grpc/ca.crt"
 
 security:
-  jwt_secret: "your-secret-key-here"
-  jwt_expires_hours: 24
-  totp_required: false
-  rate_limit:
-    enabled: true
-    requests_per_minute: 60
-  ip_whitelist: []
-  ip_blacklist: []
+  login_attempts:
+    max_attempts: 5
+    lockout_minutes: 15
+  token_blacklist_cleanup_minutes: 60
 
 logging:
-  level: info
-  file: logs/manager.log
-  max_size: 100
-  max_backups: 10
-  max_age: 30
-
-metrics:
-  enabled: true
-  addr: ":9091"
+  level: "info"
+  format: "json"
 ```
+
+`grpc.cert_file` 与 `key_file` 同时留空时 gRPC 走**明文**，仅适用于 manager 与 node
+同机、且 50051 不对外暴露的场景；跨机部署请配置 mTLS 证书。
+
+以上每一项都可以用环境变量覆盖，优先级高于配置文件：
+`MANAGER_HTTP_ADDR` / `MANAGER_GRPC_ADDR` / `DB_DSN` / `REDIS_HOST` /
+`REDIS_PORT` / `REDIS_PASSWORD` / `REDIS_DB` / `JWT_SECRET` / `JWT_EXPIRE_HOURS` /
+`GRPC_CERT_FILE` / `GRPC_KEY_FILE` / `GRPC_CA_FILE`。
 
 ### 代理节点配置 (node.yaml)
 
+对应 `configs/node.example.yaml`：
+
 ```yaml
-server:
-  listen_addr: ":443"
-  ws_path: "/ws"
-  tls_cert: "certs/server.crt"
-  tls_key: "certs/server.key"
+node:
+  id: "node-001"                  # 需与 manager 中登记的一致
+  name: "Default Node"
+  manager_address: "localhost:50051"
+  secret: ""
+  listen_address: ":8443"
+  websocket_path: "/ws"
+  location: "CN"
+  max_connections: 1000
+  max_bandwidth: 1000000000
+  allowed_origins:
+    - "https://yourdomain.com"
 
-manager:
-  address: "localhost:50051"
-  node_id: "node-01"
-  node_name: "Main Node"
-  region: "CN-BJ"
-  heartbeat_interval: 30
+grpc:
+  cert_file: "/opt/aldux-proxy/certs/node.crt"
+  key_file: "/opt/aldux-proxy/certs/node.key"
+  ca_file: "/opt/aldux-proxy/certs/ca.crt"
+  skip_verify: false
 
-tunnel:
-  cipher: "aes-256-gcm"
-  key_rotation_interval: 1800
-  obfuscation_enabled: true
-  obfuscation_level: 3
-
-mux:
-  max_streams: 100
-  keepalive_interval: 30
-  stream_buffer_size: 65536
-
-proxy:
-  socks5_enabled: true
-  socks5_addr: ":1080"
-  http_enabled: true
-  http_addr: ":8080"
-  udp_enabled: true
+tls:
+  cert_file: "/opt/aldux-proxy/certs/server.crt"
+  key_file: "/opt/aldux-proxy/certs/server.key"
 
 logging:
-  level: info
-  file: logs/node.log
+  level: "info"
+  file: "/var/log/aldux-proxy/node.log"
 ```
+
+对应环境变量：`NODE_ID` / `NODE_NAME` / `MANAGER_ADDRESS` / `NODE_SECRET` /
+`LISTEN_ADDRESS` / `PUBLIC_ADDRESS` / `WEBSOCKET_PATH` / `LOCATION` /
+`MAX_CONNECTIONS` / `MAX_BANDWIDTH` / `GRPC_*`（含 `GRPC_SKIP_VERIFY`）。
 
 ### 客户端配置 (client.yaml)
 
+对应 `configs/client.example.yaml`（Go CLI 读取的结构）：
+
 ```yaml
-server:
-  address: "your-server.com:443"
-  ws_path: "/ws"
-  username: "user1"
-  password: "password"
-  totp_code: ""
+manager:
+  address: "https://www.aldus.cn:8443"
+  username: ""
+  password: ""
 
 proxy:
-  socks5_addr: "127.0.0.1:1080"
-  http_addr: "127.0.0.1:8080"
-  system_proxy: true
-
-tunnel:
-  cipher: "aes-256-gcm"
-  obfuscation_enabled: true
+  socks_address: "127.0.0.1:1080"
+  http_address: "127.0.0.1:8080"
 
 tls:
-  insecure_skip_verify: false
-  ca_cert: ""
-  server_name: ""
+  skip_verify: false
+  ca_cert_file: ""
 
-logging:
-  level: info
+connection:
+  selected_node_id: ""
 ```
+
+认证优先用 JWT（`-token` 参数或 `ALDUX_PROXY_TOKEN` 环境变量），
+`username` / `password` 只在没有 token 时使用。
+
+对应环境变量：`MANAGER_ADDRESS` / `USERNAME` / `PASSWORD` / `SOCKS_ADDRESS` /
+`HTTP_ADDRESS` / `TLS_SKIP_VERIFY` / `CA_CERT_FILE` / `SELECTED_NODE_ID`。
+
+> 注意：客户端历史上有过另一套 `server.address` / `ws_path` / `tunnel.*` / `mux.*`
+> 的配置结构，那套**从未被加载过**。照着它写配置不会报错，但会全部被静默忽略、
+> 退回默认值。请以本节的字段为准。
 
 ---
 
@@ -1145,17 +1162,20 @@ logging:
 
 # 使用命令行参数启动
 ./client \
-  --server your-server.com:443 \
+  --manager https://your-server.com \
   --username user1 \
   --password password \
-  --socks5 127.0.0.1:1080 \
+  --socks 127.0.0.1:1080 \
   --http 127.0.0.1:8080
 
-# 指定日志级别
-./client --log-level debug
+# 用 JWT 登录（推荐，跳过密码）
+./client --manager https://your-server.com --token <JWT>
 
-# 启用系统代理
-./client --system-proxy
+# 指定连接的节点
+./client --manager https://your-server.com --token <JWT> --node node-001
+
+# 说明：--manager 填的是 manager 的 HTTP API 基地址（客户端会自行拼接 /api/v1/*），
+#       不是节点地址。客户端没有 --server / --socks5 / --log-level / --system-proxy 参数。
 ```
 
 #### 测试代理
