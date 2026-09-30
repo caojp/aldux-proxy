@@ -787,7 +787,13 @@ npm run electron:build
 
 ### 7.3 配置文件
 
-#### 服务端配置 [server.yaml](file:///d:/project/GoLandProjects/src/aldux-proxy/configs/server.yaml)
+#### 服务端配置
+
+> **历史设计稿（未实现/已被取代）**。下面这套 `server.yaml`（单二进制 `aldux-proxy-server`
+> + `server.listen` / `admin.*` / `ws_path` 结构）**从未被任何代码加载过**：
+> 对应的 `pkg/config.ServerConfig` 是死结构，仓库里那份 `configs/server.yaml` 也已删除。
+> 现行配置是 **双进程**模型：`configs/manager.yaml`（manager）与 `configs/node.yaml`（node），
+> 详见 [docs/README.md 第 4 章](../README.md#4-配置指南)。此处保留仅作设计演进记录。
 ```yaml
 server:
   listen: :8443

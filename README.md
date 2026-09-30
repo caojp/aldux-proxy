@@ -193,16 +193,36 @@ cd aldux-proxy
 
 ### 编译后端
 
+推荐直接用构建脚本（产物统一落在 `dist/`）：
+
 ```bash
-# 编译管理节点
-go build -o dist/manager ./manager/cmd
-
-# 编译代理节点
-go build -o dist/node ./node/cmd
-
-# 编译 CLI 客户端
-go build -o dist/client ./client/cmd/cli
+./scripts/build.sh          # 构建当前平台
+./scripts/build.sh linux    # 交叉编译 linux/amd64
+./scripts/build.sh win      # 交叉编译 windows/amd64
 ```
+
+Windows 上用 `scripts\build.bat`。
+
+产物：
+
+| 文件 | 说明 |
+|------|------|
+| `dist/manager` | 管理节点（API + gRPC + 内嵌 Web 控制台） |
+| `dist/node` | 代理节点 |
+| `dist/client` | CLI 客户端 |
+| `dist/initdb` | 数据库初始化工具（仅首次部署需要） |
+
+也可以手工逐个编译：
+
+```bash
+go build -o dist/manager ./manager/cmd
+go build -o dist/node    ./node/cmd
+go build -o dist/client  ./client/cmd/cli
+go build -o dist/initdb  ./manager/cmd/initdb
+```
+
+> 桌面客户端的打包是独立流程，见 `desktop/scripts/build.sh`，
+> 它产出的是 `aldux-proxy-backend` / `aldux-proxy-client` 两个名字不同的二进制。
 
 ### 编译 Web 管理面板
 
@@ -585,12 +605,13 @@ services:
     container_name: aldux-manager
     restart: unless-stopped
     environment:
-      - DB_DSN=aldux:<DB_PASSWORD>@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
-      - REDIS_HOST=host.docker.internal
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=<REDIS_PASSWORD>
-      - REDIS_DB=0
-      - JWT_SECRET=your-very-long-secure-secret-key-at-least-32-characters
+      # 真实密钥不写在这里：详见下方「密钥配置」
+      - DB_DSN=aldux:${DB_PASSWORD:-CHANGE_ME}@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      - REDIS_HOST=${REDIS_HOST:-host.docker.internal}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-CHANGE_ME}
+      - REDIS_DB=${REDIS_DB:-0}
+      - JWT_SECRET=${JWT_SECRET:-CHANGE_ME}
     volumes:
       - ./configs:/app/configs
       - ./certs:/app/certs
@@ -645,6 +666,39 @@ networks:
 - `host.docker.internal` 是 Docker 提供的访问宿主机的特殊域名
 - Linux 系统需要 `extra_hosts` 配置，Windows/macOS Docker Desktop 自动支持
 - 确保宿主机 MySQL 和 Redis 允许外部连接（绑定 0.0.0.0 或 172.17.0.1）
+
+#### 密钥配置（重要）
+
+`docker-compose.yml` 是版本库文件，**不要在里面填真实密钥** —— 否则 `git pull` 会覆盖或冲突。
+真实密钥请放到不受版本控制的 `docker-compose.override.yml`（或 `.env`）：
+
+```bash
+# 1. 复制模板
+cp docker-compose.override.yml.example docker-compose.override.yml
+
+# 2. 填写里面的 <DB_PASSWORD> / <REDIS_PASSWORD> / <JWT_SECRET> / <PUBLIC_ADDRESS>
+#    生成随机 JWT 密钥：openssl rand -base64 48
+vim docker-compose.override.yml
+
+# 3. 确认它不会被提交（已在 .gitignore 中）
+git check-ignore -v docker-compose.override.yml
+
+# 4. 启动
+docker-compose up -d
+```
+
+`docker-compose.override.yml` 会被 Docker Compose 自动合并，同名环境变量以它为准，
+所以仓库里的 `docker-compose.yml` 保持原样即可。
+
+**已有服务器迁移**：如果之前是直接改 `docker-compose.yml` 填的真实值，升级前请先备份，
+然后把真实值迁到 override 文件，再 `git checkout -- docker-compose.yml` 恢复仓库版本：
+
+```bash
+cp docker-compose.yml docker-compose.yml.bak    # 备份真实密钥
+# 把 .bak 里的真实值抄进 docker-compose.override.yml
+git checkout -- docker-compose.yml              # 恢复仓库版本
+rm docker-compose.yml.bak
+```
 
 #### 3. 方案 B：Docker 内置 MySQL 和 Redis
 

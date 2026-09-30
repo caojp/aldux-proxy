@@ -233,10 +233,10 @@ set CGO_ENABLED=0
 cd d:\project\GoLandProjects\src\aldux-proxy
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
+go build -o dist/client.exe ./client/cmd/cli
 
 # 验证编译结果
-ls dist/aldux-proxy-client.exe
+ls dist/client.exe
 ```
 
 ##### 在 Windows 上交叉编译 Linux 服务端
@@ -251,7 +251,7 @@ $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
 
 # 编译 Linux 服务端
-go build -o dist/aldux-proxy-server ./node/cmd
+go build -o dist/node ./node/cmd
 
 # 恢复 Windows 编译环境
 $env:GOOS = "windows"
@@ -259,7 +259,7 @@ $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
 
 # 验证编译结果
-ls dist/aldux-proxy-server
+ls dist/node
 ```
 
 ##### 一次性编译双平台
@@ -269,13 +269,13 @@ ls dist/aldux-proxy-server
 cd d:\project\GoLandProjects\src\aldux-proxy
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
+go build -o dist/client.exe ./client/cmd/cli
 
 # 编译 Linux 服务端
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
-go build -o dist/aldux-proxy-server ./node/cmd
+go build -o dist/node ./node/cmd
 
 # 恢复环境
 $env:GOOS = "windows"
@@ -294,10 +294,10 @@ ls dist/
 cd /path/to/aldux-proxy
 
 # 编译 Linux 服务端
-go build -o dist/aldux-proxy-server ./node/cmd
+go build -o dist/node ./node/cmd
 
 # 编译 Linux 客户端（可选）
-go build -o dist/aldux-proxy-client ./client/cmd/cli
+go build -o dist/client ./client/cmd/cli
 ```
 
 ##### 在 Linux 上交叉编译 Windows 客户端
@@ -313,7 +313,7 @@ export CGO_ENABLED=1
 export CC=x86_64-w64-mingw32-gcc
 
 # 编译 Windows 客户端
-go build -o dist/aldux-proxy-client.exe ./client/cmd/cli
+go build -o dist/client.exe ./client/cmd/cli
 
 # 恢复环境
 unset GOOS GOARCH CGO_ENABLED CC
@@ -342,27 +342,25 @@ unset GOOS GOARCH CGO_ENABLED CC
 #### 整体架构
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Windows 客户端 PC                          │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │  aldux-proxy-client.exe                                │   │
-│  │  • 监听本地端口: SOCKS5 (:1080) / HTTP (:8080)         │   │
-│  │  • 连接远程服务器: wss://your-server.com:443/ws        │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                              │                                  │
-│                              ▼                                  │
-│                    WebSocket over TLS 1.3                       │
-│                              │                                  │
-│                              ▼                                  │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │                   Linux 服务器                          │   │
-│  │  ┌─────────────────────────────────────────────────┐   │   │
-│  │  │  aldux-proxy-server                             │   │   │
-│  │  │  • 监听端口: 443 (WebSocket/TLS)                │   │   │
-│  │  │  • 管理面板: 9090 (HTTP)                        │   │   │
-│  │  └─────────────────────────────────────────────────┘   │   │
-│  └─────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│  客户端（Windows / macOS / Linux）                               │
+│                                                                  │
+│   client                                                         │
+│   • 本地监听: SOCKS5 (:1080) / HTTP (:8080)                      │
+│                                                                  │
+│      │ ① 认证 + 拉取节点列表              ② 代理流量              │
+│      │   HTTPS /api/v1/*                    WebSocket + TLS      │
+│      ▼                                      ▼                   │
+│  ┌────────────────────────┐          ┌────────────────────────┐  │
+│  │ manager                │  gRPC    │ node                   │  │
+│  │ • HTTP API  :8090      │◄────────►│ • 代理服务  :8443      │  │
+│  │ • gRPC      :50051     │  :50051  │                        │  │
+│  └────────────────────────┘          └────────────────────────┘  │
+│                      Linux 服务器                                │
+└──────────────────────────────────────────────────────────────────┘
+
+客户端先连 manager 的 HTTP API 完成认证并拿到节点列表，再连接具体 node 转发流量；
+manager 与 node 之间走 gRPC（默认 :50051）。
 ```
 
 ### 3.3 启动服务端（Linux）
@@ -371,7 +369,7 @@ unset GOOS GOARCH CGO_ENABLED CC
 
 ```powershell
 # 在 Windows 上使用 PowerShell 上传（需要安装 OpenSSH）
-scp dist/aldux-proxy-server user@your-server.com:/opt/aldux-proxy/
+scp dist/manager dist/node user@your-server.com:/opt/aldux-proxy/
 
 # 或者使用 FTP/SFTP 工具上传
 ```
@@ -386,22 +384,27 @@ ssh user@your-server.com
 cd /opt/aldux-proxy
 
 # 赋予执行权限
-chmod +x aldux-proxy-server
+chmod +x manager node
 
 # 方式一：直接启动（前台运行，用于测试）
-./aldux-proxy-server -listen :443 -ws-path /ws -log-level debug
+./node --config configs/node.yaml --listen :443 --ws-path /ws
 
 # 方式二：后台运行
-nohup ./aldux-proxy-server -listen :443 -ws-path /ws > /var/log/aldux-proxy.log 2>&1 &
+nohup ./node --config configs/node.yaml > /var/log/aldux-proxy.log 2>&1 &
 
-# 方式三：使用完整参数启动
-./aldux-proxy-server \
-  -listen :443 \
-  -ws-path /ws \
-  -admin :9090 \
-  -cert certs/server.crt \
-  -key certs/server.key \
-  -log-level info
+# 方式三：先起 manager 再起 node（生产环境请用第 8.3 节的 systemd）
+./manager --config configs/manager.yaml &
+
+./node --config configs/node.yaml \
+  --listen :443 \
+  --ws-path /ws \
+  --location CN \
+  --manager 127.0.0.1:50051
+
+# 说明：node 没有 -cert / -key / -admin / -log-level 参数。
+#       TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置；
+#       日志级别在 logging.level 配置；
+#       管理面板就是 manager 的 HTTP 端口（默认 8090）。
 ```
 
 #### 步骤 3：检查服务端运行状态
@@ -425,25 +428,26 @@ tail -f /var/log/aldux-proxy.log
 # 进入客户端目录
 cd d:\project\GoLandProjects\src\aldux-proxy\dist
 
-# 基本启动（连接远程服务器）
-.\aldux-proxy-client.exe -server your-server.com:443 -ws-path /ws
+# 基本启动（填 manager 的 HTTP API 基地址，客户端会自行拼接 /api/v1/* ）
+.\client.exe -manager https://your-server.com
 
 # 指定本地代理端口
-.\aldux-proxy-client.exe `
-  -server your-server.com:443 `
-  -ws-path /ws `
+.\client.exe `
+  -manager https://your-server.com `
   -socks :1080 `
   -http :8080
 
 # 带认证的完整参数
-.\aldux-proxy-client.exe `
-  -server your-server.com:443 `
-  -ws-path /ws `
+.\client.exe `
+  -manager https://your-server.com `
   -socks :1080 `
   -http :8080 `
   -username aldux `
-  -password your-password `
-  -log-level debug
+  -password your-password
+
+# 说明：客户端没有 -server / -ws-path / -log-level 参数。
+#       连哪个节点由 manager 下发，也可用 -node <节点ID> 指定；
+#       日志级别走配置文件（见第 4.2 节）。
 ```
 
 #### 方式二：使用配置文件启动
@@ -451,22 +455,25 @@ cd d:\project\GoLandProjects\src\aldux-proxy\dist
 ```powershell
 # 创建 client.yaml 配置文件
 @'
-server:
-  address: your-server.com:443
-  ws_path: /ws
-  username: aldux
-  password: your-password
+manager:
+  address: "https://your-server.com"
+  username: "aldux"
+  password: "your-password"
 
 proxy:
-  socks_addr: :1080
-  http_addr: :8080
+  socks_address: "127.0.0.1:1080"
+  http_address: "127.0.0.1:8080"
 
-logging:
-  level: debug
+tls:
+  skip_verify: false
+  ca_cert_file: ""
+
+connection:
+  selected_node_id: ""
 '@ | Out-File -FilePath client.yaml -Encoding utf8
 
 # 使用配置文件启动
-.\aldux-proxy-client.exe -config client.yaml
+.\client.exe -config client.yaml
 ```
 
 #### 客户端启动日志说明
@@ -526,7 +533,7 @@ Remove-Item Env:\https_proxy
 
 ```bash
 # 访问管理面板（在浏览器中）
-http://your-server.com:9090
+http://your-server.com:8090
 
 # 默认账号
 用户名：admin
@@ -537,307 +544,219 @@ http://your-server.com:9090
 
 ## 4. 配置指南
 
+> 架构提示：服务端现在是 **两个进程** —— `manager`（管理面 + API + gRPC）
+> 和 `node`（代理节点），不再是早期的单个 `aldux-proxy-server`。
+> 命令行参数只是配置文件的补充覆盖，生产环境推荐「配置文件 + 环境变量」。
+
+配置优先级（高 → 低）：**环境变量 > 命令行参数 > 配置文件**。
+
 ### 4.1 服务端配置
 
-#### 4.1.1 命令行参数
+#### 4.1.1 manager（管理面）命令行参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `-listen` | `:443` | 服务监听地址 |
-| `-ws-path` | `/ws` | WebSocket 路径 |
-| `-admin` | `:9090` | 管理面板地址 |
-| `-cert` | `cert.pem` | TLS 证书文件 |
-| `-key` | `key.pem` | TLS 私钥文件 |
-| `-log-level` | `info` | 日志级别 (debug/info/warn/error) |
+| `--config` | - | 配置文件路径（推荐方式） |
 
-#### 4.1.2 配置文件 (server.yaml)
+manager 只接受这一个参数，其余全部走配置文件或环境变量。
+
+#### 4.1.2 manager 环境变量
+
+| 变量名 | 对应配置项 | 说明 |
+|--------|-----------|------|
+| `MANAGER_HTTP_ADDR` | `server.http_addr` | HTTP API / 管理面板监听地址（默认 `:8090`） |
+| `MANAGER_GRPC_ADDR` | `server.grpc_addr` | 面向 node 的 gRPC 监听地址（默认 `:50051`） |
+| `DB_DSN` | `database.dsn` | MySQL 连接串 |
+| `REDIS_HOST` | `redis.host` | Redis 主机 |
+| `REDIS_PORT` | `redis.port` | Redis 端口 |
+| `REDIS_PASSWORD` | `redis.password` | Redis 密码 |
+| `REDIS_DB` | `redis.db` | Redis 库号 |
+| `JWT_SECRET` | `jwt.secret` | JWT 密钥，**至少 32 位**；不足时 manager 直接启动失败 |
+| `JWT_EXPIRE_HOURS` | `jwt.expire_hours` | token 有效期（小时） |
+| `GRPC_CERT_FILE` | `grpc.cert_file` | gRPC 服务端证书 |
+| `GRPC_KEY_FILE` | `grpc.key_file` | gRPC 服务端私钥 |
+| `GRPC_CA_FILE` | `grpc.ca_file` | gRPC CA 证书 |
+
+三个 `GRPC_*` 全部留空时 gRPC 走**明文**，仅适用于 manager 与 node 同机且不对外暴露
+50051 端口的场景；跨机部署请配置 mTLS 证书。
+
+#### 4.1.3 manager.yaml（见 `configs/manager.example.yaml`）
 
 ```yaml
 server:
-  listen: :443
-  ws_path: /ws
-  cert: cert.pem
-  key: key.pem
+  http_addr: ":8090"
+  grpc_addr: ":50051"
 
-admin:
-  enabled: true
-  listen: :9090
-  username: admin
-  password: <默认密码>
+database:
+  dsn: "aldux:<DB_PASSWORD>@tcp(<DB_HOST>:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local"
 
-logging:
-  level: info
-  file: /var/log/aldux-proxy.log
+redis:
+  host: "<DB_HOST>"
+  port: 6379
+  password: "<REDIS_PASSWORD>"
+  db: 0
+
+jwt:
+  secret: "change-this-secret-in-production-please"
+  expire_hours: 24
+
+grpc:
+  cert_file: "/etc/aldux-proxy/grpc/server.crt"
+  key_file: "/etc/aldux-proxy/grpc/server.key"
+  ca_file: "/etc/aldux-proxy/grpc/ca.crt"
 
 security:
-  ip_whitelist:
-    - 192.168.1.0/24
-    - 10.0.0.1
-  ip_blacklist:
-    - 1.2.3.4
-  max_connections: 10000
-  per_ip_limit: 10
-  auth_timeout_seconds: 30
-  rate_limit_window_seconds: 60
-  rate_limit_max_requests: 100
-  totp_required: true
+  login_attempts:
+    max_attempts: 5
+    lockout_minutes: 15
+  token_blacklist_cleanup_minutes: 60
 
-crypto:
-  algorithm: aes-256-gcm
-  key_rotation_interval_minutes: 30
+logging:
+  level: "info"
+  format: "json"
+```
 
-obfuscation:
-  enable: true
-  level: 3
-  protocol_mimic: web
+#### 4.1.4 node（代理节点）命令行参数
 
-relay:
-  enabled: false
-  strategy: leastconn
-  nodes:
-    - address: node1.example.com
-      port: 443
-      weight: 1
-    - address: node2.example.com
-      port: 443
-      weight: 2
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `--config` | - | 配置文件路径（推荐方式） |
+| `--node-id` | `node-001` | 节点 ID（需与 manager 中登记的一致） |
+| `--node-name` | `Default Node` | 节点名称 |
+| `--manager` | `localhost:50051` | manager 的 gRPC 地址 |
+| `--listen` | `:8443` | 节点监听地址 |
+| `--public` | - | 对外地址，客户端实际连接用的域名或 IP |
+| `--ws-path` | `/ws` | WebSocket 路径 |
+| `--location` | `Unknown` | 节点地区标识 |
+| `--max-connections` | `1000` | 最大连接数 |
+| `--max-bandwidth` | `1000000000` | 最大带宽 (bps) |
+
+#### 4.1.5 node 环境变量
+
+| 变量名 | 对应配置项 | 说明 |
+|--------|-----------|------|
+| `NODE_ID` | `node.id` | 节点 ID |
+| `NODE_NAME` | `node.name` | 节点名称 |
+| `MANAGER_ADDRESS` | `node.manager_address` | manager gRPC 地址 |
+| `NODE_SECRET` | `node.secret` | 节点密钥 |
+| `LISTEN_ADDRESS` | `node.listen_address` | 监听地址 |
+| `PUBLIC_ADDRESS` | `node.public_address` | 对外地址 |
+| `WEBSOCKET_PATH` | `node.websocket_path` | WebSocket 路径 |
+| `LOCATION` | `node.location` | 地区 |
+| `MAX_CONNECTIONS` | `node.max_connections` | 最大连接数 |
+| `MAX_BANDWIDTH` | `node.max_bandwidth` | 最大带宽 |
+| `GRPC_CERT_FILE` / `GRPC_KEY_FILE` / `GRPC_CA_FILE` | `grpc.*` | 客户端侧 mTLS 证书 |
+| `GRPC_SKIP_VERIFY` | `grpc.skip_verify` | 跳过 gRPC 证书校验（仅测试） |
+
+#### 4.1.6 node.yaml（见 `configs/node.example.yaml`）
+
+```yaml
+node:
+  id: "node-001"
+  name: "Default Node"
+  manager_address: "localhost:50051"
+  secret: ""
+  listen_address: ":8443"
+  websocket_path: "/ws"
+  location: "CN"
+  max_connections: 1000
+  max_bandwidth: 1000000000
+  allowed_origins:
+    - "https://yourdomain.com"
+
+grpc:
+  cert_file: "/path/to/client.crt"
+  key_file: "/path/to/client.key"
+  ca_file: "/path/to/ca.crt"
+  skip_verify: false
+
+tls:
+  cert_file: "/path/to/server.crt"
+  key_file: "/path/to/server.key"
+
+logging:
+  level: "info"
+  file: "/var/log/aldux-proxy/node.log"
 ```
 
 ### 4.2 客户端配置
 
-#### 4.2.1 命令行参数
+#### 4.2.1 客户端命令行参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `-server` | `localhost:443` | 服务端地址 |
-| `-ws-path` | `/ws` | WebSocket 路径 |
-| `-socks` | `:1080` | SOCKS5 监听地址 |
-| `-http` | `:8080` | HTTP 代理监听地址 |
-| `-username` | - | 认证用户名 |
-| `-password` | - | 认证密码 |
-| `-log-level` | `info` | 日志级别 |
+| `--config` | - | 配置文件路径 |
+| `--manager` | `http://localhost:8080` | manager 的 **HTTP API** 地址 |
+| `--socks` | `:1080` | 本地 SOCKS5 监听地址 |
+| `--http` | `:8080` | 本地 HTTP 代理监听地址 |
+| `--username` | - | 认证用户名 |
+| `--password` | - | 认证密码 |
+| `--token` | - | JWT token（优先，跳过密码登录） |
+| `--node` | - | 指定连接的节点 ID |
+| `--tls-skip-verify` | `false` | 跳过 TLS 证书校验（不安全，仅测试） |
+| `--ca-cert` | - | 自定义 CA 证书路径 |
 
-#### 4.2.2 配置文件 (client.yaml)
+注意：客户端先连 **manager 的 HTTP API** 完成认证并获取节点列表，再连接具体的 node，
+因此 `--manager` 是 HTTP 地址，不是代理节点地址。
+
+#### 4.2.2 客户端环境变量
+
+| 变量名 | 说明 |
+|--------|------|
+| `MANAGER_ADDRESS` | manager HTTP API 地址 |
+| `USERNAME` / `PASSWORD` | 认证凭据 |
+| `SOCKS_ADDRESS` / `HTTP_ADDRESS` | 本地监听地址 |
+| `TLS_SKIP_VERIFY` | 是否跳过 TLS 校验 |
+| `CA_CERT_FILE` | 自定义 CA 证书 |
+| `SELECTED_NODE_ID` | 指定节点 |
+| `ALDUX_PROXY_TOKEN` | JWT token（桌面后端用此方式传递，避免命令行暴露） |
+
+#### 4.2.3 client.yaml（见 `configs/client.example.yaml`）
 
 ```yaml
-server:
-  address: your-server.com
-  port: 443
-  ws_path: /ws
-  username: user1
-  password: secret
+manager:
+  address: "https://www.aldus.cn:8443"
+  username: ""
+  password: ""
 
 proxy:
-  socks_addr: 127.0.0.1:1080
-  http_addr: 127.0.0.1:8080
-  remote_dns: true
-
-tunnel:
-  cipher: aes-256-gcm
-  keepalive: 30s
-  key_rotation_interval: 30m
+  socks_address: "127.0.0.1:1080"
+  http_address: "127.0.0.1:8080"
 
 tls:
-  sni: www.google.com
-  fingerprint: chrome_120
-  pin_cert_fingerprint: "abc123def456..."
-  allowed_fingerprints:
-    - "abc123def456..."
-    - "ghi789jkl012..."
+  skip_verify: false
+  ca_cert_file: ""
 
-obfuscation:
-  enable: true
-  level: 3
-  protocol_mimic: web
-
-logging:
-  level: info
+connection:
+  selected_node_id: ""
 ```
 
-### 4.3 环境变量
+### 4.3 密钥与配置文件的存放建议
 
-#### 4.3.1 服务端环境变量
+**不要把真实密钥写进版本库文件。** 仓库里的 `configs/*.yaml` 与 `docker-compose.yml`
+都只是模板，含 `<DB_PASSWORD>`、`<REDIS_PASSWORD>` 这类占位符。
 
-| 变量名 | 默认值 | 说明 |
-|--------|--------|------|
-| `ALDUX_SERVER_LISTEN` | `:443` | 服务监听地址 |
-| `ALDUX_WS_PATH` | `/ws` | WebSocket 路径 |
-| `ALDUX_ADMIN_LISTEN` | `:9090` | 管理面板地址 |
-| `ALDUX_CERT_FILE` | `cert.pem` | TLS 证书文件路径 |
-| `ALDUX_KEY_FILE` | `key.pem` | TLS 私钥文件路径 |
-| `ALDUX_LONGKEY_FILE` | `/etc/aldux-proxy/long-term.key` | Ed25519 长期密钥文件 |
-| `ALDUX_LOG_LEVEL` | `info` | 日志级别 (debug/info/warn/error) |
-| `ALDUX_LOG_FILE` | - | 日志文件路径（留空则输出到控制台） |
+| 部署方式 | 真实值放哪里 | 说明 |
+|----------|-------------|------|
+| Docker Compose | `docker-compose.override.yml` 或 `.env` | 两者都已 gitignore，详见 README「密钥配置」 |
+| systemd 二进制部署 | `/opt/aldux-proxy/configs/*.yaml` | `deploy/install.sh` 从 `*.example.yaml` 生成，**已存在则不覆盖** |
+| 临时调试 | 环境变量 | 见 4.1.2 / 4.1.5 / 4.2.2 的表 |
 
-#### 4.3.2 客户端环境变量
-
-| 变量名 | 默认值 | 说明 |
-|--------|--------|------|
-| `ALDUX_SERVER` | `localhost:443` | 服务端地址（格式：host:port） |
-| `ALDUX_WS_PATH` | `/ws` | WebSocket 路径 |
-| `ALDUX_SOCKS_ADDR` | `:1080` | SOCKS5 监听地址 |
-| `ALDUX_HTTP_ADDR` | `:8080` | HTTP 代理监听地址 |
-| `ALDUX_USERNAME` | - | 认证用户名 |
-| `ALDUX_PASSWORD` | - | 认证密码 |
-| `ALDUX_TLS_CERT_FILE` | - | 自定义 CA 证书文件 |
-| `ALDUX_TLS_FINGERPRINT` | `chrome_120` | TLS 指纹类型 |
-| `ALDUX_TLS_SNI` | - | 自定义 SNI 名称（留空则自动从服务端地址提取） |
-| `ALDUX_LOG_LEVEL` | `info` | 日志级别 |
-
-#### 4.3.3 在 Linux 上设置环境变量
-
-##### 临时生效（当前会话）
+生成随机 JWT 密钥：
 
 ```bash
-# 设置单个变量
-export ALDUX_SERVER="your-server.com:443"
-export ALDUX_USERNAME="aldux"
-export ALDUX_PASSWORD="your-password"
-
-# 启动服务端
-./aldux-proxy-server
-
-# 启动客户端
-./aldux-proxy-client
+openssl rand -base64 48
 ```
 
-##### 永久生效（所有会话）
+修改配置后重启服务：
 
 ```bash
-# 编辑 bash 配置文件
-nano ~/.bashrc
+# systemd
+sudo systemctl restart aldux-manager aldux-node
 
-# 添加以下内容
-export ALDUX_SERVER="your-server.com:443"
-export ALDUX_USERNAME="aldux"
-export ALDUX_PASSWORD="your-password"
-export ALDUX_LOG_LEVEL="debug"
-
-# 使配置生效
-source ~/.bashrc
+# Docker Compose
+docker-compose up -d
 ```
-
-##### 系统级配置（所有用户）
-
-```bash
-# 编辑系统环境变量文件
-sudo nano /etc/profile.d/aldux-proxy.sh
-
-# 添加以下内容
-export ALDUX_SERVER="your-server.com:443"
-export ALDUX_USERNAME="aldux"
-export ALDUX_PASSWORD="your-password"
-
-# 赋予执行权限
-sudo chmod +x /etc/profile.d/aldux-proxy.sh
-
-# 使配置生效（需要重新登录）
-```
-
-#### 4.3.4 在 Windows 上设置环境变量
-
-##### 方法一：PowerShell 临时设置（当前会话）
-
-```powershell
-# 设置环境变量
-$env:ALDUX_SERVER = "your-server.com:443"
-$env:ALDUX_USERNAME = "aldux"
-$env:ALDUX_PASSWORD = "your-password"
-$env:ALDUX_LOG_LEVEL = "debug"
-
-# 启动客户端
-.\aldux-proxy-client.exe
-```
-
-##### 方法二：PowerShell 永久设置（用户级别）
-
-```powershell
-# 设置用户级环境变量（永久生效）
-[Environment]::SetEnvironmentVariable("ALDUX_SERVER", "your-server.com:443", "User")
-[Environment]::SetEnvironmentVariable("ALDUX_USERNAME", "aldux", "User")
-[Environment]::SetEnvironmentVariable("ALDUX_PASSWORD", "your-password", "User")
-[Environment]::SetEnvironmentVariable("ALDUX_LOG_LEVEL", "debug", "User")
-
-# 需要重启 PowerShell 才能生效
-```
-
-##### 方法三：图形界面设置（Windows 10/11）
-
-1. **打开系统属性**：
-   - 按 `Win + R`，输入 `sysdm.cpl`，回车
-   - 或：设置 → 系统 → 关于 → 高级系统设置
-
-2. **进入环境变量**：
-   - 点击「高级」选项卡
-   - 点击「环境变量」按钮
-
-3. **添加用户变量**：
-   - 在「用户变量」区域，点击「新建」
-   - 变量名：`ALDUX_SERVER`
-   - 变量值：`your-server.com:443`
-   - 点击「确定」
-
-4. **添加更多变量**：
-   - `ALDUX_USERNAME` = `aldux`
-   - `ALDUX_PASSWORD` = `your-password`
-   - `ALDUX_LOG_LEVEL` = `debug`
-
-5. **应用更改**：
-   - 点击「确定」关闭所有窗口
-   - 重启终端/程序使更改生效
-
-#### 4.3.5 优先级说明
-
-配置来源的优先级从高到低：
-
-1. **命令行参数**（最高优先级）
-2. **配置文件**（`-config` 参数指定）
-3. **环境变量**
-4. **默认值**（最低优先级）
-
-示例：
-```powershell
-# 命令行参数 > 环境变量
-$env:ALDUX_SERVER = "default-server.com:443"
-.\aldux-proxy-client.exe -server "override-server.com:443"
-# 实际使用: override-server.com:443
-```
-
-#### 4.3.6 使用环境变量启动示例
-
-##### Linux 服务端
-
-```bash
-# 设置环境变量
-export ALDUX_SERVER_LISTEN=":443"
-export ALDUX_WS_PATH="/ws"
-export ALDUX_ADMIN_LISTEN=":9090"
-export ALDUX_CERT_FILE="/opt/aldux-proxy/certs/server.crt"
-export ALDUX_KEY_FILE="/opt/aldux-proxy/certs/server.key"
-export ALDUX_LOG_LEVEL="info"
-
-# 启动服务（无需命令行参数）
-./aldux-proxy-server
-```
-
-##### Windows 客户端
-
-```powershell
-# 设置环境变量
-$env:ALDUX_SERVER = "your-server.com:443"
-$env:ALDUX_WS_PATH = "/ws"
-$env:ALDUX_SOCKS_ADDR = ":1080"
-$env:ALDUX_HTTP_ADDR = ":8080"
-$env:ALDUX_USERNAME = "aldux"
-$env:ALDUX_PASSWORD = "your-password"
-$env:ALDUX_LOG_LEVEL = "debug"
-
-# 启动客户端（无需命令行参数）
-.\aldux-proxy-client.exe
-```
-
----
-
 ## 5. 功能模块详解
 
 ### 5.1 加密隧道 (pkg/tunnel)
@@ -1050,7 +969,7 @@ if !CheckRateLimit(remoteIP) {
 
 ```bash
 # 访问健康检查
-curl http://your-server.com:9090/health
+curl http://your-server.com:8090/api/health
 
 # 响应示例
 {"status":"healthy","timestamp":"2024-01-01T12:00:00Z"}
@@ -1060,7 +979,9 @@ curl http://your-server.com:9090/health
 
 ```bash
 # 访问连接统计
-curl http://your-server.com:9090/stats
+# 仪表盘统计需要登录后的 Bearer token
+curl -H "Authorization: Bearer <token>" \
+     http://your-server.com:8090/api/v1/dashboard/stats
 
 # 响应示例
 {
@@ -1227,7 +1148,7 @@ obfuscation:
 
 ### 5.16 Web 管理面板 (web-admin)
 
-访问地址: `http://127.0.0.1:9090`
+访问地址: `http://127.0.0.1:8090`（即 manager 的 HTTP 端口）
 
 默认管理员账号: `admin` / `<默认密码>`
 
@@ -1479,116 +1400,162 @@ log.TargetHMAC = HashTarget("google.com:443")
 #### 8.2.1 Dockerfile (服务端)
 
 ```dockerfile
-FROM golang:1.21-alpine AS builder
+# docker/Dockerfile.node（仓库已提供）
+FROM golang:1.25-alpine AS builder
 WORKDIR /app
+RUN apk add --no-cache git ca-certificates tzdata
+COPY go.mod go.sum ./
+RUN go mod download
 COPY . .
-RUN go build -o server ./node/cmd
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /tmp/node ./node/cmd
 
 FROM alpine:latest
-RUN apk add --no-cache ca-certificates
-COPY --from=builder /app/server /usr/local/bin/
-EXPOSE 443 9090
-CMD ["server", "-listen", ":443", "-admin", ":9090"]
+RUN apk add --no-cache ca-certificates tzdata
+WORKDIR /app
+COPY --from=builder /tmp/node /usr/local/bin/
+COPY configs/node.example.yaml /app/configs/node.yaml
+RUN mkdir -p /app/logs /app/certs
+EXPOSE 8443
+CMD ["node", "--config", "/app/configs/node.yaml"]
 ```
+
+`docker/Dockerfile.manager` 结构相同，额外会构建 `web-admin` 前端并产出 `initdb`，
+对外端口是 `8090`（HTTP API / 管理面板）与 `50051`（gRPC）。
 
 #### 8.2.2 docker-compose.yml
 
+仓库根的 `docker-compose.yml` 已经是完整可用的版本，这里只摘录要点：
+
 ```yaml
-version: '3.8'
-
 services:
-  aldux-server:
-    build: .
-    ports:
-      - "443:443"
-      - "9090:9090"
-    volumes:
-      - ./certs:/certs:ro
+  manager:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.manager
+    container_name: aldux-manager
     environment:
-      - ALDUX_LOG_LEVEL=info
-    restart: unless-stopped
+      # 真实密钥通过 docker-compose.override.yml 或 .env 提供，不要写在这里
+      - DB_DSN=aldux:${DB_PASSWORD:-CHANGE_ME}@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-CHANGE_ME}
+      - JWT_SECRET=${JWT_SECRET:-CHANGE_ME}
+    ports:
+      - "8090:8090"      # HTTP API / 管理面板
+      - "50051:50051"    # gRPC，供 node 连接
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/api/health"]
 
-  aldux-client:
-    image: aldux-client:latest
-    ports:
-      - "1080:1080"
-      - "8080:8080"
-    environment:
-      - ALDUX_SERVER=aldux-server:443
-      - ALDUX_LOG_LEVEL=info
+  node:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.node
+    container_name: aldux-node
     depends_on:
-      - aldux-server
-    restart: unless-stopped
+      manager:
+        condition: service_healthy
+    environment:
+      - NODE_ID=${NODE_ID:-node-001}
+      - MANAGER_ADDRESS=${MANAGER_ADDRESS:-manager:50051}
+      - PUBLIC_ADDRESS=${PUBLIC_ADDRESS:-www.aldus.cn}
+    ports:
+      - "8443:8443"      # 客户端实际连接的代理端口
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 ```
+
+注意：`ALDUX_SERVER`、`ALDUX_LOG_LEVEL` 这类环境变量**并不存在**，
+请改用第 4 章列出的 `NODE_*` / `MANAGER_*` / `DB_DSN` / `JWT_SECRET` 等变量。
 
 ### 8.3 systemd 服务 (Linux)
 
 **systemd 服务文件**
 
+仓库已提供两个 unit，直接使用即可：
+
+| 仓库文件 | 安装为 |
+|----------|--------|
+| `deploy/aldux-manager.service` | `/etc/systemd/system/aldux-manager.service` |
+| `deploy/aldux-node.service` | `/etc/systemd/system/aldux-node.service` |
+
 ```ini
+# deploy/aldux-manager.service
 [Unit]
-Description=Aldux-Proxy Server
-After=network.target
+Description=Aldux Proxy Manager
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/aldux-proxy-server -listen :443 -admin :9090 -cert /app/certs/server.crt -key /app/certs/server.key
-Restart=on-failure
-RestartSec=5s
+User=root
+Group=root
+WorkingDirectory=/opt/aldux-proxy
+ExecStart=/opt/aldux-proxy/bin/manager --config /opt/aldux-proxy/configs/manager.yaml
+Restart=always
+RestartSec=5
 LimitNOFILE=65536
-WorkingDirectory=/app
+StandardOutput=append:/opt/aldux-proxy/logs/manager.log
+StandardError=append:/opt/aldux-proxy/logs/manager-error.log
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-**安装步骤（CentOS 7 / Ubuntu / Debian 通用）**
+`aldux-node.service` 结构相同，只是 `ExecStart` 指向 `bin/node` 与 `configs/node.yaml`，
+且 `After` 里额外带上 `aldux-manager.service` 以保证启动顺序。
+
+**安装步骤（推荐：用脚本）**
 
 ```bash
-# 1. 上传并安装二进制文件
-sudo cp aldux-proxy-server /usr/local/bin/
-sudo chmod +x /usr/local/bin/aldux-proxy-server
+# 1. 先在仓库根构建 Linux 产物
+./scripts/build.sh linux          # 产出 dist/manager dist/node dist/initdb
 
-# 2. 创建服务文件
-sudo tee /etc/systemd/system/aldux-proxy.service << 'EOF'
-[Unit]
-Description=Aldux-Proxy Server
-After=network.target
+# 2. 一键安装：放二进制、生成配置、装 unit 并启动
+sudo ./deploy/install.sh
 
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/aldux-proxy-server -listen :443 -admin :9090 -cert /app/certs/server.crt -key /app/certs/server.key
-Restart=on-failure
-RestartSec=5s
-LimitNOFILE=65536
-WorkingDirectory=/app
+# 只想安装、先不启动
+sudo ./deploy/install.sh --no-start
+```
 
-[Install]
-WantedBy=multi-user.target
-EOF
+`install.sh` 会把 `configs/*.example.yaml` 复制成正式配置（**已存在则绝不覆盖**），
+并列出仍需填写的占位符。MySQL / Redis / JWT 的真实值请填在
+`/opt/aldux-proxy/configs/*.yaml` 里，不要写回仓库。
+
+**手工安装（CentOS 7 / Ubuntu / Debian 通用）**
+
+```bash
+# 1. 安装二进制
+sudo install -m 0755 dist/manager dist/node dist/initdb /opt/aldux-proxy/bin/
+
+# 2. 安装 unit
+sudo cp deploy/aldux-manager.service deploy/aldux-node.service /etc/systemd/system/
 
 # 3. 重新加载 systemd
 sudo systemctl daemon-reload
 
 # 4. 启用开机自启
-sudo systemctl enable aldux-proxy
+sudo systemctl enable aldux-manager aldux-node
 
-# 5. 启动服务
-sudo systemctl start aldux-proxy
+# 5. 启动（先 manager，后 node）
+sudo systemctl start aldux-manager
+sudo systemctl start aldux-node
 
 # 6. 查看状态
-sudo systemctl status aldux-proxy
+sudo systemctl status aldux-manager aldux-node
 
 # 7. 查看日志
-sudo journalctl -u aldux-proxy -f
+sudo journalctl -u aldux-manager -f
+sudo journalctl -u aldux-node -f
+
+# 8. 健康检查
+curl -fsS http://127.0.0.1:8090/api/health
 ```
 
 **CentOS 7 防火墙配置**
 
 ```bash
 # 开放端口
-sudo firewall-cmd --permanent --add-port=443/tcp
-sudo firewall-cmd --permanent --add-port=9090/tcp
+sudo firewall-cmd --permanent --add-port=8090/tcp   # manager HTTP API
+sudo firewall-cmd --permanent --add-port=8443/tcp   # node 对外服务
+sudo firewall-cmd --permanent --add-port=50051/tcp  # manager gRPC（仅 node 跨机时才需对外开放）
 sudo firewall-cmd --reload
 
 # 验证端口已开放
@@ -1647,10 +1614,10 @@ openssl req -x509 -newkey ec:<(openssl ecparam -name prime256v1) `
 
 ```bash
 # Linux
-./aldux-proxy-server -listen :443 -cert certs/server.crt -key certs/server.key
+./node --config configs/node.yaml    # TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置，不在命令行
 
 # Windows
-.\aldux-proxy-server.exe -listen :443 -cert certs/server.crt -key certs/server.key
+.\node.exe --config configs\node.yaml
 ```
 
 ---
@@ -1683,7 +1650,7 @@ sudo cp /etc/letsencrypt/live/your-server.com/privkey.pem certs/server.key
 sudo chown $USER:$USER certs/*
 
 # 5. 使用 Let's Encrypt 证书启动
-./aldux-proxy-server -listen :443 -cert certs/server.crt -key certs/server.key
+./node --config configs/node.yaml    # TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置，不在命令行
 
 # 6. 自动续期
 sudo certbot renew --dry-run  # 测试续期
@@ -1726,7 +1693,7 @@ EOF
 sudo systemctl enable --now caddy
 
 # 4. 启动 Aldux-Proxy 在 8443 端口
-./aldux-proxy-server -listen :8443
+./node --config configs/node.yaml    # listen_address 在 node.yaml 里配成 :8443
 ```
 
 ---
@@ -1757,7 +1724,7 @@ sudo cp certs/server.crt /usr/local/share/ca-certificates/aldux-proxy.crt
 sudo update-ca-certificates
 
 # 或者客户端启动时禁用证书验证（仅用于测试）
-./aldux-proxy-client -server your-server.com:443 -insecure-skip-verify
+./client -manager https://your-server.com -tls-skip-verify
 ```
 
 **Windows 客户端**
@@ -1767,7 +1734,7 @@ sudo update-ca-certificates
 certutil -addstore "Root" certs/server.crt
 
 # 或者客户端启动时禁用证书验证（仅用于测试）
-.\aldux-proxy-client.exe -server your-server.com:443 -insecure-skip-verify
+.\client.exe -manager https://your-server.com -tls-skip-verify
 ```
 
 ### 8.5 负载均衡部署
@@ -1901,7 +1868,8 @@ chmod 600 /opt/aldux-proxy/certs/server.key
 
 # 3. 启用防火墙
 ufw allow 443/tcp
-ufw allow 9090/tcp
+ufw allow 8090/tcp   # manager HTTP API / 管理面板
+ufw allow 8443/tcp   # node 代理服务
 ufw enable
 
 # 4. 禁用 SSH 密码登录（可选）
@@ -1971,7 +1939,7 @@ curl -v \
 
 ```bash
 # 启用调试日志
-./aldux-proxy-server.exe -log-level debug
+# logging.level 在配置文件里设为 debug，然后重启服务
 
 # 查看实时日志
 tail -f /var/log/aldux-proxy.log
