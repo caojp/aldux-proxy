@@ -1,0 +1,188 @@
+package main
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func isConnectedNow() bool {
+	clientMutex.Lock()
+	defer clientMutex.Unlock()
+	return isConnected
+}
+
+func TestIsSOCKS5(t *testing.T) {
+	cases := []struct {
+		proxyType string
+		want      bool
+	}{
+		{"socks5", true},
+		{"SOCKS5", true},
+		{"Socks5", true},
+		{"http", false},
+		{"", false},
+	}
+
+	for _, tc := range cases {
+		if got := isSOCKS5(tc.proxyType); got != tc.want {
+			t.Errorf("isSOCKS5(%q) = %v, want %v", tc.proxyType, got, tc.want)
+		}
+	}
+}
+
+func TestHealthProbeTarget(t *testing.T) {
+	cases := []struct {
+		managerURL string
+		want       string
+	}{
+		{"", ""},
+		{"https://www.aldus.cn:8443", "https://www.aldus.cn:8443/api/health"},
+		{"https://www.aldus.cn:8443/", "https://www.aldus.cn:8443/api/health"},
+		{"https://www.aldus.cn:8443///", "https://www.aldus.cn:8443/api/health"},
+	}
+
+	for _, tc := range cases {
+		if got := healthProbeTarget(tc.managerURL); got != tc.want {
+			t.Errorf("healthProbeTarget(%q) = %q, want %q", tc.managerURL, got, tc.want)
+		}
+	}
+}
+
+// ============================================================================
+// processOrPortFailure —— 纯判定逻辑，不发任何网络请求（端口探测除外）
+// ============================================================================
+
+func TestProcessOrPortFailureDetectsMissingProcess(t *testing.T) {
+	if got := processOrPortFailure(connSnapshot{proxyType: "http"}); got != "本地代理进程已退出" {
+		t.Fatalf("got %q, want the process-exited reason", got)
+	}
+}
+
+func TestProcessOrPortFailureDetectsExitedProcess(t *testing.T) {
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("failed to run `true`: %v", err)
+	}
+	// Run() 之后 ProcessState 已就绪，Exited() 为 true。
+
+	got := processOrPortFailure(connSnapshot{cmd: cmd, proxyType: "http", httpPort: 0})
+	if got != "本地代理进程已退出" {
+		t.Fatalf("got %q, want the process-exited reason", got)
+	}
+}
+
+func TestProcessOrPortFailureDetectsStoppedListener(t *testing.T) {
+	cmd := startIdleProcess(t)
+	port := freePort(t) // 刚释放 → 没有监听者
+
+	t.Run("http proxy checks the HTTP port", func(t *testing.T) {
+		got := processOrPortFailure(connSnapshot{cmd: cmd, proxyType: "http", httpPort: port})
+		if !strings.Contains(got, "HTTP 端口") {
+			t.Fatalf("got %q, want it to mention the HTTP port", got)
+		}
+	})
+
+	t.Run("socks5 proxy checks the SOCKS port", func(t *testing.T) {
+		got := processOrPortFailure(connSnapshot{cmd: cmd, proxyType: "socks5", socksPort: port})
+		if !strings.Contains(got, "SOCKS5 端口") {
+			t.Fatalf("got %q, want it to mention the SOCKS5 port", got)
+		}
+	})
+}
+
+func TestProcessOrPortFailurePassesWhenListenerIsUp(t *testing.T) {
+	cmd := startIdleProcess(t)
+	port, l := busyPort(t)
+	defer l.Close()
+
+	if got := processOrPortFailure(connSnapshot{cmd: cmd, proxyType: "http", httpPort: port}); got != "" {
+		t.Fatalf("got %q, want no failure", got)
+	}
+	if got := processOrPortFailure(connSnapshot{cmd: cmd, proxyType: "socks5", socksPort: port}); got != "" {
+		t.Fatalf("got %q, want no failure", got)
+	}
+}
+
+// ============================================================================
+// healthState 状态机
+// ============================================================================
+
+func TestHealthStateResetsCountersWhenDisconnected(t *testing.T) {
+	globals := saveConnGlobals()
+	defer globals.restore()
+
+	setConnected(false, "")
+
+	state := &healthState{portFailures: 5, probeFailures: 5}
+	state.tick()
+
+	if state.ticks != 1 {
+		t.Errorf("ticks = %d, want 1", state.ticks)
+	}
+	if state.portFailures != 0 || state.probeFailures != 0 {
+		t.Errorf("counters = (%d, %d), want (0, 0)", state.portFailures, state.probeFailures)
+	}
+}
+
+// 回归：进程已退出但 isConnected 仍为 true 时（休眠/被 kill 后 UI 仍显示已连接），
+// 必须连续 2 次巡检后才判定断开——避免单次抖动误报。
+func TestHealthStateMarksDisconnectedAfterTwoConsecutiveFailures(t *testing.T) {
+	globals := saveConnGlobals()
+	defer globals.restore()
+
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("failed to run `true`: %v", err)
+	}
+
+	clientMutex.Lock()
+	isConnected = true
+	currentServer = "us-east-1"
+	clientCmd = cmd
+	currentSocksPort = 0
+	currentHttpPort = 0
+	currentProxyType = "http"
+	currentManagerURL = "" // 关掉穿透探测，只考察进程/端口判定
+	lastDisconnectReason = ""
+	clientMutex.Unlock()
+
+	state := &healthState{}
+
+	state.tick()
+	if !isConnectedNow() {
+		t.Fatal("a single failed tick must not flip the connection to disconnected")
+	}
+	if state.portFailures != 1 {
+		t.Errorf("portFailures = %d after one tick, want 1", state.portFailures)
+	}
+
+	state.tick()
+	if isConnectedNow() {
+		t.Fatal("two consecutive failed ticks must mark the connection as disconnected")
+	}
+
+	clientMutex.Lock()
+	reason := lastDisconnectReason
+	clientMutex.Unlock()
+	if reason == "" {
+		t.Error("lastDisconnectReason is empty, want an explanation for the UI")
+	}
+}
+
+// startIdleProcess 启动一个存活若干秒的空转进程，供"进程活着"的用例使用。
+func startIdleProcess(t *testing.T) *exec.Cmd {
+	t.Helper()
+
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start an idle process on this platform: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	})
+	return cmd
+}
