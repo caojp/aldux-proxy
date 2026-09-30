@@ -31,7 +31,8 @@ echo.
 
 echo [INFO] Building Manager Server...
 cd /d "%~dp0.."
-go build -o manager-server.exe ./manager/cmd/main.go
+if not exist dist mkdir dist
+go build -o dist\manager.exe ./manager/cmd
 if %errorlevel% neq 0 (
     echo %RED%[FAIL] Manager Server build failed%NC%
     set /a TEST_FAILED+=1
@@ -42,7 +43,7 @@ if %errorlevel% neq 0 (
 echo.
 
 echo [INFO] Building Node Server...
-go build -o node-server.exe ./node/cmd/main.go
+go build -o dist\node.exe ./node/cmd
 if %errorlevel% neq 0 (
     echo %RED%[FAIL] Node Server build failed%NC%
     set /a TEST_FAILED+=1
@@ -53,7 +54,7 @@ if %errorlevel% neq 0 (
 echo.
 
 echo [INFO] Building Proxy Client...
-go build -o aldux-proxy-client.exe ./client/cmd/cli/main.go
+go build -o dist\client.exe ./client/cmd/cli
 if %errorlevel% neq 0 (
     echo %RED%[FAIL] Proxy Client build failed%NC%
     set /a TEST_FAILED+=1
@@ -64,7 +65,7 @@ if %errorlevel% neq 0 (
 echo.
 
 echo [INFO] Building Desktop Backend...
-go build -o desktop-backend.exe ./desktop/go-backend/main.go
+go build -o dist\dist\desktop-backend.exe ./desktop/go-backend
 if %errorlevel% neq 0 (
     echo %RED%[FAIL] Desktop Backend build failed%NC%
     set /a TEST_FAILED+=1
@@ -111,35 +112,35 @@ echo Step 3: Binary Files Check
 echo ========================================
 echo.
 
-if exist manager-server.exe (
-    echo %GREEN%[OK] manager-server.exe exists%NC%
-    for %%I in (manager-server.exe) do echo        Size: %%~zI bytes
+if exist dist\manager.exe (
+    echo %GREEN%[OK] dist\manager.exe exists%NC%
+    for %%I in (dist\manager.exe) do echo        Size: %%~zI bytes
 ) else (
-    echo %RED%[MISSING] manager-server.exe not found%NC%
+    echo %RED%[MISSING] dist\manager.exe not found%NC%
 )
 echo.
 
-if exist node-server.exe (
-    echo %GREEN%[OK] node-server.exe exists%NC%
-    for %%I in (node-server.exe) do echo        Size: %%~zI bytes
+if exist dist\node.exe (
+    echo %GREEN%[OK] dist\node.exe exists%NC%
+    for %%I in (dist\node.exe) do echo        Size: %%~zI bytes
 ) else (
-    echo %RED%[MISSING] node-server.exe not found%NC%
+    echo %RED%[MISSING] dist\node.exe not found%NC%
 )
 echo.
 
-if exist aldux-proxy-client.exe (
-    echo %GREEN%[OK] aldux-proxy-client.exe exists%NC%
-    for %%I in (aldux-proxy-client.exe) do echo        Size: %%~zI bytes
+if exist dist\client.exe (
+    echo %GREEN%[OK] dist\client.exe exists%NC%
+    for %%I in (dist\client.exe) do echo        Size: %%~zI bytes
 ) else (
-    echo %RED%[MISSING] aldux-proxy-client.exe not found%NC%
+    echo %RED%[MISSING] dist\client.exe not found%NC%
 )
 echo.
 
-if exist desktop-backend.exe (
-    echo %GREEN%[OK] desktop-backend.exe exists%NC%
-    for %%I in (desktop-backend.exe) do echo        Size: %%~zI bytes
+if exist dist\desktop-backend.exe (
+    echo %GREEN%[OK] dist\desktop-backend.exe exists%NC%
+    for %%I in (dist\desktop-backend.exe) do echo        Size: %%~zI bytes
 ) else (
-    echo %RED%[MISSING] desktop-backend.exe not found%NC%
+    echo %RED%[MISSING] dist\desktop-backend.exe not found%NC%
 )
 echo.
 
@@ -168,7 +169,7 @@ echo Next steps for full E2E testing:
 echo 1. Start MySQL database and run init_db.sql
 echo 2. Run: start-manager.bat
 echo 3. Run: start-node.bat
-echo 4. Start desktop-backend.exe
+echo 4. Start dist\desktop-backend.exe
 echo 5. Test the desktop client UI
 echo.
 

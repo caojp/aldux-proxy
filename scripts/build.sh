@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Aldux Proxy —— 服务端三件套的构建脚本
+# Aldux Proxy —— 服务端四件套的构建脚本
 #
 # 用法:
 #   ./scripts/build.sh            # 构建当前平台
@@ -8,12 +8,18 @@
 #   ./scripts/build.sh darwin     # 交叉编译 darwin/arm64
 #   ./scripts/build.sh --help
 #
-# 产出:
-#   dist/aldux-proxy-backend      # Manager（管理面 + Web 控制台）
-#   dist/aldux-proxy-node         # Node（代理节点）
-#   dist/aldux-proxy-client       # Client CLI
+# 产出（目录名与 README 的部署/升级章节保持一致）:
+#   dist/manager   # Manager（管理面 API + gRPC + 内嵌 Web 控制台）
+#   dist/node      # Node（代理节点）
+#   dist/client    # Client CLI
+#   dist/initdb    # 数据库初始化工具（首次部署用；升级不需要）
 #
-# 注意：桌面端的打包不在这里，见 desktop/scripts/build.sh。
+# 注意：
+#   - 桌面端的打包不在这里，见 desktop/scripts/build.sh。桌面端另行产出
+#     aldux-proxy-backend / aldux-proxy-client 两个名字不同的二进制，
+#     与本脚本无关，改名互不影响。
+#   - 服务器上的 systemd unit 若按 README 写成 /opt/aldux-proxy/bin/manager
+#     与 .../bin/node，则本脚本产物可直接对号入座。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,6 +35,9 @@ usage() {
   win       交叉编译 windows/amd64
   darwin    交叉编译 darwin/arm64
   -h|--help 显示本帮助
+
+产出:
+  dist/manager  dist/node  dist/client  dist/initdb
 
 示例:
   ./scripts/build.sh
@@ -74,12 +83,14 @@ echo ""
 
 mkdir -p dist
 
-# 清理上一轮的产物，避免不同目标的二进制混在 dist/ 里
-rm -f dist/aldux-proxy-backend dist/aldux-proxy-backend.exe
-rm -f dist/aldux-proxy-node    dist/aldux-proxy-node.exe
-rm -f dist/aldux-proxy-client  dist/aldux-proxy-client.exe
+# 清理上一轮的产物，避免不同目标/不同历史命名的二进制混在 dist/ 里
+# （aldux-proxy-backend / -node / -server 是历史命名，一并清掉避免误用）
+for stale in \
+  manager node client initdb \
+  aldux-proxy-backend aldux-proxy-node aldux-proxy-client aldux-proxy-server; do
+  rm -f "dist/${stale}" "dist/${stale}.exe"
+done
 
-# 与 scripts/build.bat 保持一致的三件套
 build_one() {
   local name="$1" pkg="$2"
   local out="dist/${name}${EXT}"
@@ -93,9 +104,10 @@ build_one() {
 }
 
 echo "[1/2] 构建二进制..."
-build_one aldux-proxy-backend ./manager/cmd
-build_one aldux-proxy-node    ./node/cmd
-build_one aldux-proxy-client  ./client/cmd/cli
+build_one manager ./manager/cmd
+build_one node    ./node/cmd
+build_one client  ./client/cmd/cli
+build_one initdb  ./manager/cmd/initdb
 
 echo ""
 echo "[2/2] 完成"
