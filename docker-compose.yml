@@ -6,12 +6,19 @@ services:
     container_name: aldux-manager
     restart: unless-stopped
     environment:
-      - DB_DSN=aldux:<DB_PASSWORD>@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
-      - REDIS_HOST=host.docker.internal
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=<REDIS_PASSWORD>
-      - REDIS_DB=0
-      - JWT_SECRET=your-very-long-secure-secret-key-at-least-32-characters
+      # 真实密钥不要写在本文件里：它受版本控制，git pull 会覆盖你的改动。
+      # 两种方式提供真实值（任选其一），本文件都无需修改：
+      #   1) 复制 docker-compose.override.yml.example 为 docker-compose.override.yml 并填写
+      #   2) 创建 .env 提供 DB_PASSWORD / REDIS_PASSWORD / JWT_SECRET
+      # 两个文件都已在 .gitignore 中。
+      - DB_DSN=aldux:${DB_PASSWORD:-CHANGE_ME}@tcp(host.docker.internal:3306)/aldux_proxy?charset=utf8mb4&parseTime=True&loc=Local
+      - REDIS_HOST=${REDIS_HOST:-host.docker.internal}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-CHANGE_ME}
+      - REDIS_DB=${REDIS_DB:-0}
+      # 占位符故意用短值：未配置时 manager 会因 JWT 密钥不足 32 位直接启动失败，
+      # 宁可启不来，也不要带着弱密钥静默上线。
+      - JWT_SECRET=${JWT_SECRET:-CHANGE_ME}
     volumes:
       - ./configs:/app/configs
       - ./certs:/app/certs
@@ -40,10 +47,11 @@ services:
       manager:
         condition: service_healthy
     environment:
-      - NODE_ID=node-001
-      - NODE_NAME=Default Node
-      - MANAGER_ADDRESS=manager:50051
-      - PUBLIC_ADDRESS=www.aldus.cn
+      # 站点专属参数同样建议放进 docker-compose.override.yml
+      - NODE_ID=${NODE_ID:-node-001}
+      - NODE_NAME=${NODE_NAME:-Default Node}
+      - MANAGER_ADDRESS=${MANAGER_ADDRESS:-manager:50051}
+      - PUBLIC_ADDRESS=${PUBLIC_ADDRESS:-www.aldus.cn}
     volumes:
       - ./configs:/app/configs
       - ./certs:/app/certs
