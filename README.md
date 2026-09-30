@@ -492,9 +492,13 @@ grpc:
   ca_file: "/opt/aldux-proxy/certs/ca.crt"
   skip_verify: false
 
+# 注意：下面这段 tls.* 目前是**死配置** —— node 并不读取它。
+# 对外服务（8443 / WebSocket）的证书路径由代码硬编码（resolveCertPaths）：
+#   优先 ../../certs/server.crt，否则回退到工作目录下的 certs/server.crt + certs/server.key。
+# 证书缺失时 node 会降级为 HTTP（日志出现 "Failed to load TLS certificate, using HTTP"）。
 tls:
-  cert_file: "/opt/aldux-proxy/certs/ws.crt"
-  key_file: "/opt/aldux-proxy/certs/ws.key"
+  cert_file: ""
+  key_file: ""
 
 logging:
   level: "info"
@@ -1103,9 +1107,13 @@ grpc:
   ca_file: "/opt/aldux-proxy/certs/ca.crt"
   skip_verify: false
 
+# 注意：下面这段 tls.* 目前是**死配置** —— node 并不读取它。
+# 对外服务（8443 / WebSocket）的证书路径由代码硬编码（resolveCertPaths）：
+#   优先 ../../certs/server.crt，否则回退到工作目录下的 certs/server.crt + certs/server.key。
+# 证书缺失时 node 会降级为 HTTP（日志出现 "Failed to load TLS certificate, using HTTP"）。
 tls:
-  cert_file: "/opt/aldux-proxy/certs/server.crt"
-  key_file: "/opt/aldux-proxy/certs/server.key"
+  cert_file: ""
+  key_file: ""
 
 logging:
   level: "info"

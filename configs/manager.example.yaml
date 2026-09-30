@@ -16,10 +16,12 @@ jwt:
   secret: "your-very-long-secure-secret-key-at-least-32-characters"
   expire_hours: 24
 
+# cert_file 与 key_file 同时非空才启用 TLS；留空走明文。
+# 这三个值无法用环境变量清空（空值不覆盖），要关闭 TLS 需直接改本文件。
 grpc:
-  cert_file: "/path/to/server.crt"
-  key_file: "/path/to/server.key"
-  ca_file: "/path/to/ca.crt"
+  cert_file: ""
+  key_file: ""
+  ca_file: ""
 
 security:
   login_attempts:

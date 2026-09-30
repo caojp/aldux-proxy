@@ -13,10 +13,13 @@ node:
     - "https://yourdomain.com"
     - "http://localhost:8080"
 
+# 与 manager 保持一致：cert_file、ca_file 都留空且 skip_verify=false → 明文。
+# 三者任一非空（或 skip_verify=true）都会切到 TLS，必须与 manager 侧配置对得上，
+# 否则会出现 node 连不上 manager 的 "context deadline exceeded"。
 grpc:
-  cert_file: "/path/to/client.crt"
-  key_file: "/path/to/client.key"
-  ca_file: "/path/to/ca.crt"
+  cert_file: ""
+  key_file: ""
+  ca_file: ""
   skip_verify: false
 
 tls:

@@ -15,10 +15,16 @@ jwt:
   secret: "change-this-secret-in-production-please"
   expire_hours: 24
 
+# gRPC（manager ↔ node）。
+# cert_file 与 key_file **同时非空**才启用 TLS；留空则走明文。
+# 明文适用于 manager 与 node 同机/同一 Docker 网络、且 50051 不对外暴露的场景。
+#
+# 注意：这三个值**无法用环境变量清空** —— 环境变量为空时不会覆盖配置文件
+# （见 pkg/config/env.go 的 EnvString）。要关闭 TLS 必须直接改本文件。
 grpc:
-  cert_file: "/etc/aldux-proxy/grpc/server.crt"
-  key_file: "/etc/aldux-proxy/grpc/server.key"
-  ca_file: "/etc/aldux-proxy/grpc/ca.crt"
+  cert_file: ""
+  key_file: ""
+  ca_file: ""
 
 security:
   login_attempts:

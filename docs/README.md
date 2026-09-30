@@ -402,7 +402,7 @@ nohup ./node --config configs/node.yaml > /var/log/aldux-proxy.log 2>&1 &
   --manager 127.0.0.1:50051
 
 # 说明：node 没有 -cert / -key / -admin / -log-level 参数。
-#       TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置；
+#       对外 TLS 证书读工作目录下的 certs/server.crt + certs/server.key；
 #       日志级别在 logging.level 配置；
 #       管理面板就是 manager 的 HTTP 端口（默认 8090）。
 ```
@@ -670,9 +670,13 @@ grpc:
   ca_file: "/path/to/ca.crt"
   skip_verify: false
 
+# 注意：下面这段 tls.* 目前是**死配置** —— node 并不读取它。
+# 对外服务（8443 / WebSocket）的证书路径由代码硬编码（resolveCertPaths）：
+#   优先 ../../certs/server.crt，否则回退到工作目录下的 certs/server.crt + certs/server.key。
+# 证书缺失时 node 会降级为 HTTP（日志出现 "Failed to load TLS certificate, using HTTP"）。
 tls:
-  cert_file: "/path/to/server.crt"
-  key_file: "/path/to/server.key"
+  cert_file: ""
+  key_file: ""
 
 logging:
   level: "info"
@@ -1614,7 +1618,7 @@ openssl req -x509 -newkey ec:<(openssl ecparam -name prime256v1) `
 
 ```bash
 # Linux
-./node --config configs/node.yaml    # TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置，不在命令行
+./node --config configs/node.yaml    # 对外 TLS 证书读工作目录下的 certs/server.crt + certs/server.key
 
 # Windows
 .\node.exe --config configs\node.yaml
@@ -1650,7 +1654,7 @@ sudo cp /etc/letsencrypt/live/your-server.com/privkey.pem certs/server.key
 sudo chown $USER:$USER certs/*
 
 # 5. 使用 Let's Encrypt 证书启动
-./node --config configs/node.yaml    # TLS 证书在 node.yaml 的 tls.cert_file / tls.key_file 配置，不在命令行
+./node --config configs/node.yaml    # 对外 TLS 证书读工作目录下的 certs/server.crt + certs/server.key
 
 # 6. 自动续期
 sudo certbot renew --dry-run  # 测试续期
