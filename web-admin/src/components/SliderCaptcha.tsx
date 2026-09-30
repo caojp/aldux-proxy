@@ -16,7 +16,6 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
   const [isVerified, setIsVerified] = useState(false);
   const [verifyStatus, setVerifyStatus] = useState<'idle' | 'success' | 'fail'>('idle');
   
-  const containerRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLDivElement>(null);
   const startXRef = useRef(0);
   const startLeftRef = useRef(0);
@@ -105,7 +104,7 @@ export default function SliderCaptcha({ onSuccess, onFail, onRefresh }: SliderCa
           onRefresh?.();
         }, 1000);
       }
-    } catch (error) {
+    } catch {
       setVerifyStatus('fail');
       onFail?.();
       setTimeout(() => {

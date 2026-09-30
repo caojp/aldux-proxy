@@ -1,13 +1,20 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Search, Plus, Edit2, Trash2, RefreshCw, KeyRound, UserX } from 'lucide-react';
+
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
+import { DataTable, type Column } from '@/components/DataTable';
 import { Modal, ModalFooter } from '@/components/Modal';
-import { Input } from '@/components/Input';
-import { Select } from '@/components/Input';
-import { userAPI } from '@/api/client';
-import { successToast, errorToast, warningToast, infoToast } from '@/components/Toast';
+import { Input, Select } from '@/components/Input';
+import { Pagination } from '@/components/Pagination';
+import { EnabledPill } from '@/components/StatusPill';
+import { userAPI, type CreateUserData, type UpdateUserData } from '@/api/client';
+import { useAsyncAction, useListData } from '@/hooks/useApi';
+import { errorToast, infoToast, successToast, warningToast } from '@/components/Toast';
+import { runApi } from '@/lib/api';
 import type { User } from '@/types';
+
+const PAGE_SIZE = 20;
 
 interface UserFormData {
   username: string;
@@ -25,138 +32,105 @@ const defaultFormData: UserFormData = {
   enabled: true,
 };
 
+/** 已用流量占比（0-100）。 */
+function trafficPercent(used: number, total: number): number {
+  if (!total) return 0;
+  return Math.min((used / total) * 100, 100);
+}
+
+function formatDate(value: string | undefined): string {
+  if (!value) return '-';
+  return typeof value === 'string' ? value.split('T')[0] : new Date(value).toLocaleDateString();
+}
+
 export function Users() {
   const [search, setSearch] = useState('');
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [formData, setFormData] = useState<UserFormData>(defaultFormData);
-  const [submitting, setSubmitting] = useState(false);
   const [kicking, setKicking] = useState<string | null>(null);
 
-  const fetchUsers = async () => {
-    try {
-      setLoading(true);
-      const response = await userAPI.list(page, 20);
-      if (response.success && response.data) {
-        const data = response.data as any;
-        setUsers(data.items || []);
-        setTotal(data.total || 0);
-      } else {
-        errorToast(response.message || '获取用户列表失败');
-      }
-    } catch (error) {
-      console.error('Fetch users error:', error);
-      errorToast('获取用户列表失败');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const list = useListData<User>((page, pageSize) => userAPI.list(page, pageSize), {
+    pageSize: PAGE_SIZE,
+  });
+  const action = useAsyncAction();
 
-  useEffect(() => {
-    fetchUsers();
-  }, [page]);
+  // ---------- 写操作 ----------
 
   const handleAddUser = async () => {
     if (!formData.username || !formData.password) {
       warningToast('请填写用户名和密码');
       return;
     }
-    try {
-      setSubmitting(true);
-      const response = await userAPI.create({
-        username: formData.username,
-        password: formData.password,
-        traffic_total: formData.traffic_total,
-        expire_days: formData.expire_days,
-      });
-      if (response.success) {
-        successToast('用户创建成功');
-        setAddModalOpen(false);
-        setFormData(defaultFormData);
-        fetchUsers();
-      } else {
-        errorToast(response.message || '创建用户失败');
-      }
-    } catch (error) {
-      console.error('Create user error:', error);
-      errorToast('创建用户失败');
-    } finally {
-      setSubmitting(false);
+    const payload: CreateUserData = {
+      username: formData.username,
+      password: formData.password,
+      traffic_total: formData.traffic_total,
+      expire_days: formData.expire_days,
+    };
+    const result = await action.runApiCall(() => userAPI.create(payload), {
+      successMessage: '用户创建成功',
+      errorMessage: '创建用户失败',
+    });
+    if (result.status === 'ok') {
+      setAddModalOpen(false);
+      setFormData(defaultFormData);
+      list.reloadFromStart();
     }
   };
 
   const handleUpdateUser = async () => {
     if (!selectedUser) return;
-    try {
-      setSubmitting(true);
-      const response = await userAPI.update(selectedUser.id, {
-        traffic_total: formData.traffic_total,
-        enabled: formData.enabled,
-        expire_days: formData.expire_days,
-      });
-      if (response.success) {
-        successToast('用户更新成功');
-        setEditModalOpen(false);
-        setSelectedUser(null);
-        fetchUsers();
-      } else {
-        errorToast(response.message || '更新用户失败');
-      }
-    } catch (error) {
-      console.error('Update user error:', error);
-      errorToast('更新用户失败');
-    } finally {
-      setSubmitting(false);
+    const payload: UpdateUserData = {
+      traffic_total: formData.traffic_total,
+      enabled: formData.enabled,
+      expire_days: formData.expire_days,
+    };
+    const result = await action.runApiCall(() => userAPI.update(selectedUser.id, payload), {
+      successMessage: '用户更新成功',
+      errorMessage: '更新用户失败',
+    });
+    if (result.status === 'ok') {
+      setEditModalOpen(false);
+      setSelectedUser(null);
+      list.reload();
     }
   };
 
   const handleDeleteUser = async () => {
     if (!selectedUser) return;
-    try {
-      setSubmitting(true);
-      const response = await userAPI.delete(selectedUser.id);
-      if (response.success) {
-        successToast('用户删除成功');
-        setDeleteModalOpen(false);
-        setSelectedUser(null);
-        fetchUsers();
-      } else {
-        errorToast(response.message || '删除用户失败');
-      }
-    } catch (error) {
-      console.error('Delete user error:', error);
-      errorToast('删除用户失败');
-    } finally {
-      setSubmitting(false);
+    const result = await action.runApiCall(() => userAPI.delete(selectedUser.id), {
+      successMessage: '用户删除成功',
+      errorMessage: '删除用户失败',
+    });
+    if (result.status === 'ok') {
+      setDeleteModalOpen(false);
+      setSelectedUser(null);
+      list.reloadFromStart();
     }
   };
 
-  const handleResetPassword = async (user: User) => {
-    infoToast('重置密码功能开发中');
-  };
-
+  // 踢出用独立的 loading（不复用 action.loading，避免弹窗按钮同时转圈）
   const handleKickUser = async (user: User) => {
+    setKicking(user.username);
     try {
-      setKicking(user.username);
-      const response = await userAPI.kickUser(user.username, '管理员操作');
-      if (response.success) {
-        successToast(`已踢出 ${response.data?.kicked_connections || 0} 个连接`);
+      const result = await runApi(
+        () => userAPI.kickUser(user.username, '管理员操作'),
+        '踢出用户失败',
+      );
+      if (result.status === 'ok') {
+        successToast(`已踢出 ${result.data?.kicked_connections || 0} 个连接`);
       } else {
-        errorToast(response.message || '踢出用户失败');
+        errorToast(result.message);
       }
-    } catch (error) {
-      console.error('Kick user error:', error);
-      errorToast('踢出用户失败');
     } finally {
       setKicking(null);
     }
   };
+
+  // ---------- 交互 ----------
 
   const openEditModal = (user: User) => {
     setSelectedUser(user);
@@ -175,13 +149,66 @@ export function Users() {
     setDeleteModalOpen(true);
   };
 
-  const filteredUsers = users.filter((user) =>
-    user.username.toLowerCase().includes(search.toLowerCase())
-  );
+  const keyword = search.toLowerCase();
+  const filteredUsers = list.items.filter((user) => user.username.toLowerCase().includes(keyword));
 
-  const getTrafficPercent = (used: number, total: number) => {
-    return Math.min((used / total) * 100, 100);
-  };
+  // ---------- 表格列 ----------
+
+  const columns: Column<User>[] = [
+    {
+      header: '用户名',
+      render: (user) => <span className="font-medium text-white">{user.username}</span>,
+    },
+    {
+      header: '已用流量',
+      render: (user) => (
+        <div className="flex items-center gap-3">
+          <div className="w-24 h-2 bg-dark-700 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary-500 rounded-full"
+              style={{
+                width: `${trafficPercent(Number(user.traffic_used), Number(user.traffic_total))}%`,
+              }}
+            />
+          </div>
+          <span className="text-dark-300 text-sm">
+            {Number(user.traffic_used).toFixed(2)} / {Number(user.traffic_total)} GB
+          </span>
+        </div>
+      ),
+    },
+    { header: '状态', render: (user) => <EnabledPill enabled={user.enabled} /> },
+    { header: '创建时间', render: (user) => <span className="text-dark-300">{formatDate(user.created_at)}</span> },
+    {
+      header: '操作',
+      align: 'right',
+      render: (user) => (
+        <div className="flex items-center justify-end gap-1">
+          <RowAction title="编辑" hover="hover:text-primary-400" onClick={() => openEditModal(user)}>
+            <Edit2 className="w-4 h-4" />
+          </RowAction>
+          <RowAction
+            title="重置密码"
+            hover="hover:text-amber-400"
+            onClick={() => infoToast('重置密码功能开发中')}
+          >
+            <KeyRound className="w-4 h-4" />
+          </RowAction>
+          <RowAction
+            title="踢出用户"
+            hover="hover:text-purple-400"
+            disabled={kicking === user.username}
+            onClick={() => handleKickUser(user)}
+          >
+            <UserX className="w-4 h-4" />
+          </RowAction>
+          <RowAction title="删除" hover="hover:text-red-400" onClick={() => openDeleteModal(user)}>
+            <Trash2 className="w-4 h-4" />
+          </RowAction>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <Layout>
@@ -192,7 +219,7 @@ export function Users() {
             <p className="text-dark-400 mt-1">管理系统用户和流量配额</p>
           </div>
           <div className="flex items-center gap-3">
-            <Button variant="secondary" size="sm" onClick={fetchUsers}>
+            <Button variant="secondary" size="sm" onClick={() => list.reload()}>
               <RefreshCw className="w-4 h-4" />
               刷新
             </Button>
@@ -222,119 +249,21 @@ export function Users() {
           </div>
         </div>
 
-        <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-dark-700">
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">用户名</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">已用流量</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">状态</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">创建时间</th>
-                  <th className="px-6 py-4 text-right text-sm font-medium text-dark-400">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-dark-400">
-                      加载中...
-                    </td>
-                  </tr>
-                ) : filteredUsers.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-dark-400">
-                      暂无用户数据
-                    </td>
-                  </tr>
-                ) : (
-                  filteredUsers.map((user) => (
-                    <tr key={user.id} className="border-b border-dark-700/50 hover:bg-dark-700/30 transition-colors">
-                      <td className="px-6 py-4">
-                        <span className="font-medium text-white">{user.username}</span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-24 h-2 bg-dark-700 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-primary-500 rounded-full"
-                              style={{ width: `${getTrafficPercent(Number(user.traffic_used), Number(user.traffic_total))}%` }}
-                            />
-                          </div>
-                          <span className="text-dark-300 text-sm">
-                            {Number(user.traffic_used).toFixed(2)} / {Number(user.traffic_total)} GB
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex px-2.5 py-1 text-xs font-medium rounded-full ${
-                          user.enabled
-                            ? 'bg-emerald-500/10 text-emerald-400'
-                            : 'bg-red-500/10 text-red-400'
-                        }`}>
-                          {user.enabled ? '启用' : '禁用'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-dark-300">
-                        {typeof user.created_at === 'string'
-                          ? user.created_at.split('T')[0]
-                          : new Date(user.created_at).toLocaleDateString()}
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            onClick={() => openEditModal(user)}
-                            className="p-2 text-dark-400 hover:text-primary-400 hover:bg-dark-700 rounded-lg transition-colors"
-                            title="编辑"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleResetPassword(user)}
-                            className="p-2 text-dark-400 hover:text-amber-400 hover:bg-dark-700 rounded-lg transition-colors"
-                            title="重置密码"
-                          >
-                            <KeyRound className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleKickUser(user)}
-                            disabled={kicking === user.username}
-                            className="p-2 text-dark-400 hover:text-purple-400 hover:bg-dark-700 rounded-lg transition-colors disabled:opacity-50"
-                            title="踢出用户"
-                          >
-                            <UserX className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => openDeleteModal(user)}
-                            className="p-2 text-dark-400 hover:text-red-400 hover:bg-dark-700 rounded-lg transition-colors"
-                            title="删除"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <DataTable
+          columns={columns}
+          rows={filteredUsers}
+          rowKey={(user) => user.id}
+          loading={list.loading}
+          emptyText="暂无用户数据"
+        />
 
-        {total > 0 && (
-          <div className="flex items-center justify-between">
-            <p className="text-dark-400 text-sm">共 {total} 个用户</p>
-            <div className="flex items-center gap-2">
-              <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                上一页
-              </Button>
-              <span className="text-dark-400 text-sm">第 {page} 页</span>
-              <Button variant="secondary" size="sm" disabled={page * 20 >= total} onClick={() => setPage((p) => p + 1)}>
-                下一页
-              </Button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={list.page}
+          totalPages={list.totalPages}
+          total={list.total}
+          unit="用户"
+          onPageChange={list.setPage}
+        />
       </div>
 
       <Modal isOpen={addModalOpen} onClose={() => setAddModalOpen(false)} title="添加用户" size="md">
@@ -368,8 +297,12 @@ export function Users() {
           />
         </div>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setAddModalOpen(false)}>取消</Button>
-          <Button onClick={handleAddUser} loading={submitting}>创建</Button>
+          <Button variant="secondary" onClick={() => setAddModalOpen(false)}>
+            取消
+          </Button>
+          <Button onClick={handleAddUser} loading={action.loading}>
+            创建
+          </Button>
         </ModalFooter>
       </Modal>
 
@@ -401,8 +334,12 @@ export function Users() {
           />
         </div>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setEditModalOpen(false)}>取消</Button>
-          <Button onClick={handleUpdateUser} loading={submitting}>保存</Button>
+          <Button variant="secondary" onClick={() => setEditModalOpen(false)}>
+            取消
+          </Button>
+          <Button onClick={handleUpdateUser} loading={action.loading}>
+            保存
+          </Button>
         </ModalFooter>
       </Modal>
 
@@ -412,10 +349,41 @@ export function Users() {
         </p>
         <p className="text-dark-400 text-sm mt-2">此操作不可撤销</p>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setDeleteModalOpen(false)}>取消</Button>
-          <Button variant="danger" onClick={handleDeleteUser} loading={submitting}>删除</Button>
+          <Button variant="secondary" onClick={() => setDeleteModalOpen(false)}>
+            取消
+          </Button>
+          <Button variant="danger" onClick={handleDeleteUser} loading={action.loading}>
+            删除
+          </Button>
         </ModalFooter>
       </Modal>
     </Layout>
+  );
+}
+
+/** 表格行内的图标按钮（此前每个图标都重复一长串 className）。 */
+function RowAction({
+  title,
+  hover,
+  disabled,
+  onClick,
+  children,
+}: {
+  title: string;
+  hover: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className={`p-2 text-dark-400 hover:bg-dark-700 rounded-lg transition-colors disabled:opacity-50 ${hover}`}
+    >
+      {children}
+    </button>
   );
 }

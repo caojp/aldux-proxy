@@ -1,66 +1,45 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Server, Globe, Activity, Wifi, WifiOff, RefreshCw, Trash2 } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
 import { Modal, ModalFooter } from '@/components/Modal';
+import { StatusPill } from '@/components/StatusPill';
 import { nodeAPI } from '@/api/client';
-import { successToast, errorToast, infoToast } from '@/components/Toast';
+import { errorToast, infoToast, successToast } from '@/components/Toast';
+import { runApi } from '@/lib/api';
+import { useListData } from '@/hooks/useApi';
 import type { Node } from '@/types';
 
 export function Nodes() {
-  const [nodes, setNodes] = useState<Node[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchNodes = async (showToast = false) => {
-    try {
-      if (showToast) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      const response = await nodeAPI.list(1, 100);
-      if (response.success && response.data) {
-        const data = response.data as any;
-        setNodes(data.items || []);
-        if (showToast) {
-          infoToast('节点列表已刷新');
-        }
-      } else {
-        errorToast(response.message || '获取节点列表失败');
-      }
-    } catch (error) {
-      console.error('Fetch nodes error:', error);
-      errorToast('获取节点列表失败');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
+  // 节点以卡片形式展示，不做分页；一次取足够大的页容量
+  const list = useListData<Node>((page, pageSize) => nodeAPI.list(page, pageSize), {
+    pageSize: 100,
+  });
+  const nodes = list.items;
+  const loading = list.loading;
 
-  useEffect(() => {
-    fetchNodes();
-  }, []);
+  const handleRefresh = async () => {
+    await list.reload();
+    infoToast('节点列表已刷新');
+  };
 
   const handleDeleteNode = async () => {
     if (!selectedNode) return;
+    setDeleting(true);
     try {
-      setDeleting(true);
-      const response = await nodeAPI.delete(String(selectedNode.id));
-      if (response.success) {
+      const result = await runApi(() => nodeAPI.delete(String(selectedNode.id)), '删除节点失败');
+      if (result.status === 'ok') {
         successToast('节点删除成功');
         setDeleteModalOpen(false);
         setSelectedNode(null);
-        fetchNodes();
+        void list.reload();
       } else {
-        errorToast(response.message || '删除节点失败');
+        errorToast(result.message);
       }
-    } catch (error) {
-      console.error('Delete node error:', error);
-      errorToast(error instanceof Error ? error.message : '删除节点失败');
     } finally {
       setDeleting(false);
     }
@@ -82,46 +61,16 @@ export function Nodes() {
             <h1 className="text-2xl font-bold text-white">节点管理</h1>
             <p className="text-dark-400 mt-1">监控和管理代理节点</p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => fetchNodes(true)} loading={refreshing}>
+          <Button variant="secondary" size="sm" onClick={handleRefresh} loading={loading}>
             <RefreshCw className="w-4 h-4" />
             刷新
           </Button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-dark-800 rounded-xl p-4 border border-dark-700">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-primary-500/20 rounded-lg">
-                <Server className="w-5 h-5 text-primary-400" />
-              </div>
-              <div>
-                <p className="text-dark-400 text-sm">总节点</p>
-                <p className="text-2xl font-bold text-white">{loading ? '...' : nodes.length}</p>
-              </div>
-            </div>
-          </div>
-          <div className="bg-dark-800 rounded-xl p-4 border border-dark-700">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-emerald-500/20 rounded-lg">
-                <Wifi className="w-5 h-5 text-emerald-400" />
-              </div>
-              <div>
-                <p className="text-dark-400 text-sm">在线</p>
-                <p className="text-2xl font-bold text-white">{loading ? '...' : onlineCount}</p>
-              </div>
-            </div>
-          </div>
-          <div className="bg-dark-800 rounded-xl p-4 border border-dark-700">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-amber-500/20 rounded-lg">
-                <Activity className="w-5 h-5 text-amber-400" />
-              </div>
-              <div>
-                <p className="text-dark-400 text-sm">总连接</p>
-                <p className="text-2xl font-bold text-white">{loading ? '...' : totalConnections}</p>
-              </div>
-            </div>
-          </div>
+          <StatTile label="总节点" value={nodes.length} loading={loading} icon={<Server className="w-5 h-5 text-primary-400" />} iconClass="bg-primary-500/20" />
+          <StatTile label="在线" value={onlineCount} loading={loading} icon={<Wifi className="w-5 h-5 text-emerald-400" />} iconClass="bg-emerald-500/20" />
+          <StatTile label="总连接" value={totalConnections} loading={loading} icon={<Activity className="w-5 h-5 text-amber-400" />} iconClass="bg-amber-500/20" />
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-4">
@@ -152,13 +101,9 @@ export function Nodes() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className={`px-2.5 py-1 text-xs font-medium rounded-full ${
-                      node.online
-                        ? 'bg-emerald-500/10 text-emerald-400'
-                        : 'bg-red-500/10 text-red-400'
-                    }`}>
+                    <StatusPill tone={node.online ? 'success' : 'danger'}>
                       {node.online ? '在线' : '离线'}
-                    </span>
+                    </StatusPill>
                     <button
                       onClick={() => openDeleteModal(node)}
                       className="p-1.5 text-dark-400 hover:text-red-400 hover:bg-dark-700 rounded-lg transition-colors"
@@ -207,5 +152,32 @@ export function Nodes() {
         </ModalFooter>
       </Modal>
     </Layout>
+  );
+}
+
+/** 顶部统计小卡片（此前 3 张卡片的结构逐字重复）。 */
+function StatTile({
+  label,
+  value,
+  loading,
+  icon,
+  iconClass,
+}: {
+  label: string;
+  value: number;
+  loading: boolean;
+  icon: React.ReactNode;
+  iconClass: string;
+}) {
+  return (
+    <div className="bg-dark-800 rounded-xl p-4 border border-dark-700">
+      <div className="flex items-center gap-3">
+        <div className={`p-2 rounded-lg ${iconClass}`}>{icon}</div>
+        <div>
+          <p className="text-dark-400 text-sm">{label}</p>
+          <p className="text-2xl font-bold text-white">{loading ? '...' : value}</p>
+        </div>
+      </div>
+    </div>
   );
 }

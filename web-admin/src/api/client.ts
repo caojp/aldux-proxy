@@ -1,4 +1,4 @@
-import type { ApiResponse, User, Node, AuditLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse, Notification } from '@/types';
+import type { ApiResponse, User, Node, AuditLog, ErrorLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse, Notification } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -19,7 +19,7 @@ export const setAuthToken = (token: string | null) => {
 export const getAuthToken = () => authToken;
 
 // 构建查询字符串
-const buildQueryString = (params: Record<string, any>): string => {
+const buildQueryString = (params: Record<string, unknown>): string => {
   const searchParams = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== '') {
@@ -70,13 +70,13 @@ async function request<T>(
 }
 
 // GET 请求
-export function get<T>(endpoint: string, params?: Record<string, any>): Promise<ApiResponse<T>> {
+export function get<T>(endpoint: string, params?: Record<string, unknown>): Promise<ApiResponse<T>> {
   const url = params ? `${endpoint}${buildQueryString(params)}` : endpoint;
   return request<T>(url, { method: 'GET' });
 }
 
 // POST 请求
-export function post<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+export function post<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>> {
   return request<T>(endpoint, {
     method: 'POST',
     body: body ? JSON.stringify(body) : undefined,
@@ -84,7 +84,7 @@ export function post<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
 }
 
 // PUT 请求
-export function put<T>(endpoint: string, body?: any): Promise<ApiResponse<T>> {
+export function put<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>> {
   return request<T>(endpoint, {
     method: 'PUT',
     body: body ? JSON.stringify(body) : undefined,
@@ -153,10 +153,10 @@ export const nodeAPI = {
 
 export const logAPI = {
   getErrorLogs: (params?: { level?: string; username?: string; node_id?: string; page?: number; page_size?: number }) =>
-    get<ListResponse<any>>('/api/v1/logs/errors', params),
+    get<ListResponse<ErrorLog>>('/api/v1/logs/errors', params),
   getAuditLogs: (params?: { username?: string; action?: string; resource?: string; start_time?: string; end_time?: string; page?: number; page_size?: number }) =>
     get<ListResponse<AuditLog>>('/api/v1/logs/audit', params),
-  getRecentErrors: (limit = 20) => get<any[]>('/api/v1/logs/recent', { limit }),
+  getRecentErrors: (limit = 20) => get<ErrorLog[]>('/api/v1/logs/recent', { limit }),
 };
 
 // ==================== 仪表盘 API ====================
@@ -224,18 +224,12 @@ export const securityAPI = {
 
 // ==================== 会话管理 API ====================
 
-export interface SessionListResponse {
-  sessions: UserSession[];
-  total: number;
-  page: number;
-  page_size: number;
-}
-
 export const sessionAPI = {
   getMySessions: () => get<UserSession[]>('/api/v1/user/sessions'),
   revokeSession: (sessionId: number) => post<void>('/api/v1/user/sessions/revoke', { session_id: sessionId }),
   revokeAllSessions: () => post<void>('/api/v1/user/sessions/revoke-all'),
-  listAllSessions: (page = 1, pageSize = 20) => get<SessionListResponse>('/api/v1/admin/sessions', { page, page_size: pageSize }),
+  listAllSessions: (page = 1, pageSize = 20) =>
+    get<ListResponse<UserSession>>('/api/v1/admin/sessions', { page, page_size: pageSize }),
 };
 
 // ==================== TOTP 双因素认证 API ====================

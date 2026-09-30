@@ -1,14 +1,14 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Shield, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Shield, Loader2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { PasswordInput } from '@/components/PasswordInput';
 import SliderCaptcha from '@/components/SliderCaptcha';
 
 export function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [captchaId, setCaptchaId] = useState('');
   const [captchaToken, setCaptchaToken] = useState('');
   const [captchaVerified, setCaptchaVerified] = useState(false);
@@ -106,32 +106,14 @@ export function Login() {
             </div>
 
             {/* Password */}
-            <div>
-              <label className="block text-sm font-medium text-dark-300 mb-2">
-                密码
-              </label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="请输入密码"
-                  className="w-full px-4 py-3 pr-12 bg-dark-900 border border-dark-700 rounded-lg text-white placeholder-dark-500 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 transition-all"
-                  disabled={isLoading}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-dark-400 hover:text-dark-200 transition-colors"
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-5 h-5" />
-                  ) : (
-                    <Eye className="w-5 h-5" />
-                  )}
-                </button>
-              </div>
-            </div>
+            <PasswordInput
+              label="密码"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="请输入密码"
+              className="py-3"
+              disabled={isLoading}
+            />
 
             {/* TOTP Code */}
             <div>

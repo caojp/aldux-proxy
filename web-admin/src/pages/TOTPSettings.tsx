@@ -1,81 +1,57 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Layout } from '@/components/layout/Layout';
 import { totpAPI } from '@/api/client';
-import type { TOTPStatus, TOTPSecret } from '@/types';
+import type { TOTPSecret } from '@/types';
 import { Shield, Key, Copy, Check, AlertTriangle, Loader2, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { successToast, errorToast } from '@/components/Toast';
+import { useAsyncAction, useAsyncData } from '@/hooks/useApi';
+
+/** TOTP 验证码固定 6 位。 */
+const CODE_LENGTH = 6;
 
 export function TOTPSettings() {
-  const [status, setStatus] = useState<TOTPStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const statusQuery = useAsyncData(() => totpAPI.getStatus(), {
+    errorMessage: '加载TOTP状态失败',
+  });
+  const generateAction = useAsyncAction();
+  const verifyAction = useAsyncAction();
+  const disableAction = useAsyncAction();
+
   const [secretData, setSecretData] = useState<TOTPSecret | null>(null);
   const [verificationCode, setVerificationCode] = useState('');
   const [showRecoveryCodes, setShowRecoveryCodes] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [showSecret, setShowSecret] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [disabling, setDisabling] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [verifying, setVerifying] = useState(false);
 
-  useEffect(() => {
-    fetchStatus();
-  }, []);
-
-  const fetchStatus = async () => {
-    try {
-      setLoading(true);
-      const response = await totpAPI.getStatus();
-      if (response.success && response.data) {
-        setStatus(response.data);
-      }
-    } catch (error) {
-      errorToast('加载TOTP状态失败');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const status = statusQuery.data;
 
   const handleGenerateSecret = async () => {
-    try {
-      setGenerating(true);
-      const response = await totpAPI.generateSecret();
-      if (response.success && response.data) {
-        setSecretData(response.data);
-        setVerificationCode('');
-      } else {
-        errorToast(response.message || '生成密钥失败');
-      }
-    } catch (error) {
-      errorToast('生成密钥失败');
-    } finally {
-      setGenerating(false);
+    const result = await generateAction.runApiCall(() => totpAPI.generateSecret(), {
+      errorMessage: '生成密钥失败',
+    });
+    if (result.status === 'ok') {
+      setSecretData(result.data);
+      setVerificationCode('');
     }
   };
 
   const handleVerifySetup = async () => {
-    if (!verificationCode || verificationCode.length < 6) {
-      errorToast('请输入有效的6位验证码');
+    if (!verificationCode || verificationCode.length < CODE_LENGTH) {
+      errorToast(`请输入有效的${CODE_LENGTH}位验证码`);
       return;
     }
 
-    try {
-      setVerifying(true);
-      const response = await totpAPI.verifySetup(verificationCode);
-      if (response.success && response.data) {
-        successToast('TOTP双因素认证已启用');
-        setRecoveryCodes(response.data.recovery_codes || []);
-        setShowRecoveryCodes(true);
-        setSecretData(null);
-        setVerificationCode('');
-        await fetchStatus();
-      } else {
-        errorToast(response.message || '验证失败');
-      }
-    } catch (error) {
-      errorToast('验证失败');
-    } finally {
-      setVerifying(false);
+    const result = await verifyAction.runApiCall(() => totpAPI.verifySetup(verificationCode), {
+      successMessage: 'TOTP双因素认证已启用',
+      errorMessage: '验证失败',
+    });
+    if (result.status === 'ok') {
+      setRecoveryCodes(result.data?.recovery_codes || []);
+      setShowRecoveryCodes(true);
+      setSecretData(null);
+      setVerificationCode('');
+      await statusQuery.reload();
     }
   };
 
@@ -84,22 +60,15 @@ export function TOTPSettings() {
       return;
     }
 
-    try {
-      setDisabling(true);
-      const response = await totpAPI.disable();
-      if (response.success) {
-        successToast('TOTP双因素认证已禁用');
-        setSecretData(null);
-        setRecoveryCodes([]);
-        setShowRecoveryCodes(false);
-        await fetchStatus();
-      } else {
-        errorToast(response.message || '禁用失败');
-      }
-    } catch (error) {
-      errorToast('禁用失败');
-    } finally {
-      setDisabling(false);
+    const result = await disableAction.runApiCall(() => totpAPI.disable(), {
+      successMessage: 'TOTP双因素认证已禁用',
+      errorMessage: '禁用失败',
+    });
+    if (result.status === 'ok') {
+      setSecretData(null);
+      setRecoveryCodes([]);
+      setShowRecoveryCodes(false);
+      await statusQuery.reload();
     }
   };
 
@@ -109,14 +78,13 @@ export function TOTPSettings() {
       setCopied(true);
       successToast('已复制到剪贴板');
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
+    } catch {
       errorToast('复制失败');
     }
   };
 
   const copyAllRecoveryCodes = async () => {
-    const codesText = recoveryCodes.join('\n');
-    await copyToClipboard(codesText);
+    await copyToClipboard(recoveryCodes.join('\n'));
   };
 
   const cancelSetup = () => {
@@ -124,7 +92,7 @@ export function TOTPSettings() {
     setVerificationCode('');
   };
 
-  if (loading) {
+  if (statusQuery.loading) {
     return (
       <Layout>
         <div className="flex items-center justify-center py-12">
@@ -173,10 +141,10 @@ export function TOTPSettings() {
             {status?.enabled ? (
               <button
                 onClick={handleDisableTOTP}
-                disabled={disabling}
+                disabled={disableAction.loading}
                 className="flex items-center gap-2 px-4 py-2 bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white rounded-lg transition-colors"
               >
-                {disabling ? (
+                {disableAction.loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Trash2 className="w-4 h-4" />
@@ -186,10 +154,10 @@ export function TOTPSettings() {
             ) : (
               <button
                 onClick={handleGenerateSecret}
-                disabled={generating}
+                disabled={generateAction.loading}
                 className="flex items-center gap-2 px-4 py-2 bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white rounded-lg transition-colors"
               >
-                {generating ? (
+                {generateAction.loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Key className="w-4 h-4" />
@@ -266,17 +234,17 @@ export function TOTPSettings() {
                 <input
                   type="text"
                   value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="输入6位验证码"
+                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, CODE_LENGTH))}
+                  placeholder={`输入${CODE_LENGTH}位验证码`}
                   className="flex-1 px-4 py-2 bg-dark-700 border border-dark-600 rounded-lg text-white placeholder-dark-500 focus:outline-none focus:border-primary-500 font-mono text-center text-xl tracking-widest"
-                  maxLength={6}
+                  maxLength={CODE_LENGTH}
                 />
                 <button
                   onClick={handleVerifySetup}
-                  disabled={verifying || verificationCode.length < 6}
+                  disabled={verifyAction.loading || verificationCode.length < CODE_LENGTH}
                   className="px-6 py-2 bg-primary-500 hover:bg-primary-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg transition-colors font-medium"
                 >
-                  {verifying ? (
+                  {verifyAction.loading ? (
                     <Loader2 className="w-4 h-4 animate-spin mx-auto" />
                   ) : (
                     '验证并启用'

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { User, LoginRequest, LoginResponse } from '@/types';
+import type { User, LoginRequest } from '@/types';
 import { authAPI, userAPI, setAuthToken, getAuthToken } from '@/api/client';
 
 interface AuthState {

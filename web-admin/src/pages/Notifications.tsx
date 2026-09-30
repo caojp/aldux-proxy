@@ -1,17 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { AlertCircle, AlertTriangle, Bell, Check, CheckCircle, Info, RefreshCw, X } from 'lucide-react';
+
 import { Layout } from '@/components/layout/Layout';
+import { StatusPill, type PillTone } from '@/components/StatusPill';
 import { notificationAPI } from '@/api/client';
+import { useAsyncData } from '@/hooks/useApi';
+import { successToast } from '@/components/Toast';
 import type { Notification } from '@/types';
-import { Bell, CheckCircle, AlertCircle, Info, AlertTriangle, RefreshCw, Check, X } from 'lucide-react';
-import { successToast, errorToast } from '@/components/Toast';
 
 // 通知类型样式映射
-const notificationStyles: Record<string, { icon: typeof Info; color: string; bg: string; border: string; label: string }> = {
-  info: { icon: Info, color: 'text-blue-400', bg: 'bg-blue-500/10', border: 'border-blue-500/30', label: '信息' },
-  success: { icon: CheckCircle, color: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/30', label: '成功' },
-  warning: { icon: AlertTriangle, color: 'text-amber-400', bg: 'bg-amber-500/10', border: 'border-amber-500/30', label: '警告' },
-  error: { icon: AlertCircle, color: 'text-red-400', bg: 'bg-red-500/10', border: 'border-red-500/30', label: '错误' },
+const notificationStyles: Record<
+  string,
+  { icon: typeof Info; tone: PillTone; iconBg: string; border: string; label: string }
+> = {
+  info: { icon: Info, tone: 'info', iconBg: 'bg-blue-500/10 text-blue-400', border: 'border-blue-500/30', label: '信息' },
+  success: { icon: CheckCircle, tone: 'success', iconBg: 'bg-emerald-500/10 text-emerald-400', border: 'border-emerald-500/30', label: '成功' },
+  warning: { icon: AlertTriangle, tone: 'warning', iconBg: 'bg-amber-500/10 text-amber-400', border: 'border-amber-500/30', label: '警告' },
+  error: { icon: AlertCircle, tone: 'danger', iconBg: 'bg-red-500/10 text-red-400', border: 'border-red-500/30', label: '错误' },
 };
+
+const fallbackStyle = notificationStyles.info;
 
 // 类型筛选选项
 const filterOptions = [
@@ -24,67 +32,50 @@ const filterOptions = [
 ];
 
 export function Notifications() {
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const { data, setData, loading, reload } = useAsyncData(
+    () => notificationAPI.getNotifications(),
+    { errorMessage: '获取通知失败' },
+  );
+  const notifications = data ?? [];
+
   const [filter, setFilter] = useState('all');
-  const [selectedNotification, setSelectedNotification] = useState<Notification | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
 
-  const fetchNotifications = async (showToast = false) => {
-    try {
-      setRefreshing(true);
-      const response = await notificationAPI.getNotifications();
-      if (response.success && response.data) {
-        setNotifications(response.data);
-        if (showToast) {
-          successToast('通知已刷新');
-        }
-      } else {
-        errorToast(response.message || '获取通知失败');
-      }
-    } catch (error) {
-      console.error('Fetch notifications error:', error);
-      errorToast('获取通知失败');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const handleRefresh = async () => {
+    const result = await reload();
+    if (result.status === 'ok') successToast('通知已刷新');
   };
 
-  useEffect(() => {
-    fetchNotifications();
-  }, []);
-
-  // 标记单条已读
-  const handleMarkRead = (notif: Notification) => {
+  // 标记单条已读（展开/收起）
+  const handleToggle = (notif: Notification) => {
     if (!notif.read) {
-      setNotifications(prev =>
-        prev.map(n => (n.id === notif.id ? { ...n, read: true } : n))
-      );
+      setData(notifications.map((n) => (n.id === notif.id ? { ...n, read: true } : n)));
     }
-    setSelectedNotification(selectedNotification?.id === notif.id ? null : notif);
+    setSelectedId((current) => (current === notif.id ? null : notif.id));
   };
 
-  // 标记全部已读
   const handleMarkAllRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    setData(notifications.map((n) => ({ ...n, read: true })));
     successToast('已全部标记为已读');
   };
 
   // 筛选通知
-  const filteredNotifications = notifications.filter(n => {
+  const filteredNotifications = notifications.filter((n) => {
     if (filter === 'all') return true;
     if (filter === 'unread') return !n.read;
     return n.type === filter;
   });
 
   // 统计
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = notifications.filter((n) => !n.read).length;
   const stats = {
     total: notifications.length,
     unread: unreadCount,
     read: notifications.length - unreadCount,
   };
+
+  // 仅首次加载时显示整块 loading，刷新时保留列表
+  const showSpinner = loading && data === null;
 
   return (
     <Layout>
@@ -112,11 +103,11 @@ export function Notifications() {
               </button>
             )}
             <button
-              onClick={() => fetchNotifications(true)}
-              disabled={refreshing}
+              onClick={handleRefresh}
+              disabled={loading}
               className="flex items-center gap-2 px-4 py-2 bg-dark-800 hover:bg-dark-700 text-dark-200 rounded-lg transition-colors text-sm border border-dark-700 disabled:opacity-50"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               刷新
             </button>
           </div>
@@ -124,45 +115,15 @@ export function Notifications() {
 
         {/* 统计卡片 */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-dark-400 text-sm">总通知数</p>
-                <p className="text-2xl font-bold text-white mt-1">{stats.total}</p>
-              </div>
-              <div className="w-12 h-12 rounded-lg bg-primary-500/20 flex items-center justify-center">
-                <Bell className="w-6 h-6 text-primary-500" />
-              </div>
-            </div>
-          </div>
-          <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-dark-400 text-sm">未读通知</p>
-                <p className="text-2xl font-bold text-white mt-1">{stats.unread}</p>
-              </div>
-              <div className="w-12 h-12 rounded-lg bg-red-500/20 flex items-center justify-center">
-                <AlertCircle className="w-6 h-6 text-red-500" />
-              </div>
-            </div>
-          </div>
-          <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-dark-400 text-sm">已读通知</p>
-                <p className="text-2xl font-bold text-white mt-1">{stats.read}</p>
-              </div>
-              <div className="w-12 h-12 rounded-lg bg-emerald-500/20 flex items-center justify-center">
-                <CheckCircle className="w-6 h-6 text-emerald-500" />
-              </div>
-            </div>
-          </div>
+          <StatCard label="总通知数" value={stats.total} icon={Bell} iconClass="bg-primary-500/20 text-primary-500" />
+          <StatCard label="未读通知" value={stats.unread} icon={AlertCircle} iconClass="bg-red-500/20 text-red-500" />
+          <StatCard label="已读通知" value={stats.read} icon={CheckCircle} iconClass="bg-emerald-500/20 text-emerald-500" />
         </div>
 
         {/* 筛选栏 */}
         <div className="bg-dark-800 rounded-xl p-4 border border-dark-700">
           <div className="flex flex-wrap items-center gap-2">
-            {filterOptions.map(opt => (
+            {filterOptions.map((opt) => (
               <button
                 key={opt.value}
                 onClick={() => setFilter(opt.value)}
@@ -187,12 +148,16 @@ export function Notifications() {
         <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-hidden">
           <div className="p-4 border-b border-dark-700">
             <h2 className="text-sm font-semibold text-white">
-              {filter === 'all' ? '全部通知' : filter === 'unread' ? '未读通知' : `${notificationStyles[filter]?.label || ''}通知`}
+              {filter === 'all'
+                ? '全部通知'
+                : filter === 'unread'
+                  ? '未读通知'
+                  : `${notificationStyles[filter]?.label || ''}通知`}
               <span className="ml-2 text-dark-400">({filteredNotifications.length})</span>
             </h2>
           </div>
 
-          {loading ? (
+          {showSpinner ? (
             <div className="flex items-center justify-center py-12">
               <RefreshCw className="w-8 h-8 text-primary-500 animate-spin" />
             </div>
@@ -204,37 +169,33 @@ export function Notifications() {
           ) : (
             <div className="divide-y divide-dark-700">
               {filteredNotifications.map((notif) => {
-                const style = notificationStyles[notif.type] || notificationStyles.info;
+                const style = notificationStyles[notif.type] || fallbackStyle;
                 const Icon = style.icon;
-                const isSelected = selectedNotification?.id === notif.id;
+                const isSelected = selectedId === notif.id;
                 return (
                   <div key={notif.id}>
                     <button
-                      onClick={() => handleMarkRead(notif)}
+                      onClick={() => handleToggle(notif)}
                       className={`w-full text-left p-4 hover:bg-dark-700/50 transition-colors ${
                         !notif.read ? 'bg-primary-500/5' : ''
                       } ${isSelected ? 'bg-dark-700' : ''}`}
                     >
                       <div className="flex items-start gap-3">
-                        <div className={`p-2.5 rounded-lg ${style.bg} flex-shrink-0`}>
-                          <Icon className={`w-5 h-5 ${style.color}`} />
+                        <div className={`p-2.5 rounded-lg ${style.iconBg} flex-shrink-0`}>
+                          <Icon className="w-5 h-5" />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               <p className="text-sm font-medium text-white">{notif.title}</p>
-                              <span className={`px-2 py-0.5 text-xs rounded-full ${style.bg} ${style.color}`}>
-                                {style.label}
-                              </span>
+                              <StatusPill tone={style.tone}>{style.label}</StatusPill>
                               {!notif.read && (
                                 <span className="w-2 h-2 bg-red-500 rounded-full flex-shrink-0" />
                               )}
                             </div>
-                            <span className={`px-2 py-0.5 text-xs rounded ${
-                              notif.read ? 'bg-dark-700 text-dark-400' : 'bg-primary-500/20 text-primary-400'
-                            }`}>
+                            <StatusPill tone={notif.read ? 'neutral' : 'info'}>
                               {notif.read ? '已读' : '未读'}
-                            </span>
+                            </StatusPill>
                           </div>
                           <p className="text-sm text-dark-300 mt-1.5 line-clamp-2">
                             {notif.message}
@@ -252,7 +213,7 @@ export function Notifications() {
                           <div className="flex items-center justify-between mb-3">
                             <p className="text-xs text-dark-300 font-medium">完整内容</p>
                             <button
-                              onClick={() => setSelectedNotification(null)}
+                              onClick={() => setSelectedId(null)}
                               className="text-dark-400 hover:text-white transition-colors"
                             >
                               <X className="w-4 h-4" />
@@ -277,5 +238,32 @@ export function Notifications() {
         </div>
       </div>
     </Layout>
+  );
+}
+
+/** 统计卡片（此前 3 张卡片的 JSX 结构重复了三遍）。 */
+function StatCard({
+  label,
+  value,
+  icon: Icon,
+  iconClass,
+}: {
+  label: string;
+  value: number;
+  icon: typeof Bell;
+  iconClass: string;
+}) {
+  return (
+    <div className="bg-dark-800 rounded-xl p-5 border border-dark-700">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-dark-400 text-sm">{label}</p>
+          <p className="text-2xl font-bold text-white mt-1">{value}</p>
+        </div>
+        <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${iconClass}`}>
+          <Icon className="w-6 h-6" />
+        </div>
+      </div>
+    </div>
   );
 }

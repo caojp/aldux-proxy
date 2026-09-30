@@ -57,6 +57,9 @@ export interface ErrorLog {
   message: string;
   node_id?: string;
   username?: string;
+  connection_id?: string;
+  module?: string;
+  timestamp?: string;
   created_at: string;
 }
 
@@ -91,19 +94,31 @@ export interface TOTPVerifyResponse {
 }
 
 // Dashboard Stats
+// 后端按角色返回不同的字段集合：管理员拿在线/总数统计，普通用户拿流量与账户状态。
 export interface DashboardStats {
+  // 管理员视图
   online_users: number;
   online_nodes: number;
-  today_traffic: number;
-  system_uptime: number;
   total_users: number;
   total_nodes: number;
-  traffic_chart: {
+  today_traffic: number;
+  system_uptime: number;
+  // 普通用户视图
+  traffic_used?: number;
+  traffic_total?: number;
+  traffic_remaining?: number;
+  traffic_percent?: number;
+  active_sessions?: number;
+  enabled?: boolean;
+  totp_enabled?: boolean;
+  expires_at?: number;
+  // 图表数据（后端暂未提供，前端目前用 mock）
+  traffic_chart?: {
     date: string;
     upload: number;
     download: number;
   }[];
-  recent_logins: {
+  recent_logins?: {
     username: string;
     ip: string;
     time: string;
@@ -168,35 +183,4 @@ export interface LoginResponse {
   expires_at: number;
   user_info: User;
   nodes: Node[];
-}
-
-// Create User Request
-export interface CreateUserRequest {
-  username: string;
-  password: string;
-  traffic_total: number;
-  expire_days: number;
-}
-
-// Update User Request
-export interface UpdateUserRequest {
-  traffic_total?: number;
-  enabled?: boolean;
-  expire_days?: number;
-}
-
-// Pagination Query
-export interface PaginationQuery {
-  page?: number;
-  size?: number;
-  search?: string;
-  status?: string;
-}
-
-// Audit Log Query
-export interface AuditLogQuery extends PaginationQuery {
-  username?: string;
-  action?: string;
-  start_time?: string;
-  end_time?: string;
 }

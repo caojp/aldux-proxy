@@ -1,10 +1,16 @@
-import { useState, useEffect } from 'react';
-import { FileText, Search, Filter, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { FileText, Filter, RefreshCw, Search } from 'lucide-react';
+
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
+import { DataTable, type Column } from '@/components/DataTable';
+import { Pagination } from '@/components/Pagination';
+import { ResultPill, StatusPill } from '@/components/StatusPill';
 import { logAPI } from '@/api/client';
-import { errorToast, infoToast } from '@/components/Toast';
+import { useListData } from '@/hooks/useApi';
 import type { AuditLog } from '@/types';
+
+const PAGE_SIZE = 50;
 
 const actionLabels: Record<string, string> = {
   login: '登录',
@@ -17,62 +23,70 @@ const actionLabels: Record<string, string> = {
   token_refresh: '刷新Token',
 };
 
+/** 操作筛选下拉的选项（与 actionLabels 同源，避免两处各写一遍）。 */
+const actionOptions = ['login', 'user_create', 'user_update', 'user_delete', 'password_change'];
+
+function formatTimestamp(timestamp: string | Date): string {
+  if (!timestamp) return '-';
+  const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
+  return date.toLocaleString('zh-CN');
+}
+
 export function AuditLogs() {
   const [search, setSearch] = useState('');
   const [actionFilter, setActionFilter] = useState('');
-  const [logs, setLogs] = useState<AuditLog[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
 
-  const fetchLogs = async (showToast = false) => {
-    try {
-      if (showToast) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      const response = await logAPI.getAuditLogs({
+  const list = useListData<AuditLog>(
+    (page, pageSize) =>
+      logAPI.getAuditLogs({
         action: actionFilter || undefined,
         page,
-        page_size: 50,
-      });
-      if (response.success && response.data) {
-        const data = response.data as any;
-        setLogs(data.items || []);
-        setTotal(data.total || 0);
-        if (showToast) {
-          infoToast('日志已刷新');
-        }
-      } else {
-        errorToast(response.message || '获取审计日志失败');
-      }
-    } catch (error) {
-      console.error('Fetch audit logs error:', error);
-      errorToast('获取审计日志失败');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
+        page_size: pageSize,
+      }),
+    { pageSize: PAGE_SIZE, reloadKey: actionFilter },
+  );
 
-  useEffect(() => {
-    fetchLogs();
-  }, [page, actionFilter]);
+  // 搜索是对当前页的客户端过滤（后端暂未提供关键字检索）
+  const keyword = search.toLowerCase();
+  const filteredLogs = list.items.filter(
+    (log) =>
+      !keyword ||
+      log.username?.toLowerCase().includes(keyword) ||
+      log.ip_address?.toLowerCase().includes(keyword),
+  );
 
-  const filteredLogs = logs.filter((log) => {
-    const matchSearch = !search || 
-      log.username?.toLowerCase().includes(search.toLowerCase()) ||
-      log.ip_address?.toLowerCase().includes(search.toLowerCase());
-    return matchSearch;
-  });
-
-  const formatTimestamp = (timestamp: string | Date) => {
-    if (!timestamp) return '-';
-    const date = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
-    return date.toLocaleString('zh-CN');
-  };
+  const columns: Column<AuditLog>[] = [
+    {
+      header: '时间',
+      render: (log) => (
+        <span className="text-dark-300 text-sm font-mono">
+          {formatTimestamp(log.timestamp)}
+        </span>
+      ),
+    },
+    {
+      header: '用户',
+      render: (log) => <span className="font-medium text-white">{log.username || '-'}</span>,
+    },
+    {
+      header: '操作',
+      render: (log) => (
+        <StatusPill tone="info">
+          <span className="inline-flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5" />
+            {actionLabels[log.action] || log.action || '-'}
+          </span>
+        </StatusPill>
+      ),
+    },
+    {
+      header: 'IP地址',
+      render: (log) => (
+        <span className="text-dark-300 font-mono text-sm">{log.ip_address || '-'}</span>
+      ),
+    },
+    { header: '状态', render: (log) => <ResultPill ok={log.status} /> },
+  ];
 
   return (
     <Layout>
@@ -82,7 +96,12 @@ export function AuditLogs() {
             <h1 className="text-2xl font-bold text-white">审计日志</h1>
             <p className="text-dark-400 mt-1">记录所有系统操作</p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => fetchLogs(true)} loading={refreshing}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => list.reload()}
+            loading={list.loading}
+          >
             <RefreshCw className="w-4 h-4" />
             刷新
           </Button>
@@ -103,106 +122,34 @@ export function AuditLogs() {
             <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-dark-400" />
             <select
               value={actionFilter}
-              onChange={(e) => {
-                setActionFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setActionFilter(e.target.value)}
               className="pl-10 pr-8 py-2 bg-dark-800 border border-dark-700 rounded-lg text-white focus:outline-none focus:border-primary-500 appearance-none cursor-pointer"
             >
               <option value="">所有操作</option>
-              <option value="login">登录</option>
-              <option value="user_create">创建用户</option>
-              <option value="user_update">更新用户</option>
-              <option value="user_delete">删除用户</option>
-              <option value="password_change">修改密码</option>
+              {actionOptions.map((action) => (
+                <option key={action} value={action}>
+                  {actionLabels[action]}
+                </option>
+              ))}
             </select>
           </div>
         </div>
 
-        <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-dark-700">
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">时间</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">用户</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">操作</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">IP地址</th>
-                  <th className="px-6 py-4 text-left text-sm font-medium text-dark-400">状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-dark-400">
-                      加载中...
-                    </td>
-                  </tr>
-                ) : filteredLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-dark-400">
-                      暂无日志数据
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLogs.map((log) => (
-                    <tr key={log.id} className="border-b border-dark-700/50 hover:bg-dark-700/30 transition-colors">
-                      <td className="px-6 py-4 text-dark-300 text-sm font-mono">
-                        {formatTimestamp(log.timestamp)}
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className="font-medium text-white">{log.username || '-'}</span>
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-primary-500/10 text-primary-400 rounded-full text-sm">
-                          <FileText className="w-3.5 h-3.5" />
-                          {actionLabels[log.action] || log.action || '-'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-dark-300 font-mono text-sm">
-                        {log.ip_address || '-'}
-                      </td>
-                      <td className="px-6 py-4">
-                        <span className={`inline-flex px-2.5 py-1 text-xs font-medium rounded-full ${
-                          log.status
-                            ? 'bg-emerald-500/10 text-emerald-400'
-                            : 'bg-red-500/10 text-red-400'
-                        }`}>
-                          {log.status ? '成功' : '失败'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <DataTable
+          columns={columns}
+          rows={filteredLogs}
+          rowKey={(log) => log.id}
+          loading={list.loading}
+          emptyText="暂无日志数据"
+        />
 
-        {total > 0 && (
-          <div className="flex items-center justify-between">
-            <p className="text-dark-400 text-sm">共 {total} 条记录</p>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                上一页
-              </Button>
-              <span className="text-dark-400 text-sm">第 {page} 页</span>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page * 50 >= total}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                下一页
-              </Button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={list.page}
+          totalPages={list.totalPages}
+          total={list.total}
+          unit="记录"
+          onPageChange={list.setPage}
+        />
       </div>
     </Layout>
   );

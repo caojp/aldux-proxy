@@ -1,12 +1,13 @@
-import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Users, Server, Activity, Clock, RefreshCw, HardDrive, Shield, Monitor, Key, LayoutDashboard, FileText, AlertTriangle, Gauge, User, Bell, type LucideIcon } from 'lucide-react';
 import { Layout } from '@/components/layout/Layout';
 import { Button } from '@/components/Button';
 import { dashboardAPI, menuAPI, type MenuGroup } from '@/api/client';
-import { infoToast, errorToast } from '@/components/Toast';
+import { infoToast } from '@/components/Toast';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { useAsyncData } from '@/hooks/useApi';
+import { formatBytes } from '@/lib/utils';
 
 // 模拟图表数据（后端暂未提供图表数据）
 const mockTrafficData = [
@@ -26,15 +27,6 @@ const mockRecentLogins = [
   { username: 'test', ip: '172.16.0.1', time: '1小时前', success: false },
   { username: 'user2', ip: '192.168.2.200', time: '2小时前', success: true },
 ];
-
-// 格式化字节大小
-const formatBytes = (bytes: number): string => {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-};
 
 // 格式化时间戳
 const formatTimestamp = (timestamp: number): string => {
@@ -67,47 +59,27 @@ const menuIconMap: Record<string, LucideIcon> = {
 export function Dashboard() {
   const navigate = useNavigate();
   const { user } = useAuthStore();
-  const [stats, setStats] = useState<any | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [menuGroups, setMenuGroups] = useState<MenuGroup[]>([]);
+
+  const statsQuery = useAsyncData(() => dashboardAPI.getStats(), {
+    errorMessage: '获取统计数据失败',
+  });
+  // 菜单属于次要数据，加载失败不打扰用户
+  const menuQuery = useAsyncData(() => menuAPI.getMenus(), {
+    errorMessage: '加载菜单失败',
+    silent: true,
+  });
+
+  const stats = statsQuery.data;
+  const menuGroups: MenuGroup[] = menuQuery.data ?? [];
+  const loading = statsQuery.loading;
 
   // 判断是否为管理员（有用户管理或节点管理权限）
   const isAdmin = user?.role === 'admin' || user?.role === 'viewer';
 
-  const fetchData = async (showToast = false) => {
-    try {
-      setRefreshing(true);
-      const statsRes = await dashboardAPI.getStats();
-
-      if (statsRes.success && statsRes.data) {
-        setStats(statsRes.data);
-        if (showToast) {
-          infoToast('数据已刷新');
-        }
-      } else {
-        errorToast(statsRes.message || '获取统计数据失败');
-      }
-    } catch (error) {
-      console.error('Fetch dashboard data error:', error);
-      errorToast('获取数据失败，请稍后重试');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const handleRefresh = async () => {
+    const result = await statsQuery.reload();
+    if (result.status === 'ok') infoToast('数据已刷新');
   };
-
-  // 获取用户有权限的菜单
-  useEffect(() => {
-    menuAPI.getMenus().then((res) => {
-      if (res.success && res.data) {
-        setMenuGroups(res.data);
-      }
-    }).catch((err) => {
-      console.error('Failed to fetch menus:', err);
-    });
-    fetchData();
-  }, []);
 
   // 从菜单数据生成快捷操作（排除仪表盘本身，最多显示8个）
   const quickActions = menuGroups
@@ -187,8 +159,8 @@ export function Dashboard() {
           <Button
             variant="secondary"
             size="sm"
-            loading={refreshing}
-            onClick={() => fetchData(true)}
+            loading={loading}
+            onClick={handleRefresh}
           >
             <RefreshCw className="w-4 h-4" />
             刷新
