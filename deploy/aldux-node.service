@@ -1,0 +1,23 @@
+[Unit]
+Description=Aldux Proxy Node
+Documentation=https://gitee.com/caojp/aldux-proxy
+# 节点启动后要连 manager 的 gRPC（默认 :50051）。这里只做启动顺序约束；
+# 真正连不上时节点自身会重试，不需要 systemd 强依赖。
+After=network-online.target aldux-manager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 与 aldux-manager.service 保持一致（默认 root），见该文件里的说明。
+User=root
+Group=root
+WorkingDirectory=/opt/aldux-proxy
+ExecStart=/opt/aldux-proxy/bin/node --config /opt/aldux-proxy/configs/node.yaml
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+StandardOutput=append:/opt/aldux-proxy/logs/node.log
+StandardError=append:/opt/aldux-proxy/logs/node-error.log
+
+[Install]
+WantedBy=multi-user.target

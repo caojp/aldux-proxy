@@ -1,0 +1,23 @@
+[Unit]
+Description=Aldux Proxy Manager
+Documentation=https://gitee.com/caojp/aldux-proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 说明：默认以 root 运行（与 README 的 systemd 章节一致）。若要收紧为专用用户，
+# 需先在宿主机创建该用户并把 /opt/aldux-proxy 整体 chown 给它，
+# 再把下面两行改为 User=<user> / Group=<group>。install.sh 不会自动建用户。
+User=root
+Group=root
+WorkingDirectory=/opt/aldux-proxy
+ExecStart=/opt/aldux-proxy/bin/manager --config /opt/aldux-proxy/configs/manager.yaml
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+StandardOutput=append:/opt/aldux-proxy/logs/manager.log
+StandardError=append:/opt/aldux-proxy/logs/manager-error.log
+
+[Install]
+WantedBy=multi-user.target
