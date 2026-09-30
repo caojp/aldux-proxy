@@ -18,9 +18,9 @@ type APIClient struct {
 
 // LoginResponse 登录响应
 type LoginResponse struct {
-	Success   bool       `json:"success"`
-	Message   string     `json:"message"`
-	Data      *LoginData `json:"data"`
+	Success bool       `json:"success"`
+	Message string     `json:"message"`
+	Data    *LoginData `json:"data"`
 }
 
 type LoginData struct {
