@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,9 +137,23 @@ func (cm *ConnectionManager) Connect(node *NodeInfo) error {
 	headers := http.Header{}
 	headers.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 
-	conn, _, err := dialer.Dial(wsURL, headers)
+	conn, resp, err := dialer.Dial(wsURL, headers)
 	if err != nil {
-		return fmt.Errorf("failed to connect to node: %w", err)
+		// gorilla/websocket 在握手失败时会把 HTTP 响应返回给我们，
+		// 但旧代码直接丢弃了（_），只留下 "bad handshake" 这种毫无信息量的错误。
+		// 这里把响应体读出来拼进错误消息，方便排查 401/403/500 等。
+		detail := ""
+		if resp != nil {
+			body := make([]byte, 512)
+			n, _ := resp.Body.Read(body)
+			resp.Body.Close()
+			if n > 0 {
+				detail = fmt.Sprintf(" (HTTP %d: %s)", resp.StatusCode, strings.TrimSpace(string(body[:n])))
+			} else {
+				detail = fmt.Sprintf(" (HTTP %d: empty body)", resp.StatusCode)
+			}
+		}
+		return fmt.Errorf("failed to connect to node: %w%s", err, detail)
 	}
 
 	cm.conn = conn
