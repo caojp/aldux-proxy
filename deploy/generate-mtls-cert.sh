@@ -58,6 +58,9 @@ done
 
 command -v openssl >/dev/null 2>&1 || { log_error "未找到 openssl"; exit 1; }
 
+OPENSSL_VER="$(openssl version 2>/dev/null | head -1)"
+log_info "openssl: $OPENSSL_VER"
+
 mkdir -p "$OUTPUT_DIR"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -78,51 +81,88 @@ if [[ ${#existing[@]} -gt 0 && $FORCE -eq 0 ]]; then
     exit 1
 fi
 
-# 签发一张末端证书：
+# ────────────────────────────────────────────────────────────
+# 全部用 openssl config 文件方式生成，不依赖 -addext（1.1.1+ 才有）
+# 也不依赖 -extfile on req（部分版本不支持）
+# ────────────────────────────────────────────────────────────
+
+# 生成自签 CA
+gen_ca() {
+    cat > "$TMP/ca.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = v3_ca
+
+[dn]
+CN = AlduxProxy-mTLS-CA
+
+[v3_ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+EOF
+
+    openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$OUTPUT_DIR/ca.key" \
+        -out "$OUTPUT_DIR/ca.crt" \
+        -days "$DAYS" -sha256 \
+        -config "$TMP/ca.cnf" 2>&1
+}
+
+# 签发末端证书
 #   sign_leaf <名字> <CN> <EKU> <SAN(可为空)>
 sign_leaf() {
     local name="$1" cn="$2" eku="$3" san="$4"
 
+    # 1) 生成 CSR + 私钥
+    cat > "$TMP/${name}-csr.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+
+[dn]
+CN = ${cn}
+EOF
+
     openssl req -new -newkey rsa:2048 -nodes \
         -keyout "$OUTPUT_DIR/${name}.key" \
         -out "$TMP/${name}.csr" \
-        -subj "/CN=${cn}" >/dev/null 2>&1
+        -config "$TMP/${name}-csr.cnf" 2>&1
 
-    {
-        echo "[v3]"
-        [[ -n "$san" ]] && echo "subjectAltName = ${san}"
-        echo "extendedKeyUsage = ${eku}"
-    } > "$TMP/${name}.ext"
+    # 2) 用 CA 签发证书
+    local san_line=""
+    [[ -n "$san" ]] && san_line="subjectAltName = ${san}"
+
+    cat > "$TMP/${name}.ext" <<EOF
+[v3]
+${san_line}
+extendedKeyUsage = ${eku}
+EOF
 
     openssl x509 -req -in "$TMP/${name}.csr" \
         -CA "$OUTPUT_DIR/ca.crt" -CAkey "$OUTPUT_DIR/ca.key" -CAcreateserial \
-        -out "$OUTPUT_DIR/${name}.crt" -days "$DAYS" -sha256 \
-        -extfile "$TMP/${name}.ext" -extensions v3 >/dev/null 2>&1
+        -out "$OUTPUT_DIR/${name}.crt" \
+        -days "$DAYS" -sha256 \
+        -extfile "$TMP/${name}.ext" -extensions v3 2>&1
 }
 
 log_info "输出目录: $OUTPUT_DIR"
 
 # 1) CA
-#    注意：openssl req -x509 不支持 -extfile（那是 x509 -req 的选项）。
-#    用 -addext 逐条加扩展，兼容 OpenSSL 3.x 和 LibreSSL。
-openssl req -x509 -newkey rsa:2048 -nodes \
-    -keyout "$OUTPUT_DIR/ca.key" -out "$OUTPUT_DIR/ca.crt" -days "$DAYS" -sha256 \
-    -subj "/CN=AlduxProxy-mTLS-CA" \
-    -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+gen_ca || { log_error "CA 生成失败"; exit 1; }
 log_info "已生成 CA: ca.crt / ca.key"
 
 # 2) gRPC 服务端证书（manager 用）—— 必须 serverAuth
-sign_leaf manager "manager" "serverAuth" "DNS:manager"
+sign_leaf manager "manager" "serverAuth" "DNS:manager" || { log_error "manager.crt 生成失败"; exit 1; }
 log_info "已生成 manager.crt / manager.key（serverAuth）"
 
 # 3) gRPC 客户端证书（node 用）—— 必须 clientAuth，否则会被 manager 拒绝
-sign_leaf node "node-001" "clientAuth" ""
+sign_leaf node "node-001" "clientAuth" "" || { log_error "node.crt 生成失败"; exit 1; }
 log_info "已生成 node.crt / node.key（clientAuth）"
 
 # 4) node 对外 8443 的证书（可选）
 if [[ -n "$DOMAIN" ]]; then
-    sign_leaf server "$DOMAIN" "serverAuth" "DNS:${DOMAIN},DNS:*.${DOMAIN}"
+    sign_leaf server "$DOMAIN" "serverAuth" "DNS:${DOMAIN},DNS:*.${DOMAIN}" || { log_error "server.crt 生成失败"; exit 1; }
     log_info "已生成 server.crt / server.key（8443, SAN=${DOMAIN}）"
 fi
 
