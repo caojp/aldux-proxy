@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -235,11 +237,21 @@ func (c *ManagerClient) Register() (*proto.Config, error) {
 		address = c.config.ListenAddress
 	}
 
+	// 从 ListenAddress 中解析实际监听端口，而不是硬编码 8443。
+	// 节点可以配置任意监听端口（如 :8443、:443、:8080），写死 8443 会导致
+	// manager 把错误的端口写进 DB，客户端连接时端口不匹配。
+	listenPort := 8443
+	if _, port, err := net.SplitHostPort(c.config.ListenAddress); err == nil && port != "" {
+		if p, err := strconv.Atoi(port); err == nil {
+			listenPort = p
+		}
+	}
+
 	resp, err := c.nodeClient.Register(ctx, &proto.RegisterRequest{
 		NodeId:         c.config.NodeID,
 		NodeName:       c.config.NodeName,
 		Address:        address,
-		Port:           8443,
+		Port:           int32(listenPort),
 		Location:       c.config.Location,
 		MaxConnections: c.config.MaxConnections,
 		MaxBandwidth:   c.config.MaxBandwidth,
@@ -461,9 +473,13 @@ func (c *ManagerClient) GetConfig() (*proto.Config, error) {
 	ctx, cancel := c.callContext(callTimeoutLong)
 	defer cancel()
 
+	c.mu.RLock()
+	secret := c.nodeSecret
+	c.mu.RUnlock()
+
 	resp, err := c.nodeClient.GetConfig(ctx, &proto.ConfigRequest{
 		NodeId:     c.config.NodeID,
-		NodeSecret: c.nodeSecret,
+		NodeSecret: secret,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("get config failed: %w", err)
