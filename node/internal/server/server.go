@@ -37,10 +37,17 @@ const (
 )
 
 // 服务器超时与周期参数。
+//
+// 注意：WebSocket 路径不能用 http.Server 的 ReadTimeout / WriteTimeout。
+// Go 的 net/http 把这两个超时算在整个连接生命周期上（从读请求头到写完响应），
+// 对 WebSocket 而言 WriteTimeout 一到就把底层 TCP 连接杀掉，
+// 表现为客户端突然收到 close 1006 (abnormal closure): unexpected EOF。
+// 因此对承载 WebSocket 的 HTTP 服务器，这两个值必须为 0（不限超时），
+// 连接活性交给 WebSocket 层的 ping/pong + smux keepalive 保障。
 const (
-	httpReadTimeout  = 30 * time.Second
-	httpWriteTimeout = 30 * time.Second
-	httpIdleTimeout  = 60 * time.Second
+	httpReadTimeout  = 0 // WebSocket 连接不设读超时
+	httpWriteTimeout = 0 // WebSocket 连接不设写超时（否则会杀掉长连接）
+	httpIdleTimeout  = 0 // WebSocket 连接不设空闲超时
 
 	shutdownTimeout = 30 * time.Second
 
@@ -51,6 +58,10 @@ const (
 	sessionIdleTimeout     = 30 * time.Minute
 
 	logBufferSize = 1000
+
+	// WebSocket ping/pong 超时：服务端每 15s 发 ping，客户端 30s 内未回 pong 则判定连接已死。
+	wsPingInterval = 15 * time.Second
+	wsPongTimeout  = 30 * time.Second
 )
 
 // Manager 地址端口约定：配置里给的是 gRPC 端口，透传认证请求时要换成 HTTP 端口。
@@ -320,6 +331,22 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 设置 WebSocket 心跳：服务端定期发 ping，客户端不回 pong 则判死。
+	// 这是连接活性的最终保障——http.Server 的超时已设为 0，
+	// 没有 ping/pong 就无法检测半开连接（TCP 已断但 OS 未通知）。
+	conn.SetPingHandler(func(appData string) error {
+		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
+	})
+	conn.SetPongHandler(func(string) error {
+		conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+		return nil
+	})
+	// 初始读截止时间：在收到第一条消息前也保留一个上限，防止握手后客户端不发数据的空占位
+	conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
+
+	// 启动服务端 ping 循环
+	go ns.startWSPing(conn)
+
 	// 生成连接ID
 	connectionID := fmt.Sprintf("conn-%d", time.Now().UnixNano())
 	userLog := log.ForUser(username, connectionID)
@@ -418,6 +445,26 @@ func (ns *NodeServer) startSessionCleanupLoop() {
 			log.Info(fmt.Sprintf("Cleaned %d inactive sessions", cleaned))
 		}
 	})
+}
+
+// startWSPing 每隔 wsPingInterval 向客户端发一个 WebSocket ping。
+// ping/pong 是检测半开连接的唯一可靠手段：TCP 层在 NAT 超时或
+// 网络切换后可能不通知应用层，只有 ping 不被 pong 才能发现。
+func (ns *NodeServer) startWSPing(conn *websocket.Conn) {
+	ticker := time.NewTicker(wsPingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ns.shutdownCh:
+			return
+		case <-ticker.C:
+			// WriteControl 不走 upgrader 的写锁，可安全并发调用
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+				return
+			}
+		}
+	}
 }
 
 // KickUser 踢出用户

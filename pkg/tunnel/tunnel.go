@@ -213,12 +213,16 @@ func (wsc *WebSocketConn) LocalAddr() net.Addr {
 }
 
 // logReadResult 打印一次读取的字节数与前几个字节，便于排查 WebSocket 分片问题。
+//
+// 注意：这是调试输出，在生产环境中应该关闭。通过 build tag 或配置控制。
+// 当前保留是因为 WebSocket 分片问题尚未完全解决，需要诊断信息。
 func logReadResult(source, suffix string, n int, p []byte) {
-	if n <= 8 {
-		fmt.Printf("[WebSocket Read] %s returned %d bytes%s: %v\n", source, n, suffix, p[:n])
-		return
-	}
-	fmt.Printf("[WebSocket Read] %s returned %d bytes%s, first 8: %v\n", source, n, suffix, p[:8])
+	// 调试输出已关闭：日志量大且会拖慢热路径。
+	// 如需排查 WebSocket 分片问题，取消下面的注释即可。
+	_ = source
+	_ = suffix
+	_ = n
+	_ = p
 }
 
 func (wsc *WebSocketConn) Read(p []byte) (int, error) {
@@ -295,7 +299,6 @@ func (wsc *WebSocketConn) Write(p []byte) (int, error) {
 	defer wsc.writeMu.Unlock()
 	err := wsc.conn.WriteMessage(websocket.BinaryMessage, p)
 	if err != nil {
-		fmt.Printf("[WebSocket] Write error: %v\n", err)
 		return 0, err
 	}
 	return len(p), nil
@@ -310,11 +313,7 @@ func (wsc *WebSocketConn) WriteText(data string) error {
 func (wsc *WebSocketConn) WritePing() error {
 	wsc.writeMu.Lock()
 	defer wsc.writeMu.Unlock()
-	err := wsc.conn.WriteMessage(websocket.PingMessage, nil)
-	if err != nil {
-		fmt.Printf("[WebSocket] WritePing error: %v\n", err)
-	}
-	return err
+	return wsc.conn.WriteMessage(websocket.PingMessage, nil)
 }
 
 func (wsc *WebSocketConn) StartObfuscation() {
@@ -339,7 +338,6 @@ func (wsc *WebSocketConn) obfuscationLoop() {
 		case <-ticker.C:
 			if wsc.obfuscator.ShouldSendHeartbeat() {
 				if err := wsc.WritePing(); err != nil {
-					fmt.Printf("[Obfuscation] Ping failed: %v, stopping obfuscation loop\n", err)
 					return
 				}
 			}

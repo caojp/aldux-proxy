@@ -160,6 +160,14 @@ func (cm *ConnectionManager) Connect(node *NodeInfo) error {
 	cm.isConnected = true
 	cm.connectTime = time.Now()
 
+	// 设置 pong 处理器：收到服务端 pong 后刷新读截止时间
+	cm.conn.SetPongHandler(func(string) error {
+		cm.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+		return nil
+	})
+	// 初始读截止时间：防止握手后服务端无响应的空占位
+	cm.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+
 	fmt.Printf("Connected to node: %s (%s)\n", node.Name, node.Location)
 
 	return nil
