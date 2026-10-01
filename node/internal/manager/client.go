@@ -252,6 +252,13 @@ func (c *ManagerClient) Register() (*proto.Config, error) {
 		return nil, fmt.Errorf("registration rejected: %s", resp.Message)
 	}
 
+	// 保存 manager 下发的节点密钥，后续所有 gRPC 调用都需要它做认证。
+	// 旧代码漏了这一步，导致 Register 之后的 Heartbeat / VerifyToken / ReportTraffic
+	// 全部因为 node-secret 为空而被 manager 拒绝（"invalid node credentials"）。
+	c.mu.Lock()
+	c.nodeSecret = resp.NodeSecret
+	c.mu.Unlock()
+
 	c.applyServerConfig(resp.Config)
 
 	return resp.Config, nil
