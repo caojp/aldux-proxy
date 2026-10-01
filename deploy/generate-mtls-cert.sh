@@ -103,11 +103,13 @@ sign_leaf() {
 log_info "输出目录: $OUTPUT_DIR"
 
 # 1) CA
+#    注意：openssl req -x509 不支持 -extfile（那是 x509 -req 的选项）。
+#    用 -addext 逐条加扩展，兼容 OpenSSL 3.x 和 LibreSSL。
 openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout "$OUTPUT_DIR/ca.key" -out "$OUTPUT_DIR/ca.crt" -days "$DAYS" -sha256 \
     -subj "/CN=AlduxProxy-mTLS-CA" \
-    -extfile <(printf '[v3]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\n') \
-    -extensions v3 >/dev/null 2>&1
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
 log_info "已生成 CA: ca.crt / ca.key"
 
 # 2) gRPC 服务端证书（manager 用）—— 必须 serverAuth
