@@ -45,6 +45,7 @@ type ConnectResponse struct {
 type StatusResponse struct {
 	Connected  bool   `json:"connected"`
 	ServerName string `json:"serverName"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 type LogResponse struct {
@@ -128,6 +129,9 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	clientMutex.Lock()
 	resp := StatusResponse{Connected: isConnected, ServerName: currentServer}
+	if !isConnected {
+		resp.Reason = lastDisconnectReason
+	}
 	clientMutex.Unlock()
 
 	writeJSON(w, resp)

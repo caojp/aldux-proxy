@@ -230,6 +230,27 @@ func TestHandleStatusReflectsConnectionState(t *testing.T) {
 	}
 }
 
+func TestHandleStatusIncludesDisconnectReason(t *testing.T) {
+	globals := saveConnGlobals()
+	defer globals.restore()
+
+	clientMutex.Lock()
+	isConnected = false
+	lastDisconnectReason = "network heartbeat lost"
+	clientMutex.Unlock()
+
+	rec := httptest.NewRecorder()
+	handleStatus(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+
+	var body StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	if body.Reason != "network heartbeat lost" {
+		t.Errorf("reason = %q, want disconnect reason", body.Reason)
+	}
+}
+
 // ============================================================================
 // handleLogs / handleClearLogs
 // ============================================================================

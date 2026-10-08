@@ -94,10 +94,10 @@ func run() error {
 
 	fmt.Println("Mux session established!")
 
-	stopWatcher := watchSession(muxSession)
+	stopWatcher, sessionClosed := watchSession(muxSession)
 	defer stopWatcher()
 
-	return runMuxMode(cfg, muxSession)
+	return runMuxMode(cfg, muxSession, sessionClosed)
 }
 
 // options 汇总全部命令行参数。
@@ -262,7 +262,7 @@ func runDirectMode(cfg *config.Config, wsConn *tunnel.WebSocketConn) error {
 }
 
 // runMuxMode 是正常的数据面路径：每条入站连接通过 mux 会话开启独立流。
-func runMuxMode(cfg *config.Config, muxSession *mux.MuxSession) error {
+func runMuxMode(cfg *config.Config, muxSession *mux.MuxSession, sessionClosed <-chan struct{}) error {
 	forward := func(_, _ string) (net.Conn, error) {
 		if muxSession.IsClosed() {
 			fmt.Println("[ERROR] Mux session is closed, cannot open stream")
@@ -286,14 +286,14 @@ func runMuxMode(cfg *config.Config, muxSession *mux.MuxSession) error {
 
 	fmt.Println("\nConnected successfully!")
 	fmt.Println("\nPress Ctrl+C to exit")
-	waitForSignal()
-	return nil
+	return waitForSignalOrSessionClose(sessionClosed)
 }
 
 // watchSession 监控 mux 会话状态，一旦关闭立即提示。
 // 返回的 stop 用于在正常退出时结束监控，避免 goroutine 泄漏。
-func watchSession(session *mux.MuxSession) (stop func()) {
+func watchSession(session *mux.MuxSession) (stop func(), sessionClosed <-chan struct{}) {
 	done := make(chan struct{})
+	closed := make(chan struct{})
 
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -306,6 +306,7 @@ func watchSession(session *mux.MuxSession) (stop func()) {
 			case <-ticker.C:
 				if session.IsClosed() {
 					fmt.Println("[ERROR] Mux session is closed! Connection may be lost.")
+					close(closed)
 					return
 				}
 			}
@@ -313,7 +314,20 @@ func watchSession(session *mux.MuxSession) (stop func()) {
 	}()
 
 	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }
+	return func() { once.Do(func() { close(done) }) }, closed
+}
+
+func waitForSignalOrSessionClose(sessionClosed <-chan struct{}) error {
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
+
+	select {
+	case <-sigChan:
+		return nil
+	case <-sessionClosed:
+		return errors.New("Mux session closed unexpectedly")
+	}
 }
 
 // connHandler 抽象“按连接处理”的代理实现，使 MixedProxy 与 HTTPProxy

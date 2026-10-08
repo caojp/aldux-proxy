@@ -92,6 +92,7 @@ export default function Dashboard() {
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<'overview' | 'logs'>('overview');
   const [connectionDuration, setConnectionDuration] = useState(0);
+  const [autoReconnecting, setAutoReconnecting] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showDiagnose, setShowDiagnose] = useState(false);
@@ -110,7 +111,11 @@ export default function Dashboard() {
   // 自动连接是否已尝试过（每次进入 Dashboard 只自动连一次）
   const autoConnectAttemptedRef = useRef(false);
   // 始终指向最新的 handleConnect，避免事件回调拿到过期的闭包
-  const handleConnectRef = useRef<(server?: ServerInfo) => Promise<void>>(async () => {});
+  const handleConnectRef = useRef<(server?: ServerInfo, reconnectGeneration?: number) => Promise<void>>(async () => {});
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectGenerationRef = useRef(0);
+  const reconnectActiveRef = useRef(false);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const logsContainerRef = useRef<HTMLDivElement>(null);
   // 供 SSE / 轮询回调读取最新连接状态，避免把状态写进 effect 依赖导致反复重建订阅
@@ -139,6 +144,83 @@ export default function Dashboard() {
       toastAutoTimerRef.current = null;
     }
   };
+
+  const cancelAutoReconnect = () => {
+    reconnectGenerationRef.current += 1;
+    reconnectActiveRef.current = false;
+    reconnectAttemptRef.current = 0;
+    setAutoReconnecting(false);
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  };
+
+  const scheduleAutoReconnect = (server: ServerInfo | null) => {
+    const state = useAppStore.getState();
+    if (!server || !state.isLoggedIn) return;
+    if (reconnectActiveRef.current && reconnectTimerRef.current !== null) return;
+    reconnectActiveRef.current = true;
+    setAutoReconnecting(true);
+    const generation = reconnectGenerationRef.current;
+    const delayMs = Math.min(1000 * 2 ** reconnectAttemptRef.current, 30000);
+
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+    }
+    addLog('warn', `代理连接中断，将在 ${Math.ceil(delayMs / 1000)} 秒后自动重连`);
+    reconnectTimerRef.current = window.setTimeout(async () => {
+      reconnectTimerRef.current = null;
+      const state = useAppStore.getState();
+      if (
+        generation !== reconnectGenerationRef.current ||
+        !reconnectActiveRef.current
+      ) {
+        return;
+      }
+      if (!state.isLoggedIn || state.connection.connected) {
+        cancelAutoReconnect();
+        return;
+      }
+      if (state.connection.disconnecting) {
+        cancelAutoReconnect();
+        return;
+      }
+      if (state.connection.connecting) {
+        scheduleAutoReconnect(server);
+        return;
+      }
+
+      addLog('info', `正在自动重连到服务器: ${server.name}`);
+      try {
+        if (window.electronAPI?.setSystemProxy) {
+          const proxyPort = state.config.proxyType === 'http' ? state.config.httpPort : state.config.socksPort;
+          await window.electronAPI.setSystemProxy(false, proxyPort, state.config.proxyType);
+        }
+        await handleConnectRef.current(server, generation);
+      } catch (err) {
+        console.warn('[auto-reconnect] attempt failed:', err);
+      }
+
+      const latest = useAppStore.getState();
+      if (generation !== reconnectGenerationRef.current || !reconnectActiveRef.current) return;
+      if (!latest.isLoggedIn || latest.connection.connected) {
+        cancelAutoReconnect();
+        return;
+      }
+      reconnectAttemptRef.current += 1;
+      scheduleAutoReconnect(server);
+    }, delayMs);
+  };
+
+  useEffect(() => () => {
+    reconnectGenerationRef.current += 1;
+    reconnectActiveRef.current = false;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
 
   const dismissToast = () => {
     if (!toast) return;
@@ -395,9 +477,11 @@ export default function Dashboard() {
             const data = JSON.parse(e.data);
             const cur = connectionRef.current;
             if (data.connected && !cur.connected) {
+              cancelAutoReconnect();
               connectionSuccess();
               refreshDashboardData({ silent: true });
             } else if (!data.connected && cur.connected) {
+              const reconnectServer = cur.currentServer || lastConnectedServerRef.current;
               disconnectionSuccess();
               const reason = typeof data.reason === 'string' && data.reason ? data.reason : '';
               if (useAppStore.getState().config.notifyOnDisconnect) {
@@ -411,6 +495,7 @@ export default function Dashboard() {
                   reason || '本地代理与节点之间的连接已中断'
                 );
               }
+              if (!cur.disconnecting) scheduleAutoReconnect(reconnectServer);
               refreshDashboardData({ silent: true });
             }
           } catch (err) {
@@ -463,16 +548,23 @@ export default function Dashboard() {
         if (!st.ok) return;
         const latest = useAppStore.getState().connection;
         if (st.connected && !latest.connected && !latest.connecting) {
+          cancelAutoReconnect();
           connectionSuccess();
         } else if (!st.connected && latest.connected) {
+          const reconnectServer = latest.currentServer || lastConnectedServerRef.current;
           disconnectionSuccess();
           if (useAppStore.getState().config.notifyOnDisconnect) {
-            showToast('error', '代理连接已断开', '本地代理与节点之间的连接已中断，请重新连接');
+            showToast(
+              'error',
+              '代理连接已断开',
+              st.reason || '本地代理与节点之间的连接已中断，请重新连接'
+            );
             window.electronAPI?.showNotification?.(
               'Aldux Proxy - 连接已断开',
-              '本地代理与节点之间的连接已中断'
+              st.reason || '本地代理与节点之间的连接已中断'
             );
           }
+          scheduleAutoReconnect(reconnectServer);
         }
       } catch {
         // 本地后端不可达时忽略，避免误报
@@ -495,6 +587,7 @@ export default function Dashboard() {
     const off = window.electronAPI.onAppEvent((payload) => {
       switch (payload.type) {
         case 'power-suspend': {
+          cancelAutoReconnect();
           addLog('warn', '系统即将睡眠，已关闭代理连接');
           if (payload.wasConnected) {
             // 立刻把 UI 切到未连接，避免唤醒后界面仍显示"已连接"
@@ -533,8 +626,11 @@ export default function Dashboard() {
         }
 
         case 'tunnel-lost': {
+          const current = useAppStore.getState().connection;
+          const reconnectServer = current.currentServer || lastConnectedServerRef.current;
           addLog('error', payload.message || '本地代理与节点之间的连接已中断');
           disconnectionSuccess();
+          if (!current.disconnecting) scheduleAutoReconnect(reconnectServer);
           if (useAppStore.getState().config.notifyOnDisconnect) {
             showToast('error', '代理连接已断开', payload.message || '本地代理与节点之间的连接已中断，请重新连接');
           }
@@ -542,8 +638,11 @@ export default function Dashboard() {
         }
 
         case 'backend-down': {
+          const current = useAppStore.getState().connection;
+          const reconnectServer = current.currentServer || lastConnectedServerRef.current;
           addLog('error', payload.message || '本地代理服务无响应');
           disconnectionSuccess();
+          if (!current.disconnecting) scheduleAutoReconnect(reconnectServer);
           break;
         }
 
@@ -621,16 +720,18 @@ export default function Dashboard() {
 
   const handleCancelConnect = async () => {
     if (!connection.connecting) return;
+    cancelAutoReconnect();
     addLog('warn', '用户手动取消连接，正在回滚...');
     await rollbackConnecting('用户手动取消', { userCancel: true });
   };
 
-  const handleConnect = async (serverOverride?: ServerInfo) => {
+  const handleConnect = async (serverOverride?: ServerInfo, reconnectGeneration?: number) => {
     const target = serverOverride || selectedServer;
     if (!target || !user) {
       addLog('error', '请先选择服务器节点');
       return;
     }
+    if (reconnectGeneration !== undefined && reconnectGeneration !== reconnectGenerationRef.current) return;
     clearConnectionError();
 
     const nodeApiUrl = config.nodeApiUrl || config.managerApiUrl;
@@ -654,6 +755,7 @@ export default function Dashboard() {
       }
     }
 
+    if (reconnectGeneration !== undefined && reconnectGeneration !== reconnectGenerationRef.current) return;
     startConnecting(target);
     addLog('info', `正在连接到服务器: ${target.name}...`);
 
@@ -687,6 +789,9 @@ export default function Dashboard() {
 
       if (result.success) {
         addLog('info', `成功连接到: ${target.name}`);
+        cancelAutoReconnect();
+        lastConnectedServerRef.current = target;
+        reconnectAttemptRef.current = 0;
         connectionSuccess();
         updateConfig({ selectedServer: target.id });
 
@@ -762,6 +867,7 @@ export default function Dashboard() {
   handleConnectRef.current = handleConnect;
 
   const handleDisconnect = async () => {
+    cancelAutoReconnect();
     startDisconnecting();
     addLog('info', '正在断开连接...');
 
@@ -790,6 +896,20 @@ export default function Dashboard() {
     }
   };
 
+  const handleCancelAutoReconnect = async () => {
+    if (!autoReconnecting) return;
+    cancelAutoReconnect();
+    addLog('info', '已取消自动重连');
+    if (useAppStore.getState().connection.connecting) {
+      await handleCancelConnect();
+      return;
+    }
+    await handleDisconnect();
+    if (useAppStore.getState().connection.disconnecting) {
+      disconnectionSuccess();
+    }
+  };
+
   /**
    * 退出登录：必须先断开代理并关闭系统代理，否则回到登录页后代理仍在后台跑，
    * 系统代理还会指向一个没人管的本地端口。
@@ -800,6 +920,7 @@ export default function Dashboard() {
    */
   const handleLogout = async () => {
     if (loggingOut) return;
+    cancelAutoReconnect();
     setLoggingOut(true);
 
     const needsDisconnect =
@@ -856,6 +977,15 @@ export default function Dashboard() {
   const trafficPercentage = isUnlimitedTraffic ? 0 : user ? calculatePercentage(user.trafficUsed, user.trafficTotal) : 0;
   const remainingDays = user ? daysRemaining(user.expiresAt) : null;
   const proxyPort = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+  const connectionLabel = connection.connected
+    ? '已连接'
+    : connection.disconnecting
+    ? '断开中...'
+    : autoReconnecting
+    ? '自动重连'
+    : connection.connecting
+    ? '连接中'
+    : '断开';
 
   const lastUpdatedText = lastUpdated
     ? `更新于 ${new Date(lastUpdated).toLocaleTimeString('zh-CN', { hour12: false })}`
@@ -1045,7 +1175,7 @@ export default function Dashboard() {
               <div className="relative">
                 <button
                   onClick={() => setServerDropdownOpen(!serverDropdownOpen)}
-                  disabled={connection.connected || connection.connecting}
+                  disabled={connection.connected || connection.connecting || autoReconnecting}
                   className="w-full card-inset p-3 flex items-center justify-between transition-colors hover:bg-hover disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1103,13 +1233,13 @@ export default function Dashboard() {
                 style={{
                   background: connection.connected
                     ? 'rgb(var(--ok) / 0.1)'
-                    : connection.connecting
+                    : connection.connecting || autoReconnecting
                     ? 'rgb(var(--warn) / 0.1)'
                     : 'rgb(var(--bg-inset))',
                   border: `1px solid ${
                     connection.connected
                       ? 'rgb(var(--ok) / 0.3)'
-                      : connection.connecting
+                      : connection.connecting || autoReconnecting
                       ? 'rgb(var(--warn) / 0.3)'
                       : 'rgb(var(--border-subtle))'
                   }`,
@@ -1117,7 +1247,7 @@ export default function Dashboard() {
               >
                 {connection.connected ? (
                   <Wifi className="animate-pulse shrink-0" size={20} style={{ color: 'rgb(var(--ok))' }} />
-                ) : connection.connecting ? (
+                ) : connection.connecting || autoReconnecting ? (
                   <RefreshCw className="animate-spin shrink-0" size={20} style={{ color: 'rgb(var(--warn))' }} />
                 ) : (
                   <WifiOff className="shrink-0" size={20} style={{ color: 'rgb(var(--fg-tertiary))' }} />
@@ -1128,18 +1258,12 @@ export default function Dashboard() {
                     style={{
                       color: connection.connected
                         ? 'rgb(var(--ok))'
-                        : connection.connecting
+                        : connection.connecting || autoReconnecting
                         ? 'rgb(var(--warn))'
                         : 'rgb(var(--fg-secondary))',
                     }}
                   >
-                    {connection.connected
-                      ? '已连接'
-                      : connection.connecting
-                      ? '连接中...'
-                      : connection.disconnecting
-                      ? '断开中...'
-                      : '未连接'}
+                    {connectionLabel}
                   </p>
                   {connection.connected && connection.startTime ? (
                     <p className="text-xs text-fg-tertiary">时长 {formatDuration(connectionDuration)}</p>
@@ -1170,7 +1294,16 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {connection.connecting ? (
+              {autoReconnecting ? (
+                <button
+                  onClick={handleCancelAutoReconnect}
+                  className="btn btn-ghost w-full !py-3.5"
+                  title="手动断开并停止后续自动重连"
+                >
+                  <X size={18} />
+                  断开并停止重连
+                </button>
+              ) : connection.connecting ? (
                 <div className="flex gap-2">
                   <button disabled className="btn btn-primary flex-1 !py-3.5">
                     <RefreshCw size={18} className="animate-spin" />

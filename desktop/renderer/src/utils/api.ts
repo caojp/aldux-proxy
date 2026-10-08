@@ -483,7 +483,7 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
 // 获取连接状态（通过本地 API）
 // ok=false 表示本地后端不可达（区别于"后端可达但未连接"），
 // 调用方必须据此避免把"后端没响应"误判成"连接已断开"。
-export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string; ok: boolean }> {
+export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string; reason: string; ok: boolean }> {
   const url = `${getLocalApiUrlSync()}/status`;
   try {
     const response = await api.get(url, { timeout: 4000 });
@@ -491,11 +491,12 @@ export async function getConnectionStatus(): Promise<{ connected: boolean; serve
     return {
       connected: data.connected === true,
       serverName: typeof data.serverName === 'string' ? data.serverName : '',
+      reason: typeof data.reason === 'string' ? data.reason : '',
       ok: true,
     };
   } catch (error) {
     console.error('Get status error:', error);
-    return { connected: false, serverName: '', ok: false };
+    return { connected: false, serverName: '', reason: '', ok: false };
   }
 }
 

@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func isConnectedNow() bool {
@@ -167,6 +168,44 @@ func TestHealthStateMarksDisconnectedAfterTwoConsecutiveFailures(t *testing.T) {
 	clientMutex.Unlock()
 	if reason == "" {
 		t.Error("lastDisconnectReason is empty, want an explanation for the UI")
+	}
+}
+
+func TestMarkDisconnectedStopsStaleClientProcess(t *testing.T) {
+	globals := saveConnGlobals()
+	defer globals.restore()
+
+	cmd := startIdleProcess(t)
+	clientMutex.Lock()
+	clientCmd = cmd
+	isConnected = true
+	currentServer = "us-east-1"
+	lastDisconnectReason = ""
+	clientMutex.Unlock()
+
+	snapshot := readConnSnapshot()
+	state := &healthState{}
+	state.markDisconnected(snapshot, "test disconnect")
+
+	if isConnectedNow() {
+		t.Fatal("connection remains marked connected after health failure")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale client process was not terminated")
+	}
+
+	clientMutex.Lock()
+	reason := lastDisconnectReason
+	clientMutex.Unlock()
+	if reason != "test disconnect" {
+		t.Errorf("lastDisconnectReason = %q, want the health failure reason", reason)
 	}
 }
 

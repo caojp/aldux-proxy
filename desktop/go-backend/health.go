@@ -122,7 +122,7 @@ func (s *healthState) tick() {
 		return
 	}
 
-	s.markDisconnected(snap.server, reason)
+	s.markDisconnected(snap, reason)
 }
 
 // processOrPortFailure 检查子进程存活与本地代理端口监听状态，返回失败原因。
@@ -148,18 +148,27 @@ func processOrPortFailure(snap connSnapshot) string {
 	return ""
 }
 
-// markDisconnected 置为断开、记录原因并广播给前端。
-func (s *healthState) markDisconnected(server, reason string) {
+// markDisconnected 置为断开、停止失效客户端并广播给前端。
+func (s *healthState) markDisconnected(snap connSnapshot, reason string) {
 	clientMutex.Lock()
-	wasConnected := isConnected
+	// 巡检使用的是快照；如果连接已被用户主动断开或已切换到新进程，
+	// 不得把较早巡检的结果应用到新连接上。
+	if !isConnected || clientCmd != snap.cmd {
+		clientMutex.Unlock()
+		s.portFailures = 0
+		s.probeFailures = 0
+		return
+	}
 	isConnected = false
 	lastDisconnectReason = reason
+	cmd := clientCmd
 	clientMutex.Unlock()
 
-	if wasConnected {
-		addLog("ERROR", fmt.Sprintf("代理连接已中断: %s（节点: %s）", reason, server))
-		broadcastStatus()
-	}
+	addLog("ERROR", fmt.Sprintf("代理连接已中断: %s（节点: %s）", reason, snap.server))
+	broadcastStatus()
+	// 仅标记状态会让失效客户端继续占用本地代理端口，导致后续重连失败。
+	// reapOnExit 持有 Wait()，这里仅发送 Kill 信号。
+	killProcess(cmd)
 
 	s.portFailures = 0
 	s.probeFailures = 0
