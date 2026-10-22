@@ -567,10 +567,10 @@ netstat -tlnp | grep -E '8090|50051|8443'
 # 测试健康检查接口
 curl http://localhost:8090/api/health
 
-# 测试登录
-curl -X POST http://localhost:8090/api/auth/login \
+# 测试登录（需先过滑块验证；此处示意，实际请走管理面板或桌面客户端登录）
+curl -X POST http://localhost:8090/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"<默认密码>"}'
+  -d '{"username":"admin","password":"<默认密码>","captcha_token":"<滑块验证token>","client":"web"}'
 
 # 查看日志
 tail -f logs/manager.log
@@ -1262,7 +1262,7 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip
 ### 访问地址
 
 ```
-http://your-server:9090
+http://your-server:8090
 ```
 
 ### 默认账号
@@ -1315,29 +1315,41 @@ http://your-server:9090
 #### 登录
 
 ```http
-POST /api/auth/login
+POST /api/v1/auth/login
 Content-Type: application/json
 
 {
   "username": "admin",
-  "password": "<默认密码>"
+  "password": "<默认密码>",
+  "captcha_token": "<滑块验证 token>",
+  "client": "web"
 }
 
 Response:
 {
-  "token": "eyJhbGciOiJIUzI1NiIs...",
-  "user": {
-    "id": 1,
-    "username": "admin",
-    "role": "admin"
+  "success": true,
+  "data": {
+    "token": "eyJhbGciOiJIUzI1NiIs...",
+    "expires_at": 1767110400,
+    "user_info": { "id": 1, "username": "admin", "role": "admin" },
+    "nodes": []
   }
 }
 ```
 
+> 登录需先通过滑块验证（`/api/v1/captcha/slider` 获取、`/verify` 验证拿 token）；`client` 取值 `web`（管理端，仅 admin）或 `desktop`（桌面客户端，放行所有启用用户）。
+
 #### 登出
 
 ```http
-POST /api/auth/logout
+POST /api/v1/auth/logout
+Authorization: Bearer <token>
+```
+
+#### 刷新 Token
+
+```http
+POST /api/v1/auth/refresh
 Authorization: Bearer <token>
 ```
 
@@ -1346,43 +1358,48 @@ Authorization: Bearer <token>
 #### 获取用户列表
 
 ```http
-GET /api/users?page=1&page_size=20
+GET /api/v1/users?page=1&page_size=20
 Authorization: Bearer <token>
 ```
 
 #### 创建用户
 
 ```http
-POST /api/users
+POST /api/v1/users/
 Authorization: Bearer <token>
 Content-Type: application/json
 
 {
   "username": "user1",
-  "password": "password123",
-  "enabled": true,
-  "traffic_limit": 10737418240
+  "password": "Password123!",
+  "role": "user",
+  "traffic_total": 100,
+  "expire_days": 30
 }
 ```
 
-#### 更新用户
+#### 更新用户 / 重置密码
 
 ```http
-PUT /api/users
+PUT /api/v1/users/{id}
 Authorization: Bearer <token>
 Content-Type: application/json
 
 {
-  "id": 1,
   "enabled": false,
-  "traffic_limit": 21474836480
+  "traffic_total": 200,
+  "expire_days": 60,
+  "role": "user",
+  "password": "NewPassword123!"
 }
 ```
+
+> `password` 字段为管理员重置密码（不校验旧密码）。
 
 #### 删除用户
 
 ```http
-DELETE /api/users?id=1
+DELETE /api/v1/users/{id}
 Authorization: Bearer <token>
 ```
 
@@ -1391,58 +1408,56 @@ Authorization: Bearer <token>
 #### 获取节点列表
 
 ```http
-GET /api/nodes?page=1&page_size=20
+GET /api/v1/nodes?page=1&page_size=20
 Authorization: Bearer <token>
 ```
 
 #### 获取在线节点
 
 ```http
-GET /api/nodes/online
+GET /api/v1/nodes/online
 Authorization: Bearer <token>
 ```
 
-#### 创建节点
+#### 节点详情 / 删除
 
 ```http
-POST /api/nodes
+GET    /api/v1/nodes/{node_id}
+DELETE /api/v1/nodes/{node_id}
 Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "name": "Node 01",
-  "address": "node01.example.com",
-  "port": 443,
-  "region": "CN-BJ",
-  "enabled": true
-}
 ```
+
+> 节点由 node 服务启动时自动向 Manager gRPC 注册，无需手动创建。
 
 ### 统计接口
 
 #### 获取仪表盘数据
 
 ```http
-GET /api/dashboard
+GET /api/v1/dashboard/stats
 Authorization: Bearer <token>
 
-Response:
+Response（管理员）:
 {
-  "total_users": 100,
-  "online_users": 25,
-  "total_nodes": 5,
-  "online_nodes": 4,
-  "total_traffic_today": 10737418240,
-  "active_connections": 156
+  "success": true,
+  "data": {
+    "total_users": 100,
+    "online_users": 25,
+    "total_nodes": 5,
+    "online_nodes": 4,
+    "server_time": 1767110400,
+    "is_admin": true,
+    "traffic_trend": [ { "date": "2026-10-13", "upload": 0, "download": 2684354560 } ],
+    "recent_logins": [ { "username": "admin", "ip_address": "1.2.3.4", "timestamp": "..." } ]
+  }
 }
 ```
 
-#### 获取流量统计
+> 管理员返回系统级统计（含近 7 天流量趋势与最近登录，真实数据）；普通用户返回个人统计（流量使用/剩余/百分比、活跃会话等）。
 
-```http
-GET /api/traffic?start_date=2024-01-01&end_date=2024-01-31
-Authorization: Bearer <token>
-```
+#### 完整 API 参考
+
+详细接口（日志、审计、限流、安全配置、会话、TOTP、偏好、热加载等）见 [docs/API.md](docs/API.md)。
 
 ---
 
@@ -1453,10 +1468,10 @@ Authorization: Bearer <token>
 登录 Web 管理面板后，进入"个人设置"页面修改密码，或使用 API：
 
 ```bash
-curl -X PUT http://localhost:9090/api/users \
+curl -X PUT http://localhost:8090/api/v1/users/1 \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
-  -d '{"id": 1, "password": "new-password"}'
+  -d '{"password": "new-password"}'
 ```
 
 ### 2. 如何添加新的代理节点？

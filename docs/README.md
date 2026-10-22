@@ -1243,66 +1243,94 @@ obfuscation:
 
 ### 6.1 管理面板 API
 
+> 完整接口参考见 [API.md](API.md)（2026-10-22 已按 `manager/internal/api/routes.go` 全面修订）。以下为常用接口速览，**统一前缀 `/api/v1`**，除健康检查/验证码/登录外均需 `Authorization: Bearer <JWT>`，响应统一包装为 `{ success, message, data }`。
+
 #### 认证接口
 
 ```
-POST /api/auth/login
-Request:  {"username": "admin", "password": "<默认密码>"}
-Response: {"token": "eyJhbGciOiJIUzI1NiIs..."}
+POST /api/v1/auth/login
+Request:  {"username": "admin", "password": "<默认密码>", "captcha_token": "<滑块 token>", "client": "web|desktop"}
+Response: {"success": true, "data": {"token": "...", "expires_at": ..., "user_info": {...}, "nodes": [...]}}
 
-POST /api/auth/logout
-Response: {"message": "logged out"}
+POST /api/v1/auth/logout
+POST /api/v1/auth/refresh
+
+GET  /api/v1/captcha/slider          # 获取滑块验证码
+POST /api/v1/captcha/slider/verify   # 验证滑块 → 返回一次性 captcha_token
 ```
 
 #### 用户管理
 
 ```
-GET /api/users
-Response: [{"username": "user1", "created_at": "...", ...}]
+GET    /api/v1/users                  # 用户列表（分页）
+POST   /api/v1/users/                 # 创建（username/password/role/traffic_total/expire_days）
+GET    /api/v1/users/{id}             # 详情
+PUT    /api/v1/users/{id}             # 更新（enabled/traffic_total/expire_days/role/password 重置）
+DELETE /api/v1/users/{id}             # 删除
 
-POST /api/users
-Request:  {"username": "user2", "password": "pass123"}
-
-DELETE /api/users?username=user2
-
-PUT /api/users
-Request:  {"username": "user1", "enabled": false, "traffic_limit": 10737418240}
+GET  /api/v1/user/profile             # 个人资料（traffic 统一字节）
+POST /api/v1/user/password            # 修改密码（old_password/new_password）
+POST /api/v1/user/kick                # 踢出用户（username/reason）
 ```
 
-#### 监控接口
+#### 节点管理
 
 ```
-GET /api/stats
-Response: {
-  "uptime": 3600000000000,
-  "online_users": 5,
-  "total_traffic": 107374182400,
-  "active_streams": 12
-}
-
-GET /api/online
-Response: [{"username": "user1", "ip": "192.168.1.100", ...}]
-
-POST /api/kick
-Request:  {"username": "user1"}
+GET    /api/v1/nodes                  # 节点列表
+GET    /api/v1/nodes/online           # 在线节点
+GET    /api/v1/nodes/{node_id}        # 节点详情
+DELETE /api/v1/nodes/{node_id}        # 删除节点
+GET    /api/v1/user/nodes             # 用户可用节点
 ```
 
-#### 日志接口
+#### 日志 / 审计
 
 ```
-GET /api/logs
-Response: [{"timestamp": "...", "username": "user1", "target_hmac": "abc123...", ...}]
+GET /api/v1/logs/errors?level=&username=&node_id=&keyword=   # 错误日志（后端关键字检索）
+GET /api/v1/logs/recent?limit=20                             # 最近错误
+GET /api/v1/logs/audit?username=&action=&resource=&keyword=&start_time=&end_time=  # 审计日志
+```
 
-DELETE /api/logs
+#### 管理端点（需 `PermSystemConfig`）
+
+```
+GET/POST/PUT /api/v1/admin/rate-limit/config    # 限流配置
+GET          /api/v1/admin/rate-limit/status    # 限流状态
+POST         /api/v1/admin/rate-limit/reset     # 重置限流
+GET/POST/PUT /api/v1/admin/security/config      # 安全配置
+POST         /api/v1/admin/config/reload        # 配置热加载
+```
+
+#### 会话 / TOTP / 偏好 / 仪表盘
+
+```
+GET/POST /api/v1/user/sessions            # 我的会话 / 撤销（session_id）
+POST     /api/v1/user/sessions/revoke-all # 撤销全部
+GET      /api/v1/admin/sessions           # 全部会话（管理员）
+GET/POST /api/v1/user/totp/status|generate|verify|disable   # TOTP 双因素
+GET/PUT/POST /api/v1/user/preferences     # 用户偏好
+GET      /api/v1/dashboard/stats          # 仪表盘统计（管理员系统级/普通用户个人级）
+GET      /api/v1/user/menus | /api/v1/user/notifications    # 菜单 / 通知
+```
+
+#### 健康检查与指标
+
+```
+GET /api/health     # 裸 JSON：{"status":"healthy","timestamp":...,"service":"aldux-proxy-manager"}
+GET /metrics        # Prometheus 指标（装配后可用）
 ```
 
 ### 6.2 API 认证
 
-除登录接口外，所有 API 需要在 Header 中携带 JWT Token：
+除健康检查、滑块验证码、登录外，所有 API 需要在 Header 中携带 JWT Token：
 
 ```
 Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
 ```
+
+- JWT 支持 HS256（默认）与 RS256（配置 `jwt.rsa_private_key_file` 后自动切换，存量 Token 需重新登录）；
+- 管理端登录按角色校验：web 来源仅 admin，desktop 来源放行所有启用用户；
+- 列表接口支持 `page` / `page_size` 分页。
 
 ---
 
