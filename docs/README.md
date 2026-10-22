@@ -1,7 +1,7 @@
 # Aldux-Proxy 技术文档
 
-**版本**: 1.0.0
-**更新日期**: 2026-05-26
+**版本**: 1.0.1
+**更新日期**: 2026-10-22（含 10-18 P0-P2 批次、连接检测改造与 10-19 web-admin 补齐、10-22 HarmonyOS 客户端）
 
 ---
 
@@ -20,6 +20,9 @@
    - 5.13 [双因素认证](#513-双因素认证-totp)
    - 5.14 [会话密钥轮换](#514-会话密钥轮换)
    - 5.15 [增强流量混淆](#515-增强流量混淆)
+   - 5.16 [Web 管理面板 (web-admin)](#516-web-管理面板-web-admin)
+   - 5.17 [移动端 (mobile/)](#517-移动端-mobile)
+   - 5.18 [HarmonyOS 客户端 (client-harmony/)](#518-harmonyos-客户端-client-harmony)
 6. [API参考](#6-api参考)
 7. [安全机制](#7-安全机制)
 8. [部署指南](#8-部署指南)
@@ -45,11 +48,14 @@ Aldux-Proxy 是一款高性能、安全可靠的代理服务器解决方案，�
 | **协议伪装** | 随机填充、心跳、伪装 JSON 消息 |
 | **UDP 转发** | SOCKS5 UDP Associate 支持 |
 | **用户认证** | bcrypt 密码哈希、JWT 会话管理 |
-| **Web 管理面板** | 内嵌 HTML 管理界面 |
+| **Web 管理面板** | React + TypeScript 现代化管理界面（独立前端项目 web-admin/）|
 | **IP ACL** | 白名单/黑名单访问控制 |
-| **流量配额** | 用户流量限制和计费支持 |
+| **流量配额** | 用户流量限制和计费支持（Manager 权威判定 + node 本地执行）|
 | **负载均衡** | 多节点轮询/加权分配 |
 | **ACME 证书** | Let's Encrypt 自动证书申请 |
+| **连接检测/自动重连** | 桌面端 5s 巡检 + 网络诊断分类 + 自动重连（2026-10-18）|
+| **证书钉扎** | CLI 客户端服务器证书指纹校验（certpin，2026-10-18 接入）|
+| **多平台客户端** | Windows/macOS/Linux 桌面 + Android（mobile/）+ HarmonyOS NEXT（client-harmony/）|
 
 ### 1.3 技术栈
 
@@ -58,6 +64,8 @@ Aldux-Proxy 是一款高性能、安全可靠的代理服务器解决方案，�
 - **WebSocket**: github.com/gorilla/websocket
 - **多路复用**: github.com/xtaci/smux
 - **HTTP/2**: golang.org/x/net (HTTP/2, h2c)
+- **桌面**: Electron 28 + React 18（desktop/）；**管理面板**: React 18 + Vite + Tailwind（web-admin/）
+- **鸿蒙**: ArkTS + HarmonyOS NEXT API 12（client-harmony/）
 
 ---
 
@@ -139,6 +147,7 @@ aldux-proxy/
 │   └── scripts/                # 图标生成等工具
 ├── web-admin/                  # Web 管理面板（React + TypeScript）
 ├── mobile/                     # 移动端（Flutter + Go core）
+├── client-harmony/             # HarmonyOS NEXT 客户端（ArkTS，API 12+）
 ├── pkg/                        # 公共库
 │   ├── auth/                   # JWT + bcrypt + TOTP 认证
 │   ├── config/                 # 配置加载
@@ -147,10 +156,10 @@ aldux-proxy/
 │   ├── logger/                 # 日志
 │   ├── mux/                    # smux 多路复用封装
 │   ├── proto/                  # gRPC 协议定义（node.proto）
-│   ├── proxy/                  # SOCKS5 / HTTP 代理协议 + 服务选择器
-│   ├── security/               # ACL / 限流 / 配额 / 证书固定
-│   ├── tunnel/                 # WebSocket 加密隧道 + 混淆 + 密钥轮换
-│   └── utils/                  # 通用工具（限流 / 邮件 / 滑块验证码）
+│   ├── proxy/                  # SOCKS5 / HTTP 代理协议 + 服务选择器 + autoupdate
+│   ├── security/               # 证书固定（certpin，已接入 client CLI）
+│   ├── tunnel/                 # WebSocket 加密隧道 + 混淆（utls/keyrotation 已标记废弃）
+│   └── utils/                  # 通用工具（限流 / 邮件 / 滑块验证码 / 熔断器）
 ├── configs/                    # 配置文件（manager/node/client.yaml）
 ├── deploy/                     # 部署脚本（systemd / 证书生成 / 安装脚本）
 ├── docker/                     # Docker 构建文件 + MySQL 初始化
@@ -1037,6 +1046,12 @@ go func() {
 
 ### 5.12 证书固定 (Certificate Pinning)
 
+> 📌 **状态（2026-10-18 已接入）：** 证书钉扎已接入 **client CLI**（`client/internal/connection` 的 TLS 校验）。
+> 配置方式见下方示例：在客户端配置文件 `tls` 段设置 `require_pin: true` 与 `pin_cert_fingerprints` 指纹列表；
+> 也可用环境变量 `REQUIRE_PIN` / `PIN_CERT_FINGERPRINTS`（逗号分隔）覆盖。
+> 注意：`require_pin: true` 但未配置指纹时，客户端拒绝启动（防止静默失效）。
+> 移动端（mobile_core）暂未启用钉扎（预留）；utls.go 中的 `SetCertPinFingerprints` 为 uTLS 路径，随 utls 一并标记废弃。
+
 防止中间人攻击的重要安全措施，客户端只接受预定义指纹的证书：
 
 ```go
@@ -1097,6 +1112,10 @@ auth:
 
 ### 5.14 会话密钥轮换
 
+> 🗑️ **状态（2026-10-18 产品决策）：已标记废弃。**
+> `pkg/tunnel/keyrotation.go` 仍存在但零生产引用；现有加密隧道使用 X25519 ECDHE 每次会话独立密钥（已具备前向保密），
+> 轮换需改两端协议、收益有限，故废弃。文件保留可逆，未来需要时可恢复。
+
 定期自动更换加密密钥，降低密钥泄露风险：
 
 ```go
@@ -1152,17 +1171,25 @@ obfuscation:
 
 ### 5.16 Web 管理面板 (web-admin)
 
+> 📌 **补充说明（2026-10-18）：** 管理面板为**独立前端项目** `web-admin/`（React 18 + Vite + react-router 7 + recharts + zustand，13 个页面），
+> 不再内嵌于 manager 的 `internal/admin/static`。部署时将 `web-admin/dist` 静态产物交由 manager 托管，或单独部署后对接 Manager HTTP API。
+> 📌 **补充说明（2026-10-19）：** 面板已完成多轮补齐并部署线上——
+> 登录滑块改为**弹窗模式**（交互与桌面客户端一致）；用户角色体系（admin 可登录管理端，普通用户仅客户端）；管理员重置密码；
+> 仪表盘流量趋势/最近登录为**真实数据**；审计/错误日志支持关键字**后端检索**；dark/light **主题切换**；流量单位与节点在线状态 BUG 修复。
+
 访问地址: `http://127.0.0.1:8090`（即 manager 的 HTTP 端口）
 
 默认管理员账号: `admin` / `<默认密码>`
 
 #### 5.16.1 功能特性
 
-- 实时统计仪表盘
-- 用户管理 (CRUD)
+- 实时统计仪表盘（近 7 天流量趋势 + 最近登录，真实数据）
+- 用户管理 (CRUD + 角色 admin/普通用户 + 管理员重置密码)
 - 在线用户监控
 - 连接日志 (目标地址 HMAC 脱敏)
 - 踢出用户功能
+- 审计/错误日志关键字检索（后端 LIKE）
+- dark/light 主题切换（跟随系统 + 手动 + localStorage 持久化）
 
 #### 5.16.2 安全特性
 
@@ -1176,11 +1203,39 @@ obfuscation:
 
 **滑动验证 (Slider Verification)**
 
-服务器端 Token 验证机制：
+服务器端 Token 验证机制（**10-19 已加固**）：
 1. 用户访问登录页面时，服务端生成一次性 VerifyToken
-2. Token 有效期：5 分钟
+2. Token 为 `captchaID.HMAC-SHA256(captchaID)`（进程级随机密钥签名，伪造拒绝）
 3. 用户完成滑动验证后，Token 被标记为已使用
-4. 登录时必须携带有效的 VerifyToken
+4. 登录时校验签名 + 已验滑块 + 未过期 → **一次性消费**（不可复用）
+5. 登录按来源校验角色：web 仅 admin，desktop 放行所有启用用户
+
+### 5.17 移动端 (mobile/)
+
+> 📌 **补录（2026-10-18）：** 本节为盘点补录，此前文档未记录该组件。
+
+| 组件 | 说明 |
+|------|------|
+| `mobile/flutter_app` | Flutter 前端：登录、主页、节点、统计、设置 5 屏 + VPN 状态组件 |
+| `mobile/mobile_core` | Go 核心：core.go / vpn.go / types.go，复用 `pkg/mux`、`pkg/proxy/relay` |
+| 原生能力 | Android VPN Service（`AlduxVpnService.kt`、`VpnManager.kt`）|
+| 构建 | `mobile/build-android.ps1`（编译 Go core + 打包 APK）|
+
+状态：已具雏形（android 目录有构建痕迹）；iOS 未开发。
+
+### 5.18 HarmonyOS 客户端 (client-harmony/)
+
+> 📌 **新增（2026-10-22）：** 纯血 HarmonyOS NEXT（API 12+ / HarmonyOS 5.0）客户端，独立工程，不依赖 desktop 任何代码。
+
+| 项 | 说明 |
+|----|------|
+| 工程 | `client-harmony/`（entry 模块 + build-profile + oh-package，DevEco Studio 5.0.12+ 可直接打开）|
+| 页面 | Login / Dashboard / Nodes / Logs / Settings 5 屏 + dark/light 双配色（AppStore 全局状态）|
+| 协议 | `wss`（WebSocket+TLS，8443 `/ws?token=xxx`）骨架已通；`kcp` / `tls-mix` 接口预留；自动降级 wss → kcp → tls-mix |
+| 原生能力 | 权限已声明（网络/VPN/后台/通知）；VpnService 接管全局流量 → socks 待实现 |
+| 联调清单 | SSE 与 manager 对齐、Tunnel 真机联调、滑块验证图、TOTP 动态显示（见 `client-harmony/README.md`）|
+
+状态：骨架已通（DevEco 可编译、单测骨架存在），端到端真机联调待做。
 
 ---
 

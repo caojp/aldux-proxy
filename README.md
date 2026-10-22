@@ -16,6 +16,7 @@
 - [客户端使用](#客户端使用)
   - [CLI 客户端](#cli-客户端)
   - [桌面客户端](#桌面客户端)
+  - [移动端（Android）](#移动端android)
 - [Web 管理面板](#web-管理面板)
 - [API 文档](#api-文档)
 - [常见问题](#常见问题)
@@ -24,7 +25,7 @@
 
 ## 项目介绍
 
-Aldux Proxy 是一个企业级的代理服务器解决方案，采用分布式架构设计，包含管理节点（Manager）、代理节点（Node）和客户端（Client）三个核心组件。
+Aldux Proxy 是一个企业级的代理服务器解决方案，采用分布式架构设计，包含管理节点（Manager）、代理节点（Node）和客户端（Client）三个核心组件，另含移动端（Android VPN，mobile/）、HarmonyOS 客户端（client-harmony/）与 Web 管理面板（web-admin/）三个前端组件。
 
 ### 主要特性
 
@@ -42,8 +43,10 @@ Aldux Proxy 是一个企业级的代理服务器解决方案，采用分布式�
 | **Web 管理面板** | React + TypeScript 现代化管理界面 |
 | **IP ACL** | 白名单/黑名单访问控制 |
 | **流量配额** | 用户流量限制和计费支持 |
-| **负载均衡** | 多节点轮询/加权分配 |
-| **多平台** | Windows/macOS/Linux 桌面客户端 |
+| **负载均衡** | 多节点分配（延迟优选，桌面端测速+连接最快）|
+| **多平台** | Windows/macOS/Linux 桌面客户端 + Android 移动端 + HarmonyOS NEXT 客户端 |
+| **连接检测/自动重连** | 桌面端 5s 巡检 + 网络诊断分类 + 自动重连（2026-10-18 改造）|
+| **证书钉扎** | CLI 客户端支持服务器证书指纹校验（`tls.require_pin`）|
 
 ### 应用场景
 
@@ -169,6 +172,20 @@ Aldux Proxy 是一个企业级的代理服务器解决方案，采用分布式�
    - 加密隧道建立
    - 系统代理配置
    - 桌面 GUI 界面
+
+4. **Mobile (移动端，mobile/)**
+   - Flutter 前端（登录/主页/节点/统计/设置 5 屏）
+   - Go 核心（mobile_core，复用 pkg/mux、pkg/proxy/relay）
+   - Android VPN Service（原生 VPN 通道）；iOS 未开发
+
+5. **Web Admin (管理面板，web-admin/)**
+   - React 18 + Vite + react-router 7 + recharts + zustand
+   - 13 个页面：登录、首页、仪表盘、用户、节点、会话、限流配置、安全配置、审计日志、错误日志、通知、个人资料、TOTP 设置
+   - 管理接口对接 Manager HTTP API；支持 dark/light 主题切换、用户角色（admin/普通用户）、滑块弹窗验证
+
+6. **HarmonyOS Client (鸿蒙客户端，client-harmony/)**
+   - 纯血 HarmonyOS NEXT（API 12+），独立工程，不依赖 desktop 代码
+   - 页面：Login / Dashboard / Nodes / Logs / Settings；wss 协议骨架已通（真机联调中）
 
 ---
 
@@ -1220,6 +1237,24 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip
 2. 赋予执行权限: `chmod +x Aldux\ Proxy.AppImage`
 3. 运行应用程序: `./Aldux\ Proxy.AppImage`
 
+### 移动端（Android）
+
+1. `mobile/` 包含 Flutter 前端（`flutter_app`）与 Go 核心（`mobile_core`）
+2. Android 构建：执行 `mobile/build-android.ps1`（编译 Go core + 打包 APK）
+3. 安装后登录 Manager 账号，通过 Android VPN Service 建立系统级代理
+4. 页面：登录、主页、节点、统计、设置
+
+> 状态：已具雏形（android 目录有构建痕迹）；iOS 未开发。详细见 `docs/README.md`。
+
+### HarmonyOS（client-harmony/）
+
+1. 独立工程，用 DevEco Studio（5.0.12+）打开 `client-harmony/` 目录
+2. 首次打开自动下载 SDK（HarmonyOS API 12），用华为账号免费注册个人开发者生成调试证书
+3. 手机开启「开发者模式 → USB 调试」，USB 连接后点 Run 装到真机（Pura 80 等）
+4. 页面：登录、主页、节点、日志、设置；协议按 wss → kcp → tls-mix 自动降级
+
+> 状态：骨架已通（DevEco 可编译），wss 真机联调 / VPN 接管等见 `client-harmony/README.md` 联调清单。
+
 ---
 
 ## Web 管理面板
@@ -1239,33 +1274,37 @@ http://your-server:9090
 
 1. **仪表盘**
    - 实时连接统计
-   - 流量监控图表
+   - 流量趋势图表（近 7 天真实数据）
    - 节点状态概览
-   - 在线用户列表
+   - 最近登录记录（真实数据）
 
 2. **用户管理**
-   - 用户增删改查
-   - 密码重置
+   - 用户增删改查（含角色：管理员 / 普通用户）
+   - 密码重置（管理员）
    - 流量配额设置
    - 账号启用/禁用
 
 3. **节点管理**
    - 节点注册与配置
-   - 节点状态监控
+   - 节点状态监控（在线/离线）
    - 负载均衡配置
    - 节点启用/禁用
 
 4. **审计日志**
-   - 登录日志
+   - 登录日志（登录成功自动记录）
    - 操作日志
    - 流量日志
-   - 错误日志
+   - 错误日志（关键字后端检索）
 
 5. **安全设置**
    - 双因素认证
    - IP 黑白名单
    - 速率限制
    - 证书管理
+
+6. **其他**
+   - dark/light 主题切换（跟随系统 + 手动切换）
+   - 滑块验证弹窗（与桌面客户端交互一致）
 
 ---
 
@@ -1507,6 +1546,20 @@ MIT License
 - 架构文档: [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md)
 
 ## 更新日志
+
+### v1.0.1 (2026-10-22)
+
+- 桌面端连接检测与自动重连改造（5s 巡检 / 网络诊断分类 / 自动重连状态机）
+- 桌面端 UI 与运维能力：日志级别过滤+关键词搜索、日志导出、节点延迟测速+连接最快、密码 safeStorage 加密存储
+- 桌面端设置：窗口置顶、开机自启、托盘快捷连接/断开、静默自动下载更新
+- Manager：数据库连接池、CSRF 保护（默认 log-only）、JWT RS256 支持、滑块验证码 HMAC 签名加固
+- Manager：节点熔断、配置热加载、到期提醒邮件、日志保留清理（每日 03:00）
+- Manager：用户角色体系（admin 管理端 / 普通用户客户端）、登录来源校验、管理员重置密码、登录日志记录
+- 流量修复：node 周期增量上报 + Manager 用户流量累加 + SSE 实时推送（界面流量不再停留 0）
+- node：全局连接数上限、连接中配额超额断开（ACL/限流口径对齐）、流量上报成功清零
+- CLI 客户端：证书钉扎（certpin）接入、静默更新 + Rollback 回滚
+- web-admin：滑块弹窗验证、dark/light 主题切换、仪表盘真实数据、日志关键字后端检索、流量单位/节点状态修复
+- 新增 HarmonyOS NEXT 客户端骨架（client-harmony/，wss 协议，真机联调中）
 
 ### v1.0.0 (2026-01-01)
 
