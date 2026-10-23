@@ -5,6 +5,8 @@ WORKDIR /app
 RUN apk add --no-cache git ca-certificates tzdata
 
 COPY go.mod go.sum ./
+# 国内网络无法直连 proxy.golang.org，改用 goproxy.cn 加速依赖下载
+ENV GOPROXY=https://goproxy.cn,direct
 RUN go mod download
 
 COPY . .

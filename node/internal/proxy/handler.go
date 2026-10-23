@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"sync"
@@ -45,7 +47,10 @@ func NewProxyHandler(sm *session.SessionManager, tu, td *int64, log *logger.Scop
 	}
 }
 
-// HandleWebSocket 在一条 WebSocket 上建立 mux 会话，并逐条处理其中的 SOCKS5 流。
+// HandleWebSocket 在一条 WebSocket 上处理 SOCKS5 请求。
+// 支持两种模式：
+// 1. 简单模式：直接在 WebSocket 上跑 SOCKS5（用于测试和简单客户端）
+// 2. Mux 模式：建立 smux 多路复用会话（用于多流复用）
 func (ph *ProxyHandler) HandleWebSocket(conn *websocket.Conn, username, connectionID string) {
 	defer conn.Close()
 
@@ -56,31 +61,105 @@ func (ph *ProxyHandler) HandleWebSocket(conn *websocket.Conn, username, connecti
 	log.Info("Starting obfuscation")
 	wsConn.StartObfuscation()
 
-	log.Info("Establishing mux session")
-
-	muxSession, err := mux.NewServerSession(wsConn)
+	// 预读 1 字节区分协议（不消费，字节保留在 br 缓冲区内）：
+	//   0x05 = SOCKS5 版本号 → Simple 模式
+	//   其余  = smux 帧版本号 → Mux 模式
+	br := bufio.NewReader(wsConn)
+	first, err := br.Peek(1)
 	if err != nil {
-		log.Error(fmt.Sprintf("Mux session failed: %v", err), err)
+		log.Warn(fmt.Sprintf("Failed to read protocol header: %v", err))
+		return
+	}
+
+	if first[0] == 0x05 {
+		log.Info("Simple mode: direct SOCKS5 over WebSocket")
+		ph.handleSimpleMode(br, wsConn, username, connectionID, log)
+		return
+	}
+
+	log.Info("Mux mode: smux multiplexed SOCKS5 streams")
+	ph.handleMuxMode(br, wsConn, username, connectionID, log)
+}
+
+// handleSimpleMode 简单模式：单条 WebSocket 上直接跑 SOCKS5，兼容旧客户端。
+func (ph *ProxyHandler) handleSimpleMode(br *bufio.Reader, wsConn *tunnel.WebSocketConn, username, connectionID string, log *logger.ScopedLogger) {
+	trafficStream := &TrafficStatStream{
+		Conn:         wsConn,
+		connectionID: connectionID,
+		upload:       ph.totalUpload,
+		download:     ph.totalDownload,
+		sessionMgr:   ph.sessionManager,
+	}
+
+	// 1. SOCKS5 握手阶段
+	log.Info("Waiting for SOCKS5 handshake...")
+	handshake := make([]byte, 3)
+	if _, err := io.ReadFull(br, handshake); err != nil {
+		log.Warn(fmt.Sprintf("Failed to read handshake: %v", err))
+		return
+	}
+	log.Info(fmt.Sprintf("Handshake received: %v", handshake))
+
+	// 回复握手：0x05 0x00（版本5，无认证）
+	resp := []byte{0x05, 0x00}
+	if _, err := trafficStream.Write(resp); err != nil {
+		log.Warn(fmt.Sprintf("Failed to send handshake response: %v", err))
+		return
+	}
+	log.Info("Handshake response sent")
+
+	// 2. SOCKS5 请求阶段（握手字节已从 br 消费完毕，后续直接读连接）
+	log.Info("Waiting for SOCKS5 request...")
+	req, err := proxy.ReadRequest(trafficStream)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Failed to read request: %v", err))
+		return
+	}
+	log.Info(fmt.Sprintf("Received SOCKS5 request: cmd=%d, dst=%s:%d", req.Command, req.DstAddr, req.DstPort))
+
+	switch req.Command {
+	case proxy.Connect:
+		ph.handleCONNECT(trafficStream, req, log)
+	case proxy.UDPAssociate:
+		ph.handleUDPAssociate(trafficStream, req, log)
+	default:
+		proxy.ReplyFailure(trafficStream, proxy.CommandNotSupported)
+	}
+}
+
+// handleMuxMode mux 模式：WebSocket 上建立 smux 会话，每条流处理一个 SOCKS5 会话。
+func (ph *ProxyHandler) handleMuxMode(br *bufio.Reader, wsConn *tunnel.WebSocketConn, username, connectionID string, log *logger.ScopedLogger) {
+	// 预读的 1 字节仍留在 br 缓冲区：读端走 br、写端与关闭走 wsConn。
+	conn := &bufferedConn{Reader: br, Writer: wsConn, Closer: wsConn}
+
+	muxSession, err := mux.NewServerSession(conn)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Failed to establish mux session: %v", err))
 		return
 	}
 	defer muxSession.Close()
 
-	log.Info("Mux session established")
+	log.Info("Mux session established, waiting for streams...")
 
 	var wg sync.WaitGroup
+	defer wg.Wait()
 
 	for {
 		stream, err := muxSession.AcceptStream()
 		if err != nil {
-			log.Warn(fmt.Sprintf("Stream accept failed: %v", err))
-			break
+			log.Warn(fmt.Sprintf("Mux session ended: %v", err))
+			return
 		}
-
 		wg.Add(1)
 		go ph.handleStream(stream, username, connectionID, &wg)
 	}
+}
 
-	wg.Wait()
+// bufferedConn 组合预读缓冲与底层连接：读走 bufio.Reader（含已预读字节），写/关走原连接。
+type bufferedConn struct {
+	io.Reader
+	io.Writer
+	io.Closer
 }
 
 // handleStream 读取一条流上的 SOCKS5 请求，并按命令分发。
