@@ -1,0 +1,80 @@
+name: Build & Deploy
+
+# 自动构建发布：
+# 1. push 到 master（或手动触发）后，在 GitHub Actions 上构建 manager/node 镜像
+# 2. 推送到 GHCR（ghcr.io/caojp/aldux-proxy-manager / -node）
+# 3. SSH 到服务器 pull 镜像并 up -d，服务器不保存源码
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  MANAGER_IMAGE: ghcr.io/caojp/aldux-proxy-manager
+  NODE_IMAGE: ghcr.io/caojp/aldux-proxy-node
+
+jobs:
+  build-and-push:
+    name: Build & push images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push manager
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.manager
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.MANAGER_IMAGE }}:latest
+            ${{ env.MANAGER_IMAGE }}:${{ github.sha }}
+
+      - name: Build & push node
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.node
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.NODE_IMAGE }}:latest
+            ${{ env.NODE_IMAGE }}:${{ github.sha }}
+
+  deploy:
+    name: Deploy to server
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_SSH_PORT }}
+          script: |
+            set -e
+            cd /opt/aldux-proxy/aldux-proxy
+            # 若仓库为私有、GHCR 包不可匿名拉取，取消下面注释并用 GHCR_TOKEN secret 登录
+            # echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            docker-compose pull manager node
+            docker-compose up -d --no-deps manager node
+            docker image prune -f
