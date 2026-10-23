@@ -23,7 +23,8 @@ services:
       - ./logs:/app/logs
     ports:
       - "8090:8090"
-      - "50051:50051"
+      # gRPC(50051) 仅限 Docker 内网 node→manager 使用，不映射公网
+      # 如需对外，请用 mTLS 后再映射
     networks:
       - aldux-network
     extra_hosts:
