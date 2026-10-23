@@ -3,6 +3,13 @@ node:
   id: "node-001"
   name: "Default Node"
   manager_address: "localhost:50051"
+  # Manager HTTP API (8090) 是否走 HTTPS。
+  # 正常情况下 Manager 8090 是明文 HTTP，保持 false。
+  # 如果 Manager 的 8090 端口外面套了 TLS（反代/证书），必须设 true，
+  # 否则 Node 代理请求会被 Manager TLS 层以
+  #   "Client sent an HTTP request to an HTTPS server" 拒绝，
+  # 前端表现为 captcha / auth 接口全部 400。
+  manager_http_tls: false
   secret: ""
   listen_address: ":8443"
   websocket_path: "/ws"
