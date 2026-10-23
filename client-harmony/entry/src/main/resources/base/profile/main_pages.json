@@ -1,0 +1,9 @@
+{
+  "src": [
+    "pages/Login",
+    "pages/Dashboard",
+    "pages/Nodes",
+    "pages/Logs",
+    "pages/Settings"
+  ]
+}
