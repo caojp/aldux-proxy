@@ -17,11 +17,14 @@ jwt:
   expire_hours: 24
 
 # cert_file 与 key_file 同时非空才启用 TLS；留空走明文。
+# ca_file 非空时强制双向 TLS（RequireAndVerifyClientCert），node 必须携带
+# 同一 CA 签发的客户端证书，否则握手失败（node 侧表现为 "context deadline exceeded"）。
 # 这三个值无法用环境变量清空（空值不覆盖），要关闭 TLS 需直接改本文件。
+# 启用 mTLS 时 node.yaml 的 grpc 段必须配套配置同一 CA 签发的证书。
 grpc:
-  cert_file: ""
-  key_file: ""
-  ca_file: ""
+  cert_file: "/app/certs/manager.crt"
+  key_file: "/app/certs/manager.key"
+  ca_file: "/app/certs/ca.crt"
 
 security:
   login_attempts:
