@@ -1,8 +1,6 @@
 services:
   manager:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.manager
+    image: ghcr.io/caojp/aldux-proxy-manager:latest
     container_name: aldux-manager
     restart: unless-stopped
     environment:
@@ -38,9 +36,7 @@ services:
       start_period: 60s
 
   node:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.node
+    image: ghcr.io/caojp/aldux-proxy-node:latest
     container_name: aldux-node
     restart: unless-stopped
     depends_on:
