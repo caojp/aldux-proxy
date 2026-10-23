@@ -13,6 +13,8 @@ type UserRepositoryInterface interface {
 	GetByUsername(username string) (*model.User, error)
 	GetByID(id uint) (*model.User, error)
 	List(page, pageSize int) ([]*model.User, int64, error)
+	// ListExpiringSoon 查询在 window 时间内即将过期的启用用户（到期提醒邮件用）
+	ListExpiringSoon(window time.Duration) ([]*model.User, error)
 }
 
 // ConnectionRepositoryInterface 连接仓库接口
@@ -57,8 +59,9 @@ type SystemConfigRepositoryInterface interface {
 type ErrorLogRepositoryInterface interface {
 	Create(log *model.ErrorLog) error
 	BatchCreate(logs []*model.ErrorLog) error
-	List(page, pageSize int, level, username, nodeID string) ([]*model.ErrorLog, int64, error)
+	List(page, pageSize int, level, username, nodeID, keyword string) ([]*model.ErrorLog, int64, error)
 	GetRecentErrors(limit int) ([]*model.ErrorLog, error)
+	CleanupOld(before time.Time) (int64, error)
 }
 
 // TrafficLogRepositoryInterface 流量日志仓库接口
@@ -66,6 +69,14 @@ type TrafficLogRepositoryInterface interface {
 	Create(log *model.TrafficLog) error
 	GetUserTraffic(userID uint, startTime, endTime time.Time) (int64, int64, error)
 	GetNodeTraffic(nodeID string, startTime, endTime time.Time) (int64, int64, error)
+	GetTrafficTrend(start time.Time, limit int) ([]TrafficTrendPoint, error)
+}
+
+// LoginLogRepositoryInterface 登录日志仓库接口
+type LoginLogRepositoryInterface interface {
+	Create(log *model.LoginLog) error
+	GetRecent(limit int) ([]model.LoginLog, error)
+	CleanupOld(before time.Time) (int64, error)
 }
 
 // SessionRepositoryInterface 会话仓库接口

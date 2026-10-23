@@ -36,6 +36,8 @@ type UpdateManager struct {
 	updateURL      string
 	downloadDir    string
 	httpClient     *http.Client
+	// Silent 静默模式（P2 改造）：为 true 时不输出交互提示，供无人值守/静默更新使用。
+	Silent bool
 }
 
 func NewUpdateManager(currentVersion, updateURL string) *UpdateManager {
@@ -137,6 +139,18 @@ func (u *UpdateManager) DownloadUpdate(info *UpdateInfo) (string, error) {
 	return localPath, nil
 }
 
+// logf 静默模式下不输出交互提示。
+func (u *UpdateManager) logf(format string, args ...interface{}) {
+	if !u.Silent {
+		fmt.Printf(format, args...)
+	}
+}
+
+// ApplyUpdate 应用下载好的更新包。
+//
+// 增量/差分更新（P2 口径）：本地当前仅支持全量包（zip 内直接替换可执行文件）。
+// 增量差分依赖服务端生成差分包（如 bsdiff 补丁），本组件预留 ApplyUpdate 分支，
+// 待服务端支持后在此扩展 .patch 分支即可；文档口径见《P2批次实施记录》。
 func (u *UpdateManager) ApplyUpdate(updatePath string) error {
 	ext := filepath.Ext(updatePath)
 	switch ext {
@@ -202,6 +216,8 @@ func (u *UpdateManager) replaceExecutable(newExePath string) error {
 	}
 
 	backupPath := currentExe + ".bak"
+	// 先移除可能存在的旧备份，保证备份的是"当前运行的版本"
+	_ = os.Remove(backupPath)
 	err = os.Rename(currentExe, backupPath)
 	if err != nil {
 		return err
@@ -209,12 +225,36 @@ func (u *UpdateManager) replaceExecutable(newExePath string) error {
 
 	err = os.Rename(newExePath, currentExe)
 	if err != nil {
-		os.Rename(backupPath, currentExe)
+		// 新文件替换失败：立即还原备份
+		_ = os.Rename(backupPath, currentExe)
 		return err
 	}
 
-	os.Remove(backupPath)
+	// P2 改造（回滚支持）：保留 .bak 备份，不自动删除——
+	// 启动校验失败或运行时异常时可调用 Rollback() 还原上一版本。
+	u.logf("Update applied. Backup retained at %s (use Rollback() to restore)\n", backupPath)
 	return nil
+}
+
+// Rollback 回滚到更新前的版本（P2 改造）：
+// 若上一次更新保留了 .bak 备份，将其还原为当前可执行文件。
+// 返回 (是否执行了回滚, 错误)。
+func (u *UpdateManager) Rollback() (bool, error) {
+	currentExe, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+
+	backupPath := currentExe + ".bak"
+	if _, err := os.Stat(backupPath); os.IsNotExist(err) {
+		return false, nil
+	}
+
+	if err := os.Rename(backupPath, currentExe); err != nil {
+		return false, err
+	}
+	u.logf("Rolled back to previous version\n")
+	return true, nil
 }
 
 func (u *UpdateManager) UpdateAndRestart() error {
@@ -223,8 +263,8 @@ func (u *UpdateManager) UpdateAndRestart() error {
 		return err
 	}
 
-	fmt.Printf("Found update: %s\n", info.Version)
-	fmt.Printf("Changelog: %s\n", info.Changelog)
+	u.logf("Found update: %s\n", info.Version)
+	u.logf("Changelog: %s\n", info.Changelog)
 
 	updatePath, err := u.DownloadUpdate(info)
 	if err != nil {
@@ -233,6 +273,11 @@ func (u *UpdateManager) UpdateAndRestart() error {
 
 	err = u.ApplyUpdate(updatePath)
 	if err != nil {
+		// 应用失败时尝试回滚，并返回原始错误
+		u.logf("Apply failed, attempting rollback...\n")
+		if _, rbErr := u.Rollback(); rbErr != nil {
+			u.logf("Rollback failed: %v\n", rbErr)
+		}
 		return err
 	}
 
@@ -242,6 +287,11 @@ func (u *UpdateManager) UpdateAndRestart() error {
 	}
 
 	return nil
+}
+
+// SetSilent 切换静默模式（P2 改造）：关闭交互输出，供定时/无人值守更新。
+func (u *UpdateManager) SetSilent(silent bool) {
+	u.Silent = silent
 }
 
 func (u *UpdateManager) restart() error {

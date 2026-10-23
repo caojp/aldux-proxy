@@ -162,6 +162,7 @@ func (h *APIHandler) routes() []route {
 
 		// ---- 安全配置 ----
 		{pattern: "/api/v1/admin/security/config", handler: h.HandleSecurityConfig, methods: []string{get, post, put}, auth: true, perm: perms},
+		{pattern: "/api/v1/admin/config/reload", handler: h.HandleConfigReload, methods: []string{post}, auth: true, perm: perms},
 
 		// ---- 会话管理 ----
 		{pattern: "/api/v1/user/sessions", handler: h.GetMySessions, methods: []string{get}, auth: true, rateLimit: userRateLimit},

@@ -76,6 +76,38 @@ export function Dashboard() {
   // 判断是否为管理员（有用户管理或节点管理权限）
   const isAdmin = user?.role === 'admin' || user?.role === 'viewer';
 
+  // 真实流量趋势（后端按天聚合），无数据时回退 mock 示例
+  const trafficData = stats?.traffic_trend?.length
+    ? stats.traffic_trend.map((t) => ({
+        date: String(t.date).slice(5), // YYYY-MM-DD → MM-DD
+        upload: Number(t.upload),
+        download: Number(t.download),
+      }))
+    : mockTrafficData;
+
+  // 最近登录（后端 login_logs 最近 8 条），无数据时回退 mock
+  const fmtTime = (ts: number | string): string => {
+    if (typeof ts === 'number' && ts > 0) return formatTimestamp(ts);
+    if (typeof ts === 'string') {
+      const d = new Date(ts);
+      return d.toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    return '-';
+  };
+  const recentLogins = stats?.recent_logins?.length
+    ? stats.recent_logins.map((l) => ({
+        username: l.username,
+        ip: l.ip_address,
+        time: fmtTime(l.timestamp),
+        success: l.success,
+      }))
+    : mockRecentLogins;
+
   const handleRefresh = async () => {
     const result = await statsQuery.reload();
     if (result.status === 'ok') infoToast('数据已刷新');
@@ -235,7 +267,7 @@ export function Dashboard() {
                 <Shield className="w-5 h-5 text-primary-400" />
               </div>
               <div className="space-y-3">
-                <div className="flex items-center justify-between p-3 bg-dark-900/50 rounded-lg">
+                <div className="flex items-center justify-between p-3 bg-white dark:bg-slate-900/50 rounded-lg">
                   <div className="flex items-center gap-3">
                     <div className={`w-2 h-2 rounded-full ${stats.enabled ? 'bg-emerald-500' : 'bg-red-500'}`} />
                     <span className="text-white text-sm">账户状态</span>
@@ -244,7 +276,7 @@ export function Dashboard() {
                     {stats.enabled ? '正常' : '已禁用'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between p-3 bg-dark-900/50 rounded-lg">
+                <div className="flex items-center justify-between p-3 bg-white dark:bg-slate-900/50 rounded-lg">
                   <div className="flex items-center gap-3">
                     <Key className="w-4 h-4 text-dark-400" />
                     <span className="text-white text-sm">双因素认证</span>
@@ -253,7 +285,7 @@ export function Dashboard() {
                     {stats.totp_enabled ? '已启用' : '未启用'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between p-3 bg-dark-900/50 rounded-lg">
+                <div className="flex items-center justify-between p-3 bg-white dark:bg-slate-900/50 rounded-lg">
                   <div className="flex items-center gap-3">
                     <Clock className="w-4 h-4 text-dark-400" />
                     <span className="text-white text-sm">到期时间</span>
@@ -280,7 +312,7 @@ export function Dashboard() {
               </div>
               <div className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={mockTrafficData}>
+                  <AreaChart data={trafficData}>
                     <defs>
                       <linearGradient id="uploadGradient" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
@@ -293,7 +325,7 @@ export function Dashboard() {
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
                     <XAxis dataKey="date" stroke="#64748b" fontSize={12} />
-                    <YAxis stroke="#64748b" fontSize={12} />
+                    <YAxis stroke="#64748b" fontSize={12} tickFormatter={(v: number) => formatBytes(v)} />
                     <Tooltip
                       contentStyle={{
                         backgroundColor: '#1e293b',
@@ -301,6 +333,7 @@ export function Dashboard() {
                         borderRadius: '8px',
                       }}
                       labelStyle={{ color: '#f1f5f9' }}
+                      formatter={(value: number | string, name: string) => [formatBytes(Number(value)), name]}
                     />
                     <Area
                       type="monotone"
@@ -330,10 +363,10 @@ export function Dashboard() {
                 </div>
               </div>
               <div className="space-y-3">
-                {mockRecentLogins.map((login, index) => (
+                {recentLogins.map((login, index) => (
                   <div
                     key={index}
-                    className="flex items-center justify-between p-3 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+                    className="flex items-center justify-between p-3 bg-white dark:bg-slate-900/50 rounded-lg hover:bg-dark-900 transition-colors"
                   >
                     <div className="flex items-center gap-3">
                       <div className={`w-2 h-2 rounded-full ${
@@ -363,7 +396,7 @@ export function Dashboard() {
                   <button
                     key={item.path}
                     onClick={() => navigate(item.path)}
-                    className="flex flex-col items-center gap-2 p-4 bg-dark-900/50 rounded-lg hover:bg-dark-900 transition-colors"
+                    className="flex flex-col items-center gap-2 p-4 bg-white dark:bg-slate-900/50 rounded-lg hover:bg-dark-900 transition-colors"
                   >
                     <Icon className="w-6 h-6 text-primary-400" />
                     <span className="text-white text-sm">{item.label}</span>

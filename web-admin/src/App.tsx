@@ -1,6 +1,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useEffect } from 'react';
 import { useAuthStore } from './stores/useAuthStore';
+import { useTheme } from './hooks/useTheme';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Users } from './pages/Users';
@@ -18,6 +19,8 @@ import { ToastContainer } from './components/Toast';
 
 function App() {
   const { initAuth } = useAuthStore();
+  // 主题由 useTheme 管理在 <html> 上（localStorage 持久化 + 系统偏好），无需包一层固定 class
+  useTheme();
 
   useEffect(() => {
     initAuth();
@@ -31,7 +34,6 @@ function App() {
 
   return (
     <Router>
-      <div className="dark">
         <ToastContainer />
         <Routes>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -130,7 +132,6 @@ function App() {
         {/* Catch all */}
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
-      </div>
     </Router>
   );
 }

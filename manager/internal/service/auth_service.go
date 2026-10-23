@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -36,6 +37,10 @@ type AuthService struct {
 	auditService  *AuditService
 	userRepo      repository.UserRepositoryInterface
 	settings      SecuritySettings
+
+	// rsaPrivateKey 配置后使用 RS256 非对称签名；为 nil 时回退 HS256。
+	// 仅在启动期通过 SetRSAPrivateKey 设置一次，运行期只读。
+	rsaPrivateKey *rsa.PrivateKey
 
 	blacklistRepo  repository.BlacklistRepositoryInterface
 	blacklistMutex sync.RWMutex
@@ -151,6 +156,28 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
+// SetRSAPrivateKey 启用 RS256 非对称签名。仅在启动期调用，运行期只读。
+// 配置后签发的 Token 将无法被旧的 HS256 验证逻辑接受，切换前需评估存量 Token 影响。
+func (s *AuthService) SetRSAPrivateKey(key *rsa.PrivateKey) {
+	s.rsaPrivateKey = key
+}
+
+// signingMethod 返回当前生效的签名算法：配置了 RSA 私钥则 RS256，否则 HS256。
+func (s *AuthService) signingMethod() jwt.SigningMethod {
+	if s.rsaPrivateKey != nil {
+		return jwt.SigningMethodRS256
+	}
+	return jwt.SigningMethodHS256
+}
+
+// signingKey 返回当前生效的签名密钥。
+func (s *AuthService) signingKey() interface{} {
+	if s.rsaPrivateKey != nil {
+		return s.rsaPrivateKey
+	}
+	return s.jwtSecret
+}
+
 // GenerateToken 生成JWT Token
 func (s *AuthService) GenerateToken(userID uint, username string, clientIP string) (tokenString string, tokenID string, fingerprint string, expireTime time.Time, err error) {
 	expireTime = time.Now().Add(s.jwtExpireTime)
@@ -173,8 +200,8 @@ func (s *AuthService) GenerateToken(userID uint, username string, clientIP strin
 		},
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err = token.SignedString(s.jwtSecret)
+	token := jwt.NewWithClaims(s.signingMethod(), claims)
+	tokenString, err = token.SignedString(s.signingKey())
 	if err != nil {
 		return "", "", "", time.Time{}, err
 	}
@@ -198,10 +225,17 @@ func generateTokenID() string {
 // ParseToken 解析JWT Token
 func (s *AuthService) ParseToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		switch token.Method.(type) {
+		case *jwt.SigningMethodHMAC:
+			return s.jwtSecret, nil
+		case *jwt.SigningMethodRSA:
+			if s.rsaPrivateKey == nil {
+				return nil, errors.New("RSA public key not configured")
+			}
+			return &s.rsaPrivateKey.PublicKey, nil
+		default:
 			return nil, errors.New("unexpected signing method")
 		}
-		return s.jwtSecret, nil
 	})
 
 	if err != nil {

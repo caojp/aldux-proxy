@@ -118,6 +118,20 @@ func (h *APIHandler) verifyTOTP(w http.ResponseWriter, user *model.User, code st
 	return true
 }
 
+// checkAdminWebAccess 区分登录来源：管理端（web）只允许 admin 角色登录，
+// 普通用户仅用于桌面客户端。未显式标记 desktop 的请求一律按管理端处理。
+func (h *APIHandler) checkAdminWebAccess(w http.ResponseWriter, req *LoginRequest, user *model.User, ctx loginCtx) bool {
+	if req.Client == "desktop" { // 桌面客户端：所有启用用户均可登录
+		return true
+	}
+	if user.Role != model.RoleAdmin {
+		ctx.reject(w, "non-admin user attempted web login",
+			"普通用户仅支持客户端登录，无法访问管理端", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 // recordLoginMetric 上报登录指标；指标服务未启用时是空操作。
 func (h *APIHandler) recordLoginMetric(success bool) {
 	if h.metricsService != nil {

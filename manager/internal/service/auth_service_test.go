@@ -2,6 +2,10 @@ package service
 
 import (
 	"aldux-proxy/manager/internal/repository"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,3 +211,43 @@ func TestAuthService_CleanupBlacklist(t *testing.T) {
 	service.blacklistMutex.RUnlock()
 	assert.False(t, exists)
 }
+
+func TestAuthService_RS256(t *testing.T) {
+	secret := "this-is-a-very-long-secret-key-for-jwt-testing"
+
+	// 生成测试用 RSA 密钥对
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NoError(t, err)
+
+	service, err := NewAuthService(secret, 24, nil, nil)
+	assert.NoError(t, err)
+	service.SetRSAPrivateKey(rsaKey)
+
+	// 签发后应能正常解析（RS256 验证路径）
+	token, _, _, _, err := service.GenerateToken(1, "alice", "127.0.0.1")
+	assert.NoError(t, err)
+
+	// 头部 alg 应为 RS256
+	parts := strings.Split(token, ".")
+	assert.Len(t, parts, 3)
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	assert.NoError(t, err)
+	assert.Contains(t, string(headerBytes), `"alg":"RS256"`)
+
+	claims, err := service.ParseToken(token)
+	assert.NoError(t, err)
+	assert.Equal(t, uint(1), claims.UserID)
+	assert.Equal(t, "alice", claims.Username)
+
+	// RS256 Token 不能被未配置 RSA 的实例（HS256 keyfunc）验证
+	plainService, _ := NewAuthService(secret, 24, nil, nil)
+	_, err = plainService.ParseToken(token)
+	assert.Error(t, err)
+
+	// 未配置 RSA 时仍为 HS256，行为与旧版一致
+	hsToken, _, _, _, err := plainService.GenerateToken(2, "bob", "127.0.0.1")
+	assert.NoError(t, err)
+	_, err = plainService.ParseToken(hsToken)
+	assert.NoError(t, err)
+}
+

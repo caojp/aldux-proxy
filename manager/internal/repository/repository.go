@@ -111,6 +111,18 @@ func (r *UserRepository) List(page, pageSize int) ([]*model.User, int64, error) 
 	return Paginate[*model.User](r.db, &model.User{}, ListOptions{Page: page, PageSize: pageSize})
 }
 
+// ListExpiringSoon 查询在 window 时间内即将过期的启用用户（用于到期提醒邮件）。
+// 条件：账户启用、过期时间在未来、且在提醒窗口内。
+func (r *UserRepository) ListExpiringSoon(window time.Duration) ([]*model.User, error) {
+	now := time.Now()
+	deadline := now.Add(window)
+	var users []*model.User
+	err := r.db.
+		Where("enabled = ? AND expires_at > ? AND expires_at <= ?", true, now, deadline).
+		Find(&users).Error
+	return users, err
+}
+
 // NodeRepository 节点仓库
 type NodeRepository struct {
 	db *gorm.DB
@@ -358,6 +370,26 @@ func (r *TrafficLogRepository) GetNodeTraffic(nodeID string, start, end time.Tim
 	return r.sumTraffic("node_id", nodeID, start, end)
 }
 
+// TrafficTrendPoint 一天内的上下行流量汇总（按自然日分组）。
+type TrafficTrendPoint struct {
+	Date     string `gorm:"column:day" json:"date"` // YYYY-MM-DD
+	Upload   int64  `gorm:"column:upload" json:"upload"`
+	Download int64  `gorm:"column:download" json:"download"`
+}
+
+// GetTrafficTrend 汇总 start 之后按天分组的上下行流量（不含当天之后的空天）。
+func (r *TrafficLogRepository) GetTrafficTrend(start time.Time, limit int) ([]TrafficTrendPoint, error) {
+	var points []TrafficTrendPoint
+	err := r.db.Model(&model.TrafficLog{}).
+		Select("DATE(period_start) as day, SUM(bytes_upload) as upload, SUM(bytes_download) as download").
+		Where("period_start >= ?", start).
+		Group("DATE(period_start)").
+		Order("day ASC").
+		Limit(limit).
+		Scan(&points).Error
+	return points, err
+}
+
 // ErrorLogRepository 错误日志仓库
 type ErrorLogRepository struct {
 	db *gorm.DB
@@ -383,7 +415,7 @@ func (r *ErrorLogRepository) BatchCreate(logs []*model.ErrorLog) error {
 }
 
 // List 获取错误日志列表
-func (r *ErrorLogRepository) List(page, pageSize int, level, username, nodeID string) ([]*model.ErrorLog, int64, error) {
+func (r *ErrorLogRepository) List(page, pageSize int, level, username, nodeID, keyword string) ([]*model.ErrorLog, int64, error) {
 	filter := func(q *gorm.DB) *gorm.DB {
 		if level != "" {
 			q = q.Where("level = ?", level)
@@ -394,6 +426,12 @@ func (r *ErrorLogRepository) List(page, pageSize int, level, username, nodeID st
 		if nodeID != "" {
 			q = q.Where("node_id = ?", nodeID)
 		}
+		if keyword != "" {
+			like := "%" + keyword + "%"
+			// 恢复 LIKE 检索：ngram FULLTEXT 索引在此数据规模下构建会打满服务器，
+			// 性能保障改由日志保留清理任务（每日清理 90 天前数据）承担。
+			q = q.Where("message LIKE ? OR username LIKE ? OR node_id LIKE ?", like, like, like)
+		}
 		return q
 	}
 
@@ -403,6 +441,12 @@ func (r *ErrorLogRepository) List(page, pageSize int, level, username, nodeID st
 		Order:    "timestamp DESC",
 		Filter:   filter,
 	})
+}
+
+// CleanupOld 删除 before 之前（含）的错误日志，返回删除条数。
+func (r *ErrorLogRepository) CleanupOld(before time.Time) (int64, error) {
+	res := r.db.Where("timestamp < ?", before).Delete(&model.ErrorLog{})
+	return res.RowsAffected, res.Error
 }
 
 // GetRecentErrors 获取最近的错误
@@ -425,6 +469,19 @@ func NewLoginLogRepository(db *gorm.DB) *LoginLogRepository {
 // Create 创建登录日志
 func (r *LoginLogRepository) Create(log *model.LoginLog) error {
 	return r.db.Create(log).Error
+}
+
+// GetRecent 获取最近登录记录（供仪表盘展示，失败不阻塞主流程）。
+func (r *LoginLogRepository) GetRecent(limit int) ([]model.LoginLog, error) {
+	var logs []model.LoginLog
+	err := r.db.Order("timestamp DESC").Limit(limit).Find(&logs).Error
+	return logs, err
+}
+
+// CleanupOld 删除 before 之前（含）的登录日志，返回删除条数。
+func (r *LoginLogRepository) CleanupOld(before time.Time) (int64, error) {
+	res := r.db.Where("timestamp < ?", before).Delete(&model.LoginLog{})
+	return res.RowsAffected, res.Error
 }
 
 // SystemConfigRepository 系统配置仓库

@@ -52,6 +52,14 @@ func (m *MockUserRepository) List(page, pageSize int) ([]*model.User, int64, err
 	return args.Get(0).([]*model.User), args.Get(1).(int64), args.Error(2)
 }
 
+func (m *MockUserRepository) ListExpiringSoon(window time.Duration) ([]*model.User, error) {
+	args := m.Called(window)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]*model.User), args.Error(1)
+}
+
 // MockConnectionRepository 模拟连接仓库
 type MockConnectionRepository struct {
 	mock.Mock

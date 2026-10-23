@@ -45,7 +45,8 @@ export function Login() {
       password, 
       captcha_id: captchaId, 
       captcha_token: captchaToken,
-      totp_code: totpCode
+      totp_code: totpCode,
+      client: 'web',
     });
     if (success) {
       navigate('/dashboard');
@@ -85,7 +86,7 @@ export function Login() {
         </div>
 
         {/* Login Card */}
-        <div className="bg-dark-800/80 backdrop-blur-xl rounded-2xl p-8 border border-dark-700 shadow-2xl">
+        <div className="bg-white dark:bg-slate-800/80 backdrop-blur-xl rounded-2xl p-8 border border-dark-700 shadow-2xl">
           <h2 className="text-xl font-semibold text-white mb-2">欢迎回来</h2>
           <p className="text-dark-400 text-sm mb-6">请输入您的凭据以登录</p>
 
@@ -131,15 +132,13 @@ export function Login() {
               />
             </div>
 
-            {/* Slider Captcha */}
+            {/* Slider Captcha：点击触发 → 弹窗滑动（与客户端一致） */}
             {captchaLoaded && (
-              <div className="flex justify-center">
-                <SliderCaptcha
-                  onSuccess={handleCaptchaSuccess}
-                  onRefresh={handleCaptchaRefresh}
-                  onFail={handleCaptchaRefresh}
-                />
-              </div>
+              <SliderCaptcha
+                onSuccess={handleCaptchaSuccess}
+                onRefresh={handleCaptchaRefresh}
+                onFail={handleCaptchaRefresh}
+              />
             )}
 
             {/* Error Message */}

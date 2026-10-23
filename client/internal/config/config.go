@@ -17,6 +17,10 @@ type Config struct {
 	TLSSkipVerify bool   // 是否跳过证书验证（仅用于测试）
 	CACertFile    string // CA 证书文件路径（用于自签名证书）
 
+	// 证书钉扎（certpin 接入，2026-10-18）：配置后校验服务器证书指纹，防中间人
+	PinCertFingerprints []string // 允许的证书 SHA256 指纹列表
+	RequirePin          bool     // 是否强制启用指纹校验（true 且未配置指纹将拒绝启动）
+
 	// 运行时配置
 	Token        string
 	TokenExpires time.Time

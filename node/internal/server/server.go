@@ -122,6 +122,22 @@ func NewNodeServer(cfg *config.Config) (*NodeServer, error) {
 	managerClient := manager.NewManagerClient(cfg)
 	sessionManager := session.NewSessionManager(cfg.MaxConnectionsPerUser)
 
+	// managerHTTP 根据 ManagerHTTPTLS 决定是否走 HTTPS。
+	// 当 Manager 的 HTTP API (8090) 套了 TLS（反代/证书）时：
+	//   - ManagerHTTPTLS=false → 明文 HTTP，会被 Manager TLS 层以 "Client sent an HTTP request to an HTTPS server" 拒绝
+	//   - ManagerHTTPTLS=true  → HTTPS，需跳过证书验证（Manager 用自签证书）
+	var managerHTTPClient *http.Client
+	if cfg.ManagerHTTPTLS {
+		managerHTTPClient = &http.Client{
+			Timeout: managerProxyTimeout,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			},
+		}
+	} else {
+		managerHTTPClient = &http.Client{Timeout: managerProxyTimeout}
+	}
+
 	ns := &NodeServer{
 		config:         cfg,
 		managerClient:  managerClient,
@@ -129,7 +145,7 @@ func NewNodeServer(cfg *config.Config) (*NodeServer, error) {
 		connections:    make(map[*websocket.Conn]*ConnectionContext),
 		periodStart:    time.Now(),
 		shutdownCh:     make(chan struct{}),
-		managerHTTP:    &http.Client{Timeout: managerProxyTimeout},
+		managerHTTP:    managerHTTPClient,
 	}
 
 	// 初始化WebSocket upgrader
@@ -316,6 +332,16 @@ func (ns *NodeServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 全局连接数上限（P2 改造：ACL/限流口径对齐——node 本地连接数限制双保险）
+	ns.connMu.RLock()
+	activeConns := len(ns.connections)
+	ns.connMu.RUnlock()
+	if activeConns >= int(ns.config.MaxConnections) {
+		log.Warn(fmt.Sprintf("Connection rejected: max connections reached (%d)", activeConns))
+		http.Error(w, "Server busy: max connections reached", http.StatusTooManyRequests)
+		return
+	}
+
 	// 检查用户状态
 	enabled, expired, trafficExceeded, _, _, _, message := ns.managerClient.CheckUserStatus(username)
 	if !enabled || expired || trafficExceeded {
@@ -422,7 +448,59 @@ func (ns *NodeServer) startHeartbeatLoop() {
 		if err := ns.managerClient.SendHeartbeat(stats); err != nil {
 			log.Warn(fmt.Sprintf("Heartbeat failed: %v", err))
 		}
+
+		// 周期复核用户状态：Manager 主判定为权威，node 本地执行断开（P2 改造）
+		ns.reviewUserStatus(log)
 	})
+}
+
+// reviewUserStatus 遍历当前连接的用户，向 Manager 复核状态，
+// 发现停用/过期/配额超额时立即断开其全部连接。
+func (ns *NodeServer) reviewUserStatus(log *logger.ScopedLogger) {
+	ns.connMu.RLock()
+	usernames := make(map[string]struct{}, len(ns.connections))
+	for _, ctx := range ns.connections {
+		usernames[ctx.Username] = struct{}{}
+	}
+	ns.connMu.RUnlock()
+
+	for username := range usernames {
+		enabled, expired, trafficExceeded, _, _, _, message := ns.managerClient.CheckUserStatus(username)
+		if enabled && !expired && !trafficExceeded {
+			continue
+		}
+		reason := message
+		if reason == "" {
+			switch {
+			case !enabled:
+				reason = "account disabled"
+			case expired:
+				reason = "account expired"
+			case trafficExceeded:
+				reason = "traffic quota exceeded"
+			}
+		}
+		ns.disconnectUser(username, reason)
+	}
+}
+
+// disconnectUser 断开指定用户的所有连接，触发 handleConnection 的清理流程。
+func (ns *NodeServer) disconnectUser(username, reason string) {
+	ns.connMu.Lock()
+	defer ns.connMu.Unlock()
+
+	var closed int
+	for conn, ctx := range ns.connections {
+		if ctx.Username != username {
+			continue
+		}
+		_ = conn.Close()
+		closed++
+	}
+	if closed > 0 {
+		ns.log.Module(moduleSession).ForUser(username, "").
+			Warn(fmt.Sprintf("Disconnected %d connection(s): %s", closed, reason))
+	}
 }
 
 // startTrafficReportLoop 启动流量上报循环
@@ -595,14 +673,23 @@ func (ns *NodeServer) handleManagerProxy(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// managerAPIURL 把 Manager 的 gRPC 地址换算成 HTTP API 地址并拼接请求路径
+// managerAPIURL 把 Manager 的 gRPC 地址换算成 HTTP API 地址并拼接请求路径。
+// 根据 ManagerHTTPTLS 决定 scheme：明文 http:// 或加密 https://。
 func (ns *NodeServer) managerAPIURL(path string) string {
+	scheme := "http"
+	if ns.config.ManagerHTTPTLS {
+		scheme = "https"
+	}
+
 	if ns.config.ManagerAddress == "" {
+		if ns.config.ManagerHTTPTLS {
+			return "https://localhost:8090" + path
+		}
 		return managerDefaultAPIBase + path
 	}
 
 	// Manager 的 HTTP API 监听 8090，而配置里填的是 gRPC 端口 50051
-	return "http://" + strings.Replace(ns.config.ManagerAddress, managerGRPCPort, managerHTTPPort, 1) + path
+	return scheme + "://" + strings.Replace(ns.config.ManagerAddress, managerGRPCPort, managerHTTPPort, 1) + path
 }
 
 // copyHeader 逐项复制 HTTP 头
@@ -636,6 +723,11 @@ func (ns *NodeServer) reportTraffic() error {
 	periodEnd := time.Now()
 
 	err := ns.managerClient.ReportTraffic(connections, totalUpload, totalDownload, ns.periodStart, periodEnd)
+
+	if err == nil {
+		// 上报成功：会话流量清零，使下次上报为周期增量（与 manager 累加语义对齐）
+		ns.sessionManager.ResetAllTraffic()
+	}
 
 	ns.periodStart = periodEnd
 	atomic.StoreInt64(&ns.totalUpload, 0)

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aldux-proxy/pkg/security"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -23,6 +25,10 @@ type ConnectionManager struct {
 	mu            sync.RWMutex
 	tlsSkipVerify bool
 	caCertFile    string
+
+	// 证书钉扎（certpin 接入，2026-10-18）：requirePin 且配置指纹时校验服务器证书指纹
+	pinFingerprints []string
+	requirePin      bool
 
 	isConnected bool
 
@@ -43,11 +49,14 @@ type NodeInfo struct {
 }
 
 // NewConnectionManager 创建连接管理器
-func NewConnectionManager(token string, tlsSkipVerify bool, caCertFile string) *ConnectionManager {
+// pinFingerprints: 允许的服务器证书 SHA256 指纹（空则不校验）；requirePin: 强制启用指纹校验。
+func NewConnectionManager(token string, tlsSkipVerify bool, caCertFile string, pinFingerprints []string, requirePin bool) *ConnectionManager {
 	return &ConnectionManager{
-		token:         token,
-		tlsSkipVerify: tlsSkipVerify,
-		caCertFile:    caCertFile,
+		token:           token,
+		tlsSkipVerify:   tlsSkipVerify,
+		caCertFile:      caCertFile,
+		pinFingerprints: pinFingerprints,
+		requirePin:      requirePin,
 	}
 }
 
@@ -77,6 +86,31 @@ func (cm *ConnectionManager) createTLSConfig() (*tls.Config, error) {
 		}
 
 		tlsConfig.RootCAs = caCertPool
+	}
+
+	// 证书钉扎：requirePin 且配置指纹时强制校验服务器证书指纹（certpin 接入）
+	if cm.requirePin {
+		if len(cm.pinFingerprints) == 0 {
+			return nil, fmt.Errorf("certificate pinning enabled (require_pin=true) but no pin_cert_fingerprints configured")
+		}
+		verifier := security.NewCertificatePinVerifier(cm.pinFingerprints, true)
+		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return fmt.Errorf("certificate pinning: empty certificate chain")
+			}
+			chain := make([]*x509.Certificate, 0, len(rawCerts))
+			for _, raw := range rawCerts {
+				cert, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return fmt.Errorf("certificate pinning: failed to parse certificate: %w", err)
+				}
+				chain = append(chain, cert)
+			}
+			if err := verifier.VerifyCertificate(chain); err != nil {
+				return fmt.Errorf("certificate pinning failed: %w", err)
+			}
+			return nil
+		}
 	}
 
 	return tlsConfig, nil

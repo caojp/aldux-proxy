@@ -55,7 +55,7 @@ func run() error {
 	}
 	fmt.Printf("\nSelected node: %s\n", selectedNode.Name)
 
-	connManager := connection.NewConnectionManager(cfg.Token, cfg.TLSSkipVerify, cfg.CACertFile)
+	connManager := connection.NewConnectionManager(cfg.Token, cfg.TLSSkipVerify, cfg.CACertFile, cfg.PinCertFingerprints, cfg.RequirePin)
 	defer connManager.Disconnect()
 
 	if err := connManager.Connect(toConnectionNode(selectedNode)); err != nil {

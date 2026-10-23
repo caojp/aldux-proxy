@@ -40,19 +40,11 @@ export function AuditLogs() {
     (page, pageSize) =>
       logAPI.getAuditLogs({
         action: actionFilter || undefined,
+        keyword: search.trim() || undefined,
         page,
         page_size: pageSize,
       }),
-    { pageSize: PAGE_SIZE, reloadKey: actionFilter },
-  );
-
-  // 搜索是对当前页的客户端过滤（后端暂未提供关键字检索）
-  const keyword = search.toLowerCase();
-  const filteredLogs = list.items.filter(
-    (log) =>
-      !keyword ||
-      log.username?.toLowerCase().includes(keyword) ||
-      log.ip_address?.toLowerCase().includes(keyword),
+    { pageSize: PAGE_SIZE, reloadKey: `${actionFilter}|${search}` },
   );
 
   const columns: Column<AuditLog>[] = [
@@ -137,7 +129,7 @@ export function AuditLogs() {
 
         <DataTable
           columns={columns}
-          rows={filteredLogs}
+          rows={list.items}
           rowKey={(log) => log.id}
           loading={list.loading}
           emptyText="暂无日志数据"

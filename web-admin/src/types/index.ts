@@ -29,7 +29,7 @@ export interface Node {
   address: string;
   port: number;
   location: string;
-  online: boolean;
+  status: string; // online / offline / maintenance
   connections: number;
   traffic_upload: number;
   traffic_download: number;
@@ -112,17 +112,18 @@ export interface DashboardStats {
   enabled?: boolean;
   totp_enabled?: boolean;
   expires_at?: number;
-  // 图表数据（后端暂未提供，前端目前用 mock）
-  traffic_chart?: {
+  // 图表数据（后端已提供，按天分组真实流量趋势）
+  traffic_trend?: {
     date: string;
     upload: number;
     download: number;
   }[];
   recent_logins?: {
     username: string;
-    ip: string;
-    time: string;
+    ip_address: string;
+    user_agent: string;
     success: boolean;
+    timestamp: number | string;
   }[];
 }
 
@@ -175,6 +176,7 @@ export interface LoginRequest {
   captcha_slider_x?: number;
   captcha_token?: string;
   totp_code?: string;
+  client?: 'web' | 'desktop';
 }
 
 // Login Response

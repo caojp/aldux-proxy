@@ -10,8 +10,9 @@ import { Pagination } from '@/components/Pagination';
 import { EnabledPill } from '@/components/StatusPill';
 import { userAPI, type CreateUserData, type UpdateUserData } from '@/api/client';
 import { useAsyncAction, useListData } from '@/hooks/useApi';
-import { errorToast, infoToast, successToast, warningToast } from '@/components/Toast';
+import { errorToast, successToast, warningToast } from '@/components/Toast';
 import { runApi } from '@/lib/api';
+import { formatBytes } from '@/lib/utils';
 import type { User } from '@/types';
 
 const PAGE_SIZE = 20;
@@ -19,6 +20,7 @@ const PAGE_SIZE = 20;
 interface UserFormData {
   username: string;
   password: string;
+  role: string;
   traffic_total: number;
   expire_days: number;
   enabled: boolean;
@@ -27,6 +29,7 @@ interface UserFormData {
 const defaultFormData: UserFormData = {
   username: '',
   password: '',
+  role: 'user',
   traffic_total: 100,
   expire_days: 30,
   enabled: true,
@@ -48,6 +51,9 @@ export function Users() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetPassword2, setResetPassword2] = useState('');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [formData, setFormData] = useState<UserFormData>(defaultFormData);
   const [kicking, setKicking] = useState<string | null>(null);
@@ -67,6 +73,7 @@ export function Users() {
     const payload: CreateUserData = {
       username: formData.username,
       password: formData.password,
+      role: formData.role,
       traffic_total: formData.traffic_total,
       expire_days: formData.expire_days,
     };
@@ -87,6 +94,7 @@ export function Users() {
       traffic_total: formData.traffic_total,
       enabled: formData.enabled,
       expire_days: formData.expire_days,
+      role: formData.role,
     };
     const result = await action.runApiCall(() => userAPI.update(selectedUser.id, payload), {
       successMessage: '用户更新成功',
@@ -109,6 +117,36 @@ export function Users() {
       setDeleteModalOpen(false);
       setSelectedUser(null);
       list.reloadFromStart();
+    }
+  };
+
+  const openResetModal = (user: User) => {
+    setSelectedUser(user);
+    setResetPassword('');
+    setResetPassword2('');
+    setResetModalOpen(true);
+  };
+
+  const handleResetPassword = async () => {
+    if (!selectedUser) return;
+    if (resetPassword.length < 8) {
+      warningToast('密码长度至少 8 位');
+      return;
+    }
+    if (resetPassword !== resetPassword2) {
+      warningToast('两次输入的密码不一致');
+      return;
+    }
+    const result = await action.runApiCall(
+      () => userAPI.update(selectedUser.id, { password: resetPassword }),
+      {
+        successMessage: `已重置 ${selectedUser.username} 的密码`,
+        errorMessage: '重置密码失败',
+      },
+    );
+    if (result.status === 'ok') {
+      setResetModalOpen(false);
+      setSelectedUser(null);
     }
   };
 
@@ -137,6 +175,7 @@ export function Users() {
     setFormData({
       username: user.username,
       password: '',
+      role: user.role || 'user',
       traffic_total: Number(user.traffic_total) || 100,
       expire_days: 30,
       enabled: user.enabled,
@@ -160,6 +199,22 @@ export function Users() {
       render: (user) => <span className="font-medium text-white">{user.username}</span>,
     },
     {
+      header: '类型',
+      render: (user) => {
+        const role = user.role || 'user';
+        const label = role === 'admin' ? '管理员' : role === 'viewer' ? '只读' : '普通用户';
+        const cls =
+          role === 'admin'
+            ? 'bg-primary-500/15 text-primary-400 border-primary-500/30'
+            : 'bg-dark-700 text-dark-300 border-dark-600';
+        return (
+          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs border ${cls}`}>
+            {label}
+          </span>
+        );
+      },
+    },
+    {
       header: '已用流量',
       render: (user) => (
         <div className="flex items-center gap-3">
@@ -167,12 +222,12 @@ export function Users() {
             <div
               className="h-full bg-primary-500 rounded-full"
               style={{
-                width: `${trafficPercent(Number(user.traffic_used), Number(user.traffic_total))}%`,
+                width: `${trafficPercent(Number(user.traffic_used), Number(user.traffic_total) * 1024 * 1024 * 1024)}%`,
               }}
             />
           </div>
           <span className="text-dark-300 text-sm">
-            {Number(user.traffic_used).toFixed(2)} / {Number(user.traffic_total)} GB
+            {formatBytes(Number(user.traffic_used))} / {Number(user.traffic_total)} GB
           </span>
         </div>
       ),
@@ -190,7 +245,7 @@ export function Users() {
           <RowAction
             title="重置密码"
             hover="hover:text-amber-400"
-            onClick={() => infoToast('重置密码功能开发中')}
+            onClick={() => openResetModal(user)}
           >
             <KeyRound className="w-4 h-4" />
           </RowAction>
@@ -281,6 +336,15 @@ export function Users() {
             onChange={(e) => setFormData({ ...formData, password: e.target.value })}
             placeholder="请输入密码"
           />
+          <Select
+            label="用户类型"
+            value={formData.role}
+            onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+            options={[
+              { value: 'user', label: '普通用户（仅客户端）' },
+              { value: 'admin', label: '管理员（可登录管理端）' },
+            ]}
+          />
           <Input
             label="流量配额 (GB)"
             type="number"
@@ -309,6 +373,15 @@ export function Users() {
       <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title="编辑用户" size="md">
         <div className="space-y-4">
           <Input label="用户名" value={formData.username} disabled />
+          <Select
+            label="用户类型"
+            value={formData.role}
+            onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+            options={[
+              { value: 'user', label: '普通用户（仅客户端）' },
+              { value: 'admin', label: '管理员（可登录管理端）' },
+            ]}
+          />
           <Input
             label="流量配额 (GB)"
             type="number"
@@ -354,6 +427,41 @@ export function Users() {
           </Button>
           <Button variant="danger" onClick={handleDeleteUser} loading={action.loading}>
             删除
+          </Button>
+        </ModalFooter>
+      </Modal>
+
+      <Modal
+        isOpen={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        title={`重置密码 - ${selectedUser?.username ?? ''}`}
+        size="md"
+      >
+        <div className="space-y-4">
+          <Input
+            label="新密码"
+            type="password"
+            value={resetPassword}
+            onChange={(e) => setResetPassword(e.target.value)}
+            placeholder="至少 8 位，建议包含字母和数字"
+          />
+          <Input
+            label="确认新密码"
+            type="password"
+            value={resetPassword2}
+            onChange={(e) => setResetPassword2(e.target.value)}
+            placeholder="再次输入新密码"
+          />
+          <p className="text-xs text-amber-400/80">
+            重置后该用户将使用新密码登录（桌面客户端与 Web 管理端通用）。
+          </p>
+        </div>
+        <ModalFooter>
+          <Button variant="secondary" onClick={() => setResetModalOpen(false)}>
+            取消
+          </Button>
+          <Button onClick={handleResetPassword} loading={action.loading}>
+            重置
           </Button>
         </ModalFooter>
       </Modal>

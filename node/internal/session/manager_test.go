@@ -226,3 +226,25 @@ func TestSessionManager_GetAllSessionsReturnsCopy(t *testing.T) {
 		t.Error("GetUserSessions 应返回独立副本")
 	}
 }
+
+func TestSessionManager_ResetAllTraffic(t *testing.T) {
+	sm := newTestManager(t)
+
+	if err := sm.AddSession("frank", "conn-1", "10.0.0.6"); err != nil {
+		t.Fatalf("AddSession 返回错误: %v", err)
+	}
+
+	sm.UpdateTraffic("conn-1", 100, 200)
+
+	session, _ := sm.GetSession("conn-1")
+	if session.BytesUpload != 100 || session.BytesDownload != 200 {
+		t.Fatalf("上报前流量应为 100/200, got %d/%d", session.BytesUpload, session.BytesDownload)
+	}
+
+	sm.ResetAllTraffic()
+
+	session, _ = sm.GetSession("conn-1")
+	if session.BytesUpload != 0 || session.BytesDownload != 0 {
+		t.Errorf("ResetAllTraffic 后应为 0/0, got %d/%d", session.BytesUpload, session.BytesDownload)
+	}
+}

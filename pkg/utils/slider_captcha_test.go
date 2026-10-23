@@ -109,12 +109,43 @@ func TestVerifySliderCaptcha_SuccessConsumesCaptcha(t *testing.T) {
 	if !ValidateCaptchaToken(token) {
 		t.Errorf("返回的令牌应通过 ValidateCaptchaToken: %q", token)
 	}
+	// 令牌被消费后：验证码从存储移除，同一令牌不可二次通过
+	if ValidateCaptchaToken(token) {
+		t.Error("同一令牌不应二次通过（一次性消费）")
+	}
 	if _, exists := captchaStore.get(id); exists {
-		t.Error("验证成功后验证码应被移除")
+		t.Error("令牌消费后验证码应被移除")
 	}
 
 	if ok, _ := VerifySliderCaptcha(&VerifyRequest{CaptchaID: id, SliderX: 200}); ok {
 		t.Error("已消费的验证码不应再次通过")
+	}
+}
+
+// 伪造令牌（仅长度满足旧校验的随机串）必须被拒绝。
+func TestValidateCaptchaToken_RejectsForgedToken(t *testing.T) {
+	for _, forged := range []string{
+		"fake-123456789012345",
+		strings.Repeat("a", 32),
+		"some-captcha-id.deadbeefdeadbeef",
+	} {
+		if ValidateCaptchaToken(forged) {
+			t.Errorf("伪造令牌不应通过: %q", forged)
+		}
+	}
+}
+
+// 未通过滑块验证的验证码，即使拿到了带签名的令牌也必须被拒绝。
+func TestValidateCaptchaToken_RejectsUnverified(t *testing.T) {
+	const id = "unverified-captcha"
+	seedCaptcha(id, 150)
+
+	token := generateVerifyToken(id)
+	if ValidateCaptchaToken(token) {
+		t.Error("未通过滑块验证的验证码令牌不应通过")
+	}
+	if _, exists := captchaStore.get(id); !exists {
+		t.Error("校验失败不应消费验证码")
 	}
 }
 
@@ -187,16 +218,17 @@ func TestCaptchaStore_CleanupExpired(t *testing.T) {
 }
 
 func TestValidateCaptchaToken(t *testing.T) {
-	cases := map[string]bool{
-		"":                             false,
-		"short":                        false,
-		"0123456789":                   false, // 恰好 10 位，不通过
-		"01234567890":                  true,
-		"dGhpcy1pcy1hLXRva2VuLXZhbHVl": true,
-	}
-	for token, want := range cases {
-		if got := ValidateCaptchaToken(token); got != want {
-			t.Errorf("ValidateCaptchaToken(%q) = %v, want %v", token, got, want)
+	// 新语义：令牌必须由本进程签发（HMAC 验签）且对应验证码已通过滑块验证。
+	// 畸形、伪造或仅长度达标的令牌一律拒绝。
+	for _, token := range []string{
+		"",
+		"short",
+		"01234567890",
+		"no-dot-here",
+		"id.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+	} {
+		if ValidateCaptchaToken(token) {
+			t.Errorf("畸形/伪造令牌不应通过: %q", token)
 		}
 	}
 }

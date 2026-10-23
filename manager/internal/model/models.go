@@ -104,11 +104,12 @@ func (u *User) IsExpired() bool {
 }
 
 // IsTrafficExceeded 检查流量是否超额
+// TrafficUsed 单位：字节；TrafficTotal 单位：GB（管理员配置）。统一换算为字节比较。
 func (u *User) IsTrafficExceeded() bool {
 	if u.TrafficTotal <= 0 {
 		return false
 	}
-	return u.TrafficUsed >= u.TrafficTotal
+	return u.TrafficUsed >= u.TrafficTotal*1024*1024*1024
 }
 
 // CanConnect 检查用户是否可以连接

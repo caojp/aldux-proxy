@@ -33,6 +33,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       if (response.success && response.data) {
         const { token, user_info } = response.data;
+
+        // 管理端仅允许 admin 角色登录（后端已校验，前端双保险）
+        if (user_info?.role !== 'admin') {
+          set({
+            error: '普通用户仅支持客户端登录，无法访问管理端',
+            isLoading: false,
+          });
+          return false;
+        }
+
         setAuthToken(token);
         set({
           token,

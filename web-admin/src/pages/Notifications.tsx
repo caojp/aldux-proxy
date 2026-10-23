@@ -176,7 +176,7 @@ export function Notifications() {
                   <div key={notif.id}>
                     <button
                       onClick={() => handleToggle(notif)}
-                      className={`w-full text-left p-4 hover:bg-dark-700/50 transition-colors ${
+                      className={`w-full text-left p-4 hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors ${
                         !notif.read ? 'bg-primary-500/5' : ''
                       } ${isSelected ? 'bg-dark-700' : ''}`}
                     >
@@ -208,7 +208,7 @@ export function Notifications() {
                     </button>
                     {/* 通知详情展开 */}
                     {isSelected && (
-                      <div className="px-4 pb-4 bg-dark-900/50">
+                      <div className="px-4 pb-4 bg-white dark:bg-slate-900/50">
                         <div className={`p-4 bg-dark-800 rounded-lg border ${style.border}`}>
                           <div className="flex items-center justify-between mb-3">
                             <p className="text-xs text-dark-300 font-medium">完整内容</p>

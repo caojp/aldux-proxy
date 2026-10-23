@@ -51,7 +51,7 @@ export function Nodes() {
   };
 
   const totalConnections = nodes.reduce((sum, n) => sum + (n.connections || 0), 0);
-  const onlineCount = nodes.filter(n => n.online).length;
+  const onlineCount = nodes.filter(n => n.status === 'online').length;
 
   return (
     <Layout>
@@ -87,9 +87,9 @@ export function Nodes() {
                 <div className="flex items-start justify-between mb-4">
                   <div className="flex items-center gap-3">
                     <div className={`p-3 rounded-xl ${
-                      node.online ? 'bg-emerald-500/20' : 'bg-red-500/20'
+                      node.status === 'online' ? 'bg-emerald-500/20' : 'bg-red-500/20'
                     }`}>
-                      {node.online ? (
+                      {node.status === 'online' ? (
                         <Wifi className="w-6 h-6 text-emerald-400" />
                       ) : (
                         <WifiOff className="w-6 h-6 text-red-400" />
@@ -101,8 +101,8 @@ export function Nodes() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusPill tone={node.online ? 'success' : 'danger'}>
-                      {node.online ? '在线' : '离线'}
+                    <StatusPill tone={node.status === 'online' ? 'success' : 'danger'}>
+                      {node.status === 'online' ? '在线' : '离线'}
                     </StatusPill>
                     <button
                       onClick={() => openDeleteModal(node)}

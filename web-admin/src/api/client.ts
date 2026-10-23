@@ -116,6 +116,7 @@ export interface ListResponse<T> {
 export interface CreateUserData {
   username: string;
   password: string;
+  role?: string;
   traffic_total: number;
   expire_days: number;
 }
@@ -124,6 +125,8 @@ export interface UpdateUserData {
   traffic_total?: number;
   enabled?: boolean;
   expire_days?: number;
+  role?: string;
+  password?: string;
 }
 
 export const userAPI = {
@@ -152,9 +155,9 @@ export const nodeAPI = {
 // ==================== 日志 API ====================
 
 export const logAPI = {
-  getErrorLogs: (params?: { level?: string; username?: string; node_id?: string; page?: number; page_size?: number }) =>
+  getErrorLogs: (params?: { level?: string; username?: string; node_id?: string; keyword?: string; page?: number; page_size?: number }) =>
     get<ListResponse<ErrorLog>>('/api/v1/logs/errors', params),
-  getAuditLogs: (params?: { username?: string; action?: string; resource?: string; start_time?: string; end_time?: string; page?: number; page_size?: number }) =>
+  getAuditLogs: (params?: { username?: string; action?: string; resource?: string; keyword?: string; start_time?: string; end_time?: string; page?: number; page_size?: number }) =>
     get<ListResponse<AuditLog>>('/api/v1/logs/audit', params),
   getRecentErrors: (limit = 20) => get<ErrorLog[]>('/api/v1/logs/recent', { limit }),
 };

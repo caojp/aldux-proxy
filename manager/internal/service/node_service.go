@@ -18,6 +18,7 @@ type NodeService struct {
 	connRepo     repository.ConnectionRepositoryInterface
 	trafficRepo  repository.TrafficLogRepositoryInterface
 	errorLogRepo repository.ErrorLogRepositoryInterface
+	userRepo     repository.UserRepositoryInterface
 	nodeClients  map[string]*NodeGRPCClient
 	mu           sync.RWMutex
 }
@@ -36,12 +37,14 @@ func NewNodeService(
 	connRepo repository.ConnectionRepositoryInterface,
 	trafficRepo repository.TrafficLogRepositoryInterface,
 	errorLogRepo repository.ErrorLogRepositoryInterface,
+	userRepo repository.UserRepositoryInterface,
 ) *NodeService {
 	return &NodeService{
 		nodeRepo:     nodeRepo,
 		connRepo:     connRepo,
 		trafficRepo:  trafficRepo,
 		errorLogRepo: errorLogRepo,
+		userRepo:     userRepo,
 		nodeClients:  make(map[string]*NodeGRPCClient),
 	}
 }
@@ -134,12 +137,34 @@ func (s *NodeService) SetNodeMaintenance(nodeID string, maintenance bool) error 
 
 // ProcessTrafficReport 处理节点流量上报
 func (s *NodeService) ProcessTrafficReport(nodeID string, connections []*model.UserConnection, totalUpload, totalDownload int64, periodStart, periodEnd time.Time) error {
-	// 1. 更新用户流量统计
+	// 1. 更新连接流量（累加语义；node 上报的 connections 现为周期增量，不会重复膨胀）
 	for _, conn := range connections {
 		// 更新连接流量
 		if err := s.connRepo.UpdateTraffic(conn.ConnectionID, conn.BytesUpload, conn.BytesDownload); err != nil {
 			// 记录错误但继续处理
 			fmt.Printf("Update connection traffic error: %v\n", err)
+		}
+	}
+
+	// 1.5 按用户累加已用流量（周期增量 -> user.traffic_used）
+	// 修复：此前 node 上报的流量只更新连接表与系统日志，从未累加到用户，
+	// 导致 profile/界面「已用流量」永远为 0。
+	userTraffic := make(map[string]struct{ upload, download int64 })
+	for _, conn := range connections {
+		if conn.Username == "" {
+			continue
+		}
+		t := userTraffic[conn.Username]
+		t.upload += conn.BytesUpload
+		t.download += conn.BytesDownload
+		userTraffic[conn.Username] = t
+	}
+	for username, t := range userTraffic {
+		if t.upload == 0 && t.download == 0 {
+			continue
+		}
+		if err := s.accumulateUserTraffic(username, t.upload, t.download); err != nil {
+			fmt.Printf("Accumulate user traffic error for %s: %v\n", username, err)
 		}
 	}
 
@@ -157,6 +182,16 @@ func (s *NodeService) ProcessTrafficReport(nodeID string, connections []*model.U
 	}
 
 	return nil
+}
+
+// accumulateUserTraffic 累加用户流量（读-改-写，低频调用，单节点下无并发冲突）
+func (s *NodeService) accumulateUserTraffic(username string, upload, download int64) error {
+	user, err := s.userRepo.GetByUsername(username)
+	if err != nil {
+		return err
+	}
+	user.TrafficUsed += upload + download
+	return s.userRepo.Update(user)
 }
 
 // ProcessLogReport 处理节点日志上报

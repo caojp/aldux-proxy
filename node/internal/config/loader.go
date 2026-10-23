@@ -42,6 +42,7 @@ func applyEnvOverrides(cfg *Config) {
 	sharedconfig.EnvString("NODE_ID", &cfg.NodeID)
 	sharedconfig.EnvString("NODE_NAME", &cfg.NodeName)
 	sharedconfig.EnvString("MANAGER_ADDRESS", &cfg.ManagerAddress)
+	sharedconfig.EnvBool("MANAGER_HTTP_TLS", &cfg.ManagerHTTPTLS)
 	sharedconfig.EnvString("NODE_SECRET", &cfg.NodeSecret)
 	sharedconfig.EnvString("LISTEN_ADDRESS", &cfg.ListenAddress)
 	sharedconfig.EnvString("PUBLIC_ADDRESS", &cfg.PublicAddress)

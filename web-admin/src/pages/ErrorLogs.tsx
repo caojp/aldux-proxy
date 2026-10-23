@@ -38,17 +38,13 @@ export function ErrorLogs() {
   const [search, setSearch] = useState('');
 
   const list = useListData<ErrorLog>(
-    (page, pageSize) => logAPI.getErrorLogs({ page, page_size: pageSize }),
-    { pageSize: PAGE_SIZE },
-  );
-
-  // 搜索是对当前页的客户端过滤（后端暂未提供关键字检索）
-  const keyword = search.toLowerCase();
-  const filteredLogs = list.items.filter(
-    (log) =>
-      !keyword ||
-      log.message?.toLowerCase().includes(keyword) ||
-      log.node_id?.toLowerCase().includes(keyword),
+    (page, pageSize) =>
+      logAPI.getErrorLogs({
+        keyword: search.trim() || undefined,
+        page,
+        page_size: pageSize,
+      }),
+    { pageSize: PAGE_SIZE, reloadKey: search },
   );
 
   return (
@@ -84,10 +80,10 @@ export function ErrorLogs() {
         <div className="space-y-3">
           {list.loading ? (
             <div className="py-12 text-center text-dark-400">加载中...</div>
-          ) : filteredLogs.length === 0 ? (
+          ) : list.items.length === 0 ? (
             <div className="py-12 text-center text-dark-400">暂无日志数据</div>
           ) : (
-            filteredLogs.map((log) => (
+            list.items.map((log) => (
               <div
                 key={log.id}
                 className="bg-dark-800 rounded-xl p-4 border border-dark-700 hover:border-dark-600 transition-colors"

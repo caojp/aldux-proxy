@@ -3,8 +3,10 @@ package config
 // ManagerConfig Manager 服务配置
 type ManagerConfig struct {
 	Server struct {
-		HTTPAddr string `yaml:"http_addr"`
-		GRPCAddr string `yaml:"grpc_addr"`
+		HTTPAddr       string `yaml:"http_addr"`
+		GRPCAddr       string `yaml:"grpc_addr"`
+		HTTPSCertFile  string `yaml:"https_cert_file"`
+		HTTPSKeyFile   string `yaml:"https_key_file"`
 	} `yaml:"server"`
 
 	Database struct {
@@ -19,8 +21,9 @@ type ManagerConfig struct {
 	} `yaml:"redis"`
 
 	JWT struct {
-		Secret      string `yaml:"secret"`
-		ExpireHours int    `yaml:"expire_hours"`
+		Secret           string `yaml:"secret"`
+		ExpireHours      int    `yaml:"expire_hours"`
+		RSAPrivateKeyFile string `yaml:"rsa_private_key_file"`
 	} `yaml:"jwt"`
 
 	GRPC struct {
@@ -36,6 +39,18 @@ type ManagerConfig struct {
 		} `yaml:"login_attempts"`
 		TokenBlacklistCleanupMinutes int `yaml:"token_blacklist_cleanup_minutes"`
 	} `yaml:"security"`
+
+	SMTP struct {
+		Host               string `yaml:"host"`
+		Port               int    `yaml:"port"`
+		Username           string `yaml:"username"`
+		Password           string `yaml:"password"`
+		FromEmail          string `yaml:"from_email"`
+		FromName           string `yaml:"from_name"`
+		UseTLS             bool   `yaml:"use_tls"`
+		SkipVerify         bool   `yaml:"skip_verify"`
+		ExpiryReminderDays int    `yaml:"expiry_reminder_days"`
+	} `yaml:"smtp"`
 
 	Logging struct {
 		Level  string `yaml:"level"`
@@ -81,6 +96,15 @@ func setManagerDefaults(cfg *ManagerConfig) {
 	if cfg.Security.TokenBlacklistCleanupMinutes == 0 {
 		cfg.Security.TokenBlacklistCleanupMinutes = 60
 	}
+	if cfg.SMTP.Port == 0 {
+		cfg.SMTP.Port = 465
+	}
+	if cfg.SMTP.FromName == "" {
+		cfg.SMTP.FromName = "Aldux Proxy"
+	}
+	if cfg.SMTP.ExpiryReminderDays == 0 {
+		cfg.SMTP.ExpiryReminderDays = 7
+	}
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = "info"
 	}
@@ -92,6 +116,8 @@ func setManagerDefaults(cfg *ManagerConfig) {
 func applyEnvOverrides(cfg *ManagerConfig) {
 	EnvString("MANAGER_HTTP_ADDR", &cfg.Server.HTTPAddr)
 	EnvString("MANAGER_GRPC_ADDR", &cfg.Server.GRPCAddr)
+	EnvString("MANAGER_HTTPS_CERT_FILE", &cfg.Server.HTTPSCertFile)
+	EnvString("MANAGER_HTTPS_KEY_FILE", &cfg.Server.HTTPSKeyFile)
 	EnvString("DB_DSN", &cfg.Database.DSN)
 	EnvString("REDIS_HOST", &cfg.Redis.Host)
 	EnvIntMin("REDIS_PORT", &cfg.Redis.Port, 1)
@@ -99,7 +125,17 @@ func applyEnvOverrides(cfg *ManagerConfig) {
 	EnvIntMin("REDIS_DB", &cfg.Redis.DB, 0)
 	EnvString("JWT_SECRET", &cfg.JWT.Secret)
 	EnvIntMin("JWT_EXPIRE_HOURS", &cfg.JWT.ExpireHours, 1)
+	EnvString("JWT_RSA_PRIVATE_KEY_FILE", &cfg.JWT.RSAPrivateKeyFile)
 	EnvString("GRPC_CERT_FILE", &cfg.GRPC.CertFile)
 	EnvString("GRPC_KEY_FILE", &cfg.GRPC.KeyFile)
 	EnvString("GRPC_CA_FILE", &cfg.GRPC.CAFile)
+	EnvString("SMTP_HOST", &cfg.SMTP.Host)
+	EnvIntMin("SMTP_PORT", &cfg.SMTP.Port, 1)
+	EnvString("SMTP_USERNAME", &cfg.SMTP.Username)
+	EnvString("SMTP_PASSWORD", &cfg.SMTP.Password)
+	EnvString("SMTP_FROM_EMAIL", &cfg.SMTP.FromEmail)
+	EnvString("SMTP_FROM_NAME", &cfg.SMTP.FromName)
+	EnvBool("SMTP_USE_TLS", &cfg.SMTP.UseTLS)
+	EnvBool("SMTP_SKIP_VERIFY", &cfg.SMTP.SkipVerify)
+	EnvIntMin("SMTP_EXPIRY_REMINDER_DAYS", &cfg.SMTP.ExpiryReminderDays, 1)
 }

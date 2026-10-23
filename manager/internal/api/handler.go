@@ -26,8 +26,35 @@ type APIHandler struct {
 	sessionService     *service.SessionService
 	totpService        *service.TOTPService
 	errorLogRepo       repository.ErrorLogRepositoryInterface
+	trafficLogRepo     repository.TrafficLogRepositoryInterface
+	loginLogRepo       repository.LoginLogRepositoryInterface
 	rateLimiter        *utils.APIRateLimiter
 	userPreferenceRepo repository.UserPreferenceRepositoryInterface
+
+	// configReloader 配置热加载函数，由 main 包注入（nil 时 /config/reload 返回 501）。
+	// 返回体为 { reloaded: [], restartRequired: [], errors: [] } 结构。
+	configReloader func() map[string]interface{}
+}
+
+// SetConfigReloader 注入配置热加载函数（启动期调用一次）。
+func (h *APIHandler) SetConfigReloader(fn func() map[string]interface{}) {
+	h.configReloader = fn
+}
+
+// HandleConfigReload 热加载配置：重新读取配置文件并应用可热更项（管理员）。
+// 不可热更的项（JWT / gRPC / 数据库等）在返回体中标注，需重启生效。
+func (h *APIHandler) HandleConfigReload(w http.ResponseWriter, r *http.Request) {
+	if h.configReloader == nil {
+		writeJSON(w, http.StatusNotImplemented, Response{
+			Success: false,
+			Message: "config reload not available",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, Response{
+		Success: true,
+		Data:    h.configReloader(),
+	})
 }
 
 // HandlerDeps 是 APIHandler 的依赖集合。
@@ -45,6 +72,8 @@ type HandlerDeps struct {
 	SessionService     *service.SessionService
 	TOTPService        *service.TOTPService
 	ErrorLogRepo       repository.ErrorLogRepositoryInterface
+	TrafficLogRepo     repository.TrafficLogRepositoryInterface
+	LoginLogRepo       repository.LoginLogRepositoryInterface
 	RateLimiter        *utils.APIRateLimiter
 	UserPreferenceRepo repository.UserPreferenceRepositoryInterface
 }
@@ -61,6 +90,8 @@ func NewAPIHandler(deps HandlerDeps) *APIHandler {
 		sessionService:     deps.SessionService,
 		totpService:        deps.TOTPService,
 		errorLogRepo:       deps.ErrorLogRepo,
+		trafficLogRepo:     deps.TrafficLogRepo,
+		loginLogRepo:       deps.LoginLogRepo,
 		rateLimiter:        deps.RateLimiter,
 		userPreferenceRepo: deps.UserPreferenceRepo,
 	}
@@ -81,6 +112,7 @@ type LoginRequest struct {
 	CaptchaSliderX int    `json:"captcha_slider_x"`
 	CaptchaToken   string `json:"captcha_token"` // 滑块验证token
 	TOTPCode       string `json:"totp_code"`     // TOTP双因素验证码
+	Client         string `json:"client"`        // 登录来源: web 管理端 / desktop 桌面客户端（空视为 web）
 }
 
 // LoginResponse 登录响应
@@ -213,6 +245,11 @@ func (h *APIHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 管理端登录角色校验：普通用户仅用于桌面客户端
+	if !h.checkAdminWebAccess(w, &req, user, ctx) {
+		return
+	}
+
 	if !h.verifyTOTP(w, user, req.TOTPCode, ctx) {
 		return
 	}
@@ -221,6 +258,17 @@ func (h *APIHandler) Login(w http.ResponseWriter, r *http.Request) {
 	h.authService.RecordLoginAttempt(req.Username, true, ctx.clientIP, ctx.userAgent)
 	ctx.audit(true, "")
 	h.recordLoginMetric(true)
+
+	// 写登录日志（供仪表盘「最近登录」展示，失败不阻塞登录）
+	if h.loginLogRepo != nil {
+		_ = h.loginLogRepo.Create(&model.LoginLog{
+			Username:  req.Username,
+			IPAddress: ctx.clientIP,
+			UserAgent: ctx.userAgent,
+			Success:   true,
+			Timestamp: time.Now(),
+		})
+	}
 
 	token, expiresAt, err := h.issueLoginToken(user, ctx)
 	if err != nil {
@@ -406,6 +454,7 @@ func (h *APIHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username     string `json:"username"`
 		Password     string `json:"password"`
+		Role         string `json:"role"` // admin / user / viewer，空默认 user
 		TrafficTotal int64  `json:"traffic_total"`
 		ExpireDays   int    `json:"expire_days"`
 	}
@@ -431,7 +480,7 @@ func (h *APIHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	actor := h.actor(r)
 
 	expiresAt := time.Now().AddDate(0, 0, req.ExpireDays)
-	user, err := h.userService.CreateUser(req.Username, req.Password, req.TrafficTotal, expiresAt)
+	user, err := h.userService.CreateUserWithRole(req.Username, req.Password, req.Role, req.TrafficTotal, expiresAt)
 	if err != nil {
 		h.auditService.LogUserCreate(actor.Operator, req.Username, actor.ClientIP, actor.UserAgent, nil, false, err.Error())
 		h.writeError(w, err.Error(), http.StatusBadRequest)
@@ -480,6 +529,30 @@ func (h *APIHandler) UpdateUser(w http.ResponseWriter, userID uint, r *http.Requ
 	if expireDays, ok := updates["expire_days"].(float64); ok {
 		user.ExpiresAt = time.Now().AddDate(0, 0, int(expireDays))
 	}
+	if role, ok := updates["role"].(string); ok {
+		switch role {
+		case model.RoleAdmin, model.RoleUser, model.RoleViewer:
+			user.Role = role
+		default:
+			h.writeError(w, "无效的角色类型", http.StatusBadRequest)
+			return
+		}
+	}
+	if newPassword, ok := updates["password"].(string); ok {
+		// 管理员重置用户密码（不校验旧密码）
+		if newPassword == "" {
+			h.writeError(w, "新密码不能为空", http.StatusBadRequest)
+			return
+		}
+		newHash, err := h.userService.SetPasswordByID(userID, newPassword)
+		if err != nil {
+			h.auditService.LogUserUpdate(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, oldUser, nil, false, err.Error())
+			h.writeError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// 把新哈希写回内存对象，与本次其他字段一起统一保存
+		user.PasswordHash = newHash
+	}
 
 	if err := h.userService.UpdateUser(user); err != nil {
 		h.auditService.LogUserUpdate(actor.Operator, user.Username, actor.ClientIP, actor.UserAgent, oldUser, nil, false, err.Error())
@@ -527,13 +600,13 @@ func (h *APIHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 返回用户信息（隐藏敏感字段）
+	// 返回用户信息（隐藏敏感字段）。traffic_total 统一为字节（与 traffic_used 同单位），前端 formatBytes 显示。
 	profile := map[string]interface{}{
 		"id":            user.ID,
 		"username":      user.Username,
 		"email":         user.Email,
 		"role":          user.Role,
-		"traffic_total": user.TrafficTotal,
+		"traffic_total": user.TrafficTotal * 1024 * 1024 * 1024,
 		"traffic_used":  user.TrafficUsed,
 		"enabled":       user.Enabled,
 		"expires_at":    user.ExpiresAt.Unix(),
@@ -688,10 +761,11 @@ func (h *APIHandler) GetErrorLogs(w http.ResponseWriter, r *http.Request) {
 	level := r.URL.Query().Get("level")
 	username := r.URL.Query().Get("username")
 	nodeID := r.URL.Query().Get("node_id")
+	keyword := r.URL.Query().Get("keyword")
 
 	page, pageSize := pagination(r, DefaultLogPageSize, MaxPageSize)
 
-	logs, total, err := h.errorLogRepo.List(page, pageSize, level, username, nodeID)
+	logs, total, err := h.errorLogRepo.List(page, pageSize, level, username, nodeID, keyword)
 	if err != nil {
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -705,6 +779,7 @@ func (h *APIHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
 	username := r.URL.Query().Get("username")
 	action := r.URL.Query().Get("action")
 	resource := r.URL.Query().Get("resource")
+	keyword := r.URL.Query().Get("keyword")
 	startTimeStr := r.URL.Query().Get("start_time")
 	endTimeStr := r.URL.Query().Get("end_time")
 
@@ -722,7 +797,7 @@ func (h *APIHandler) GetAuditLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	logs, total, err := h.auditService.Query(username, action, resource, startTime, endTime, page, pageSize)
+	logs, total, err := h.auditService.Query(username, action, resource, keyword, startTime, endTime, page, pageSize)
 	if err != nil {
 		h.writeError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -774,13 +849,31 @@ func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		// 获取总节点数
 		_, totalNodes, _ := h.nodeService.ListNodes(1, 1)
 
+		// 近 7 天流量趋势（按天分组）
+		trafficTrend := []repository.TrafficTrendPoint{}
+		if h.trafficLogRepo != nil {
+			if trend, err := h.trafficLogRepo.GetTrafficTrend(time.Now().AddDate(0, 0, -6), 7); err == nil {
+				trafficTrend = trend
+			}
+		}
+
+		// 最近登录记录（最近 8 条）
+		recentLogins := []model.LoginLog{}
+		if h.loginLogRepo != nil {
+			if logs, err := h.loginLogRepo.GetRecent(8); err == nil {
+				recentLogins = logs
+			}
+		}
+
 		stats := map[string]interface{}{
-			"online_users": len(onlineUsers),
-			"total_users":  totalUsers,
-			"online_nodes": len(onlineNodes),
-			"total_nodes":  totalNodes,
-			"server_time":  time.Now().Unix(),
-			"is_admin":     true,
+			"online_users":  len(onlineUsers),
+			"total_users":   totalUsers,
+			"online_nodes":  len(onlineNodes),
+			"total_nodes":   totalNodes,
+			"server_time":   time.Now().Unix(),
+			"is_admin":      true,
+			"traffic_trend": trafficTrend,
+			"recent_logins": recentLogins,
 		}
 
 		h.writeSuccess(w, stats)
@@ -803,17 +896,17 @@ func (h *APIHandler) GetDashboardStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 计算流量使用百分比
+	// 计算流量使用百分比（traffic_used 字节 / traffic_total GB 换算为字节）
 	trafficPercent := 0
 	if user.TrafficTotal > 0 {
-		trafficPercent = int(float64(user.TrafficUsed) / float64(user.TrafficTotal) * 100)
+		trafficPercent = int(float64(user.TrafficUsed) / (float64(user.TrafficTotal) * 1024 * 1024 * 1024) * 100)
 	}
 
 	stats := map[string]interface{}{
 		"is_admin":          false,
-		"traffic_total":     user.TrafficTotal,
+		"traffic_total":     user.TrafficTotal * 1024 * 1024 * 1024, // 统一字节
 		"traffic_used":      user.TrafficUsed,
-		"traffic_remaining": user.TrafficTotal - user.TrafficUsed,
+		"traffic_remaining": user.TrafficTotal*1024*1024*1024 - user.TrafficUsed,
 		"traffic_percent":   trafficPercent,
 		"active_sessions":   activeSessions,
 		"enabled":           user.Enabled,

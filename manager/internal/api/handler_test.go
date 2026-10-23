@@ -55,6 +55,7 @@ func setupTestHandler() (*APIHandler, *gorm.DB, func()) {
 	connRepo := repository.NewConnectionRepository(db)
 	trafficRepo := repository.NewTrafficLogRepository(db)
 	errorLogRepo := repository.NewErrorLogRepository(db)
+	loginLogRepo := repository.NewLoginLogRepository(db)
 	configRepo := repository.NewSystemConfigRepository(db)
 	sessionRepo := repository.NewSessionRepository(db)
 	userPrefRepo := repository.NewUserPreferenceRepository(db)
@@ -65,7 +66,7 @@ func setupTestHandler() (*APIHandler, *gorm.DB, func()) {
 		panic(err)
 	}
 	userService := service.NewUserService(userRepo, connRepo, nodeRepo)
-	nodeService := service.NewNodeService(nodeRepo, connRepo, trafficRepo, errorLogRepo)
+	nodeService := service.NewNodeService(nodeRepo, connRepo, trafficRepo, errorLogRepo, userRepo)
 	metricsService := service.NewMetricsService()
 	securityService := service.NewSecurityService(configRepo)
 	sessionService := service.NewSessionService(sessionRepo)
@@ -83,6 +84,8 @@ func setupTestHandler() (*APIHandler, *gorm.DB, func()) {
 		SessionService:     sessionService,
 		TOTPService:        totpService,
 		ErrorLogRepo:       errorLogRepo,
+		TrafficLogRepo:     trafficRepo,
+		LoginLogRepo:       loginLogRepo,
 		RateLimiter:        rateLimiter,
 		UserPreferenceRepo: userPrefRepo,
 	})

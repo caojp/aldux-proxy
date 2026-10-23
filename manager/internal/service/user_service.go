@@ -140,6 +140,26 @@ func (s *UserService) ChangePassword(username, oldPassword, newPassword string) 
 	return s.userRepo.Update(user)
 }
 
+// SetPasswordByID 管理员重置指定用户的密码（不校验旧密码）。
+// 返回新密码哈希，供调用方与本请求的其他字段一次保存。
+func (s *UserService) SetPasswordByID(userID uint, newPassword string) (string, error) {
+	user, err := s.userRepo.GetByID(userID)
+	if err != nil {
+		return "", errors.New("用户不存在")
+	}
+
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return "", fmt.Errorf("密码加密失败: %w", err)
+	}
+
+	user.PasswordHash = string(passwordHash)
+	if err := s.userRepo.Update(user); err != nil {
+		return "", fmt.Errorf("保存密码失败: %w", err)
+	}
+	return string(passwordHash), nil
+}
+
 // AddTraffic 增加用户流量
 func (s *UserService) AddTraffic(username string, bytesUpload, bytesDownload int64) error {
 	user, err := s.userRepo.GetByUsername(username)

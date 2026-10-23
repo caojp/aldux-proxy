@@ -196,8 +196,8 @@ func (c *CoreClient) ConnectNode(nodeID string) error {
 	c.log("INFO", "正在连接节点 %s (%s)...", selectedNode.Name, selectedNode.Location)
 	c.notifyStatus("connecting")
 
-	// 创建连接管理器
-	c.connManager = connection.NewConnectionManager(c.cfg.Token, c.cfg.TLSSkipVerify, c.cfg.CACertFile)
+	// 创建连接管理器（证书钉扎：移动端暂未配置指纹，传空不启用）
+	c.connManager = connection.NewConnectionManager(c.cfg.Token, c.cfg.TLSSkipVerify, c.cfg.CACertFile, nil, false)
 
 	nodeInfo := &connection.NodeInfo{
 		ID:       selectedNode.ID,

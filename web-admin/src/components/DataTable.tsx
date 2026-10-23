@@ -84,7 +84,7 @@ export function DataTable<T>({
                   key={rowKey(row)}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   className={cn(
-                    'border-b border-dark-700/50 hover:bg-dark-700/30 transition-colors',
+                    'border-b border-slate-200 dark:border-slate-700/50 hover:bg-slate-100 dark:hover:bg-slate-700/30 transition-colors',
                     onRowClick && 'cursor-pointer',
                   )}
                 >

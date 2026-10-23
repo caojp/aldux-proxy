@@ -186,7 +186,7 @@ func (s *AuditService) LogSystemConfig(operator, key, ip, userAgent string, oldV
 }
 
 // Query 查询审计日志
-func (s *AuditService) Query(username, action, resource string, startTime, endTime time.Time, page, pageSize int) ([]*model.AuditLog, int64, error) {
+func (s *AuditService) Query(username, action, resource, keyword string, startTime, endTime time.Time, page, pageSize int) ([]*model.AuditLog, int64, error) {
 	var logs []*model.AuditLog
 	var total int64
 
@@ -200,6 +200,11 @@ func (s *AuditService) Query(username, action, resource string, startTime, endTi
 	}
 	if resource != "" {
 		query = query.Where("resource = ?", resource)
+	}
+	if keyword != "" {
+		like := "%" + keyword + "%"
+		query = query.Where("username LIKE ? OR operator LIKE ? OR action LIKE ? OR resource LIKE ? OR ip_address LIKE ?",
+			like, like, like, like, like)
 	}
 	if !startTime.IsZero() {
 		query = query.Where("timestamp >= ?", startTime)

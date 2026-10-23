@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 
 	sharedconfig "aldux-proxy/pkg/config"
 
@@ -31,6 +32,9 @@ type ClientConfigFile struct {
 	TLS struct {
 		SkipVerify bool   `yaml:"skip_verify"`
 		CACertFile string `yaml:"ca_cert_file"`
+		// 证书钉扎（certpin 接入）：SHA256 指纹列表（openssl x509 -noout -fingerprint -sha256）
+		PinCertFingerprints []string `yaml:"pin_cert_fingerprints"`
+		RequirePin          bool     `yaml:"require_pin"`
 	} `yaml:"tls"`
 
 	Connection struct {
@@ -59,6 +63,8 @@ func LoadConfigFromFile(path string) (*Config, error) {
 	cfg.HTTPAddress = fileCfg.Proxy.HTTPAddress
 	cfg.TLSSkipVerify = fileCfg.TLS.SkipVerify
 	cfg.CACertFile = fileCfg.TLS.CACertFile
+	cfg.PinCertFingerprints = fileCfg.TLS.PinCertFingerprints
+	cfg.RequirePin = fileCfg.TLS.RequirePin
 	cfg.SelectedNodeID = fileCfg.Connection.SelectedNodeID
 
 	// 应用环境变量覆盖
@@ -80,5 +86,22 @@ func applyEnvOverrides(cfg *Config) {
 	sharedconfig.EnvString("HTTP_ADDRESS", &cfg.HTTPAddress)
 	sharedconfig.EnvBool("TLS_SKIP_VERIFY", &cfg.TLSSkipVerify)
 	sharedconfig.EnvString("CA_CERT_FILE", &cfg.CACertFile)
+	// PIN_CERT_FINGERPRINTS 逗号分隔多个指纹，如 "abc...,def..."
+	if v := os.Getenv("PIN_CERT_FINGERPRINTS"); v != "" {
+		cfg.PinCertFingerprints = splitEnvList(v)
+	}
+	sharedconfig.EnvBool("REQUIRE_PIN", &cfg.RequirePin)
 	sharedconfig.EnvString("SELECTED_NODE_ID", &cfg.SelectedNodeID)
+}
+
+// splitEnvList 将环境变量中的逗号分隔列表拆分为去空白切片。
+func splitEnvList(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

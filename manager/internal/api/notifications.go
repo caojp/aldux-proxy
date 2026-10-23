@@ -53,7 +53,7 @@ func (h *APIHandler) auditNotifications(userRole string) []Notification {
 		return nil
 	}
 
-	logs, _, err := h.auditService.Query("", "", "", time.Time{}, time.Time{}, 1, auditNotificationLimit)
+	logs, _, err := h.auditService.Query("", "", "", "", time.Time{}, time.Time{}, 1, auditNotificationLimit)
 	if err != nil {
 		return nil
 	}

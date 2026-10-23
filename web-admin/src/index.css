@@ -64,14 +64,57 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #1a1a2e;
+  background: var(--c-dark-800);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #4a5568;
+  background: var(--c-dark-600);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #718096;
+  background: var(--c-dark-500);
+}
+
+/* ===== 主题（dark-* 色板双态变量） =====
+   :root 为浅色模式值，.dark 为深色模式值。
+   tailwind.config 的 dark 色板引用这些变量，页面原有 bg-dark-*/text-dark-*
+   类自动随主题切换，无需改动组件类名。 */
+:root {
+  --c-dark-50: #0f172a;
+  --c-dark-100: #1e293b;
+  --c-dark-200: #334155;
+  --c-dark-300: #475569; /* 正文/图标（浅底深字） */
+  --c-dark-400: #64748b; /* 次要文字 */
+  --c-dark-500: #94a3b8;
+  --c-dark-600: #cbd5e1; /* 分隔线/滚动条 */
+  --c-dark-700: #e2e8f0; /* 边框/浅色按钮底 */
+  --c-dark-800: #f8fafc; /* 顶栏/浮层/面板 */
+  --c-dark-900: #ffffff; /* 卡片 */
+  --c-dark-950: #f1f5f9; /* 页面背景 */
+}
+
+.dark {
+  --c-dark-50: #020617;
+  --c-dark-100: #0f172a;
+  --c-dark-200: #1e293b;
+  --c-dark-300: #cbd5e1; /* 正文（深底浅字） */
+  --c-dark-400: #94a3b8; /* 次要文字 */
+  --c-dark-500: #64748b;
+  --c-dark-600: #475569;
+  --c-dark-700: #334155; /* 边框 */
+  --c-dark-800: #1e293b; /* 顶栏/浮层 */
+  --c-dark-900: #0f172a; /* 卡片 */
+  --c-dark-950: #020617; /* 页面背景 */
+}
+
+/* 浅色模式下，原本用于深色背景的 text-white 文字统一变深色，保证可读性；
+   深色模式下保持白色。按钮（primary/danger 等彩色底）上仍是深色字，对比可读。 */
+html:not(.dark) .text-white {
+  color: var(--c-dark-50);
+}
+
+/* 登录页等全屏容器浅色模式底色 */
+html:not(.dark) body {
+  background-color: var(--c-dark-950);
 }

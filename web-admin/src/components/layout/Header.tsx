@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, User, LogOut, Menu, CheckCircle, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
+import { Bell, User, LogOut, Menu, CheckCircle, AlertCircle, Info, AlertTriangle, X, Sun, Moon } from 'lucide-react';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { useTheme } from '@/hooks/useTheme';
 import { notificationAPI } from '@/api/client';
 import type { Notification } from '@/types';
 
@@ -24,6 +25,7 @@ export function Header({ onToggleSidebar }: HeaderProps) {
   const [notifLoading, setNotifLoading] = useState(false);
   const [selectedNotification, setSelectedNotification] = useState<Notification | null>(null);
   const { user, logout } = useAuthStore();
+  const { isDark, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const notifPanelRef = useRef<HTMLDivElement>(null);
 
@@ -91,7 +93,7 @@ export function Header({ onToggleSidebar }: HeaderProps) {
   }, [showNotifications]);
 
   return (
-    <header className="h-16 bg-dark-800/50 backdrop-blur-sm border-b border-dark-700 flex items-center justify-between px-6">
+    <header className="h-16 bg-white dark:bg-slate-800/50 backdrop-blur-sm border-b border-dark-700 flex items-center justify-between px-6">
       <div className="flex items-center gap-4">
         <button
           onClick={onToggleSidebar}
@@ -106,6 +108,15 @@ export function Header({ onToggleSidebar }: HeaderProps) {
       </div>
 
       <div className="flex items-center gap-3">
+        {/* 主题切换 */}
+        <button
+          onClick={toggleTheme}
+          title={isDark ? '切换到浅色模式' : '切换到深色模式'}
+          className="relative p-2 rounded-lg hover:bg-dark-700 transition-colors"
+        >
+          {isDark ? <Sun className="w-5 h-5 text-dark-300" /> : <Moon className="w-5 h-5 text-dark-300" />}
+        </button>
+
         {/* Notifications */}
         <div className="relative" ref={notifPanelRef}>
           <button
@@ -178,7 +189,7 @@ export function Header({ onToggleSidebar }: HeaderProps) {
                         <div key={notif.id}>
                           <button
                             onClick={() => handleNotificationClick(notif)}
-                            className={`w-full text-left p-4 hover:bg-dark-700/50 transition-colors ${
+                            className={`w-full text-left p-4 hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors ${
                               !notif.read ? 'bg-primary-500/5' : ''
                             } ${isSelected ? 'bg-dark-700' : ''}`}
                           >
@@ -206,7 +217,7 @@ export function Header({ onToggleSidebar }: HeaderProps) {
                           </button>
                           {/* 通知详情展开 */}
                           {isSelected && (
-                            <div className="px-4 pb-4 bg-dark-900/50">
+                            <div className="px-4 pb-4 bg-white dark:bg-slate-900/50">
                               <div className="p-3 bg-dark-800 rounded-lg border border-dark-700">
                                 <p className="text-xs text-dark-300 mb-2">完整内容：</p>
                                 <p className="text-sm text-white whitespace-pre-wrap">

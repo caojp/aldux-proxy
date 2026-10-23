@@ -8,15 +8,20 @@ import (
 	"aldux-proxy/manager/internal/service"
 	"aldux-proxy/pkg/config"
 	"aldux-proxy/pkg/utils"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
-	"syscall"
-
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -91,6 +96,59 @@ func corsMiddleware(allowed map[string]bool, next http.Handler) http.Handler {
 	})
 }
 
+// csrfEnforceEnv 环境变量：置 "1" 时对可疑跨站变更请求返回 403，否则仅记录警告。
+//
+// 当前认证体系为 Authorization: Bearer（浏览器不会自动附带 Authorization 头），
+// 跨站请求伪造实际风险较低；因此默认 log-only，避免误伤合法客户端。
+const csrfEnforceEnv = "ALDUX_CSRF_ENFORCE"
+
+// originSameHost 判断请求的 Origin（scheme://host[:port]）是否与请求 Host（host[:port]）同源。
+// 用于放行 web-admin 同源部署（Manager 直接托管面板前端）的变更请求。
+func originSameHost(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
+}
+
+// csrfProtect 对变更类请求（POST/PUT/DELETE）做跨站来源校验，补齐 CSRF 保护。
+//
+// 放行规则：
+//   - 无 Origin：非浏览器客户端（curl / CLI / Go 客户端），放行；
+//   - Origin 为 "null"：Electron 生产环境 file:// 页面发出的请求，放行；
+//   - Origin 与 Host 同源：web-admin 与 Manager 同源部署，放行；
+//   - Origin 在白名单内：开发环境等已配置来源，放行；
+//   - 其余：默认仅记录警告；设置 ALDUX_CSRF_ENFORCE=1 后返回 403 阻断。
+func csrfProtect(allowed map[string]bool, next http.Handler) http.Handler {
+	enforce := os.Getenv(csrfEnforceEnv) == "1"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodDelete:
+		default:
+			// GET 等只读请求不做来源校验
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		origin := r.Header.Get("Origin")
+		if origin == "" || origin == "null" || originSameHost(origin, r.Host) || allowed[origin] {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if enforce {
+			fmt.Printf("[CSRF] blocking cross-origin %s %s from Origin %q\n", r.Method, r.URL.Path, origin)
+			http.Error(w, "Cross-origin request blocked (CSRF protection)", http.StatusForbidden)
+			return
+		}
+
+		fmt.Printf("[CSRF] WARNING: cross-origin %s %s from Origin %q (set %s=1 to enforce)\n",
+			r.Method, r.URL.Path, origin, csrfEnforceEnv)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // spaHandler 处理 SPA 单页应用路由，将所有非 API 请求返回 index.html
 func spaHandler(apiHandler http.Handler, fs http.Handler, webDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +190,35 @@ func spaHandler(apiHandler http.Handler, fs http.Handler, webDir string) http.Ha
 	})
 }
 
+// startLogRetentionCleanup 启动日志保留清理：每日凌晨 03:00 执行一次。
+// 错误日志/登录日志保留 90 天，审计日志保留 180 天；清理失败仅记录，不阻塞服务。
+func startLogRetentionCleanup(repos repositories, auditSvc *service.AuditService) {
+	go func() {
+		for {
+			now := time.Now()
+			next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
+			if !next.After(now) {
+				next = next.AddDate(0, 0, 1)
+			}
+			time.Sleep(time.Until(next))
+
+			errorCutoff := time.Now().AddDate(0, 0, -90)
+			loginCutoff := time.Now().AddDate(0, 0, -90)
+			if n, err := repos.errorLog.CleanupOld(errorCutoff); err == nil {
+				fmt.Printf("[log-retention] error_logs cleaned: %d rows\n", n)
+			}
+			if n, err := repos.loginLog.CleanupOld(loginCutoff); err == nil {
+				fmt.Printf("[log-retention] login_logs cleaned: %d rows\n", n)
+			}
+			if auditSvc != nil {
+				if err := auditSvc.CleanupOldLogs(180); err == nil {
+					fmt.Println("[log-retention] audit_logs cleaned")
+				}
+			}
+		}
+	}()
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Printf("Manager server failed: %v\n", err)
@@ -142,7 +229,7 @@ func main() {
 // run 是 main 的实际逻辑：加载配置 → 连库 → 装配依赖 → 启动 gRPC/HTTP → 等信号。
 // 拆出来是为了让每一步的失败都能用 error 表达，而不是散落一堆 os.Exit(1)。
 func run() error {
-	cfg, err := loadConfig()
+	cfg, cfgPath, err := loadConfig()
 	if err != nil {
 		return err
 	}
@@ -152,7 +239,7 @@ func run() error {
 		return err
 	}
 
-	app, err := buildApp(cfg, db)
+	app, err := buildApp(cfg, cfgPath, db)
 	if err != nil {
 		return err
 	}
@@ -165,22 +252,22 @@ func run() error {
 }
 
 // loadConfig 解析 -config 参数并加载配置。
-// 未指定路径时使用默认值，由环境变量覆盖。
-func loadConfig() (*config.ManagerConfig, error) {
+// 未指定路径时使用默认值，由环境变量覆盖。返回配置文件路径（为空表示默认配置模式）。
+func loadConfig() (*config.ManagerConfig, string, error) {
 	configPath := flag.String("config", "", "Path to configuration file")
 	flag.Parse()
 
 	if *configPath == "" {
 		fmt.Println("Using default configuration with environment variable overrides")
-		return config.NewDefaultManagerConfig(), nil
+		return config.NewDefaultManagerConfig(), "", nil
 	}
 
 	cfg, err := config.LoadManagerConfig(*configPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
+		return nil, "", fmt.Errorf("failed to load config: %w", err)
 	}
 	fmt.Printf("Loaded config from %s\n", *configPath)
-	return cfg, nil
+	return cfg, *configPath, nil
 }
 
 // modelsToMigrate 是需要自动迁移的表结构。
@@ -196,6 +283,15 @@ var modelsToMigrate = []any{
 	&model.UserSession{},
 }
 
+// dbPoolMaxOpenConns 等为数据库连接池参数，按架构评审建议配置：
+// 高并发下避免连接耗尽，同时及时回收空闲连接与过期连接。
+const (
+	dbPoolMaxOpenConns    = 100
+	dbPoolMaxIdleConns    = 25
+	dbPoolConnMaxLifetime = 1 * time.Hour
+	dbPoolConnMaxIdleTime = 30 * time.Minute
+)
+
 // openDatabase 连接 MySQL 并自动迁移表结构。
 //
 // AutoMigrate 的返回值在旧实现里被完全丢弃，这里改为打印出来。刻意不中断启动：
@@ -205,6 +301,17 @@ func openDatabase(cfg *config.ManagerConfig) (*gorm.DB, error) {
 	db, err := gorm.Open(mysql.Open(cfg.Database.DSN), &gorm.Config{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
+	}
+
+	// 连接池配置（架构评审 P0 遗留项）：限制最大连接数、设置空闲与连接生命周期，
+	// 避免高并发下数据库连接耗尽，并让连接定期换新。
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(dbPoolMaxOpenConns)
+		sqlDB.SetMaxIdleConns(dbPoolMaxIdleConns)
+		sqlDB.SetConnMaxLifetime(dbPoolConnMaxLifetime)
+		sqlDB.SetConnMaxIdleTime(dbPoolConnMaxIdleTime)
+	} else {
+		fmt.Printf("WARNING: failed to get underlying sql.DB for pool config: %v\n", err)
 	}
 
 	if err := db.AutoMigrate(modelsToMigrate...); err != nil {
@@ -221,6 +328,7 @@ type repositories struct {
 	connection     *repository.ConnectionRepository
 	traffic        *repository.TrafficLogRepository
 	errorLog       *repository.ErrorLogRepository
+	loginLog       *repository.LoginLogRepository
 	systemConfig   *repository.SystemConfigRepository
 	session        *repository.SessionRepository
 	userPreference *repository.UserPreferenceRepository
@@ -233,6 +341,7 @@ func newRepositories(db *gorm.DB) repositories {
 		connection:     repository.NewConnectionRepository(db),
 		traffic:        repository.NewTrafficLogRepository(db),
 		errorLog:       repository.NewErrorLogRepository(db),
+		loginLog:       repository.NewLoginLogRepository(db),
 		systemConfig:   repository.NewSystemConfigRepository(db),
 		session:        repository.NewSessionRepository(db),
 		userPreference: repository.NewUserPreferenceRepository(db),
@@ -256,6 +365,33 @@ func resolveJWTSecret(cfg *config.ManagerConfig) string {
 	return insecureDevJWTSecret
 }
 
+// loadRSAPrivateKey 从 PEM 文件加载 RSA 私钥，兼容 PKCS1（RSA PRIVATE KEY）与 PKCS8（PRIVATE KEY）。
+func loadRSAPrivateKey(path string) (*rsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, errors.New("no PEM block found in key file")
+	}
+
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, errors.New("failed to parse RSA private key (expected PKCS1 or PKCS8 PEM)")
+	}
+	rsaKey, ok := key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("private key is not RSA")
+	}
+	return rsaKey, nil
+}
+
 // app 汇总启动期构造出来的 HTTP / gRPC 入口。
 type app struct {
 	apiHandler *api.APIHandler
@@ -263,14 +399,14 @@ type app struct {
 }
 
 // buildApp 装配 仓库层 → 服务层 → API/gRPC 处理器。
-func buildApp(cfg *config.ManagerConfig, db *gorm.DB) (*app, error) {
+func buildApp(cfg *config.ManagerConfig, cfgPath string, db *gorm.DB) (*app, error) {
 	repos := newRepositories(db)
 
 	metricsService := service.NewMetricsService()
 	auditService := service.NewAuditService(db)
 	securityService := service.NewSecurityService(repos.systemConfig)
 	userService := service.NewUserService(repos.user, repos.connection, repos.node)
-	nodeService := service.NewNodeService(repos.node, repos.connection, repos.traffic, repos.errorLog)
+	nodeService := service.NewNodeService(repos.node, repos.connection, repos.traffic, repos.errorLog, repos.user)
 	sessionService := service.NewSessionService(repos.session)
 	totpService := service.NewTOTPService(repos.user, "Aldux Proxy")
 
@@ -279,8 +415,24 @@ func buildApp(cfg *config.ManagerConfig, db *gorm.DB) (*app, error) {
 		return nil, fmt.Errorf("failed to create auth service: %w", err)
 	}
 
+	// JWT 非对称签名：配置了 RSA 私钥则切换为 RS256 签发/验证（旧 HS256 Token 将失效，用户需重新登录）。
+	// 未配置时保持 HS256（密钥长度由 auth_service 强制 ≥32 字节）。
+	if cfg.JWT.RSAPrivateKeyFile != "" {
+		key, err := loadRSAPrivateKey(cfg.JWT.RSAPrivateKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load JWT RSA private key: %w", err)
+		}
+		authService.SetRSAPrivateKey(key)
+		fmt.Printf("JWT signing method: RS256 (key file: %s)\n", cfg.JWT.RSAPrivateKeyFile)
+	} else {
+		fmt.Println("JWT signing method: HS256 (set jwt.rsa_private_key_file / JWT_RSA_PRIVATE_KEY_FILE to switch to RS256)")
+	}
+
 	// 启动会话清理任务
 	sessionService.StartCleanup()
+
+	// 启动日志保留清理任务（每天凌晨 03:00：错误/登录日志保留 90 天，审计日志保留 180 天）
+	startLogRetentionCleanup(repos, auditService)
 
 	apiHandler := api.NewAPIHandler(api.HandlerDeps{
 		UserService:        userService,
@@ -292,14 +444,80 @@ func buildApp(cfg *config.ManagerConfig, db *gorm.DB) (*app, error) {
 		SessionService:     sessionService,
 		TOTPService:        totpService,
 		ErrorLogRepo:       repos.errorLog,
+		TrafficLogRepo:     repos.traffic,
+		LoginLogRepo:       repos.loginLog,
 		RateLimiter:        utils.NewAPIRateLimiter(nil),
 		UserPreferenceRepo: repos.userPreference,
 	})
+	// 配置热加载（管理员端点 /api/v1/admin/config/reload）
+	apiHandler.SetConfigReloader(buildConfigReloader(cfgPath, authService))
+
+	// 到期提醒邮件：配置了 SMTP 才启动（每日定时扫描即将过期用户）
+	if cfg.SMTP.Host != "" && cfg.SMTP.FromEmail != "" {
+		notifier := utils.NewEmailNotifier(utils.EmailConfig{
+			SMTPHost:   cfg.SMTP.Host,
+			SMTPPort:   cfg.SMTP.Port,
+			Username:   cfg.SMTP.Username,
+			Password:   cfg.SMTP.Password,
+			FromEmail:  cfg.SMTP.FromEmail,
+			FromName:   cfg.SMTP.FromName,
+			UseTLS:     cfg.SMTP.UseTLS,
+			SkipVerify: cfg.SMTP.SkipVerify,
+		})
+		expiryNotifier := service.NewExpiryNotifier(notifier, repos.user, cfg.SMTP.ExpiryReminderDays)
+		expiryNotifier.Start()
+		fmt.Printf("Expiry email notifier started (daily 02:00, reminder %d days)\n", cfg.SMTP.ExpiryReminderDays)
+	} else {
+		fmt.Println("SMTP not configured, expiry email notifier disabled")
+	}
 
 	return &app{
 		apiHandler: apiHandler,
 		grpcServer: grpc.NewNodeGRPCServer(userService, nodeService, authService),
 	}, nil
+}
+
+// buildConfigReloader 构造配置热加载函数（架构评审 1.2 热加载遗留项）。
+//
+// 重新读取配置文件并应用"可热更项"；其余配置变更需重启生效，在返回体中标注。
+// 当前可热更项：登录尝试次数与锁定策略（auth_service 提供运行期更新能力）。
+func buildConfigReloader(cfgPath string, authService *service.AuthService) func() map[string]interface{} {
+	return func() map[string]interface{} {
+		if cfgPath == "" {
+			return map[string]interface{}{
+				"reloaded":        []string{},
+				"restartRequired": []string{},
+				"errors":          []string{"no config file to reload (running with defaults)"},
+			}
+		}
+
+		newCfg, err := config.LoadManagerConfig(cfgPath)
+		if err != nil {
+			return map[string]interface{}{
+				"reloaded":        []string{},
+				"restartRequired": []string{},
+				"errors":          []string{fmt.Sprintf("reload failed: %v", err)},
+			}
+		}
+
+		authService.UpdateSecuritySettings(
+			newCfg.Security.LoginAttempts.MaxAttempts,
+			newCfg.Security.LoginAttempts.LockoutMinutes,
+		)
+
+		return map[string]interface{}{
+			"reloaded": []string{
+				"security.login_attempts.max_attempts",
+				"security.login_attempts.lockout_minutes",
+			},
+			"restartRequired": []string{
+				"jwt.secret", "jwt.rsa_private_key_file", "grpc.cert_file",
+				"database.dsn", "redis", "server.http_addr", "server.grpc_addr",
+				"smtp", "logging",
+			},
+			"errors": []string{},
+		}
+	}
 }
 
 // startGRPCServer 在后台启动节点接入用的 gRPC 服务。
@@ -347,13 +565,29 @@ func startHTTPServer(cfg *config.ManagerConfig, apiHandler *api.APIHandler) {
 	addr := cfg.Server.HTTPAddr
 	fmt.Printf("Manager Server starting on %s...\n", addr)
 
+	allowed := corsAllowedOrigins()
+	handler := corsMiddleware(allowed, csrfProtect(allowed, rootMux))
 	go func() {
-		if err := http.ListenAndServe(addr, corsMiddleware(corsAllowedOrigins(), rootMux)); err != nil {
-			fmt.Printf("HTTP server error: %v\n", err)
+		// 中间件顺序：CORS（下发跨域头）→ CSRF（变更类请求来源校验）→ 业务路由
+		if cfg.Server.HTTPSCertFile != "" && cfg.Server.HTTPSKeyFile != "" {
+			// 配置了证书，用 HTTPS
+			fmt.Printf("HTTPS enabled, using cert: %s\n", cfg.Server.HTTPSCertFile)
+			if err := http.ListenAndServeTLS(addr, cfg.Server.HTTPSCertFile, cfg.Server.HTTPSKeyFile, handler); err != nil {
+				fmt.Printf("HTTPS server error: %v\n", err)
+			}
+		} else {
+			// 没有配置证书，用明文 HTTP
+			if err := http.ListenAndServe(addr, handler); err != nil {
+				fmt.Printf("HTTP server error: %v\n", err)
+			}
 		}
 	}()
 
-	fmt.Printf("HTTP API server started on %s\n", addr)
+	if cfg.Server.HTTPSCertFile != "" && cfg.Server.HTTPSKeyFile != "" {
+		fmt.Printf("HTTPS API server started on %s\n", addr)
+	} else {
+		fmt.Printf("HTTP API server started on %s\n", addr)
+	}
 }
 
 // waitForShutdown 阻塞直到收到 SIGINT / SIGTERM。

@@ -2,14 +2,18 @@ package utils
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 )
@@ -43,6 +47,14 @@ type CaptchaStore struct {
 var captchaStore = &CaptchaStore{
 	captchas: make(map[string]*SliderCaptcha),
 }
+
+// captchaHMACKey 是签发滑块验证令牌的进程内随机密钥。
+// 令牌由本进程签发并校验，单实例部署下重启即失效——符合验证码「短时效、一次性」语义。
+var captchaHMACKey = func() []byte {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return key
+}()
 
 func init() {
 	go captchaStore.startCleanup()
@@ -368,7 +380,8 @@ type VerifyRequest struct {
 
 // VerifySliderCaptcha 校验滑块位置。
 //
-// 偏差超限时保留验证码供重试；验证通过则立即消费掉，避免同一验证码被复用。
+// 偏差超限时保留验证码供重试；验证通过则标记为已使用（保留在存储中，
+// 供 ValidateCaptchaToken 校验时查询状态并一次性消费），避免同一验证码被复用。
 func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 	captcha, exists := captchaStore.get(req.CaptchaID)
 	if !exists {
@@ -388,15 +401,36 @@ func VerifySliderCaptcha(req *VerifyRequest) (bool, string) {
 		return false, "验证码已被使用"
 	}
 
-	// 验证成功后立即移除验证码，避免重复使用
-	captchaStore.remove(req.CaptchaID)
-
 	return true, generateVerifyToken(req.CaptchaID)
 }
 
-// ValidateCaptchaToken 校验验证令牌格式
+// ValidateCaptchaToken 校验滑块验证令牌。
+//
+// 令牌必须满足：由本进程签发（HMAC 验签）、对应验证码已通过滑块验证且未过期。
+// 校验通过即一次性消费（移除验证码），同一令牌不可复用；未通过滑块的验证码
+// 或任意伪造串一律拒绝。
 func ValidateCaptchaToken(token string) bool {
-	return len(token) > 10
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return false
+	}
+	captchaID, sigHex := parts[0], parts[1]
+
+	mac := hmac.New(sha256.New, captchaHMACKey)
+	_, _ = mac.Write([]byte(captchaID))
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil || !hmac.Equal(mac.Sum(nil), sig) {
+		return false
+	}
+
+	captcha, exists := captchaStore.get(captchaID)
+	if !exists || !captcha.Verified || time.Since(captcha.CreatedAt) > CaptchaExpireTime {
+		return false
+	}
+
+	// 一次性消费：校验成功即移除，同一令牌不可二次使用
+	captchaStore.remove(captchaID)
+	return true
 }
 
 // randomToken 返回 n 字节随机数据的 URL-safe base64 编码，尾部可附加附加信息。
@@ -410,8 +444,12 @@ func generateCaptchaID() string {
 	return randomToken(16, "")
 }
 
+// generateVerifyToken 为已通过滑块验证的验证码签发一次性令牌：`<captchaID>.<HMAC(captchaID)>`。
+// 令牌携带可解析的 captchaID，校验时验签并查证验证码状态，防止伪造与复用。
 func generateVerifyToken(captchaID string) string {
-	return randomToken(32, captchaID)
+	mac := hmac.New(sha256.New, captchaHMACKey)
+	_, _ = mac.Write([]byte(captchaID))
+	return captchaID + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
 func imageToBase64(img *image.RGBA) (string, error) {

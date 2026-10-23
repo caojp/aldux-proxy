@@ -12,17 +12,22 @@ import (
 // 此前 loader.go 里的 NodeConfig.Node 与 Config 各自声明了一遍完全相同的字段，
 // 增删一个配置项必须同时改两处，漏改就会静默失效。
 type NodeSettings struct {
-	NodeID         string   `yaml:"id"`
-	NodeName       string   `yaml:"name"`
-	ManagerAddress string   `yaml:"manager_address"`
-	NodeSecret     string   `yaml:"secret"`
-	ListenAddress  string   `yaml:"listen_address"`
-	PublicAddress  string   `yaml:"public_address"`
-	WebSocketPath  string   `yaml:"websocket_path"`
-	Location       string   `yaml:"location"`
-	MaxConnections int64    `yaml:"max_connections"`
-	MaxBandwidth   int64    `yaml:"max_bandwidth"`
-	AllowedOrigins []string `yaml:"allowed_origins"`
+	NodeID            string   `yaml:"id"`
+	NodeName          string   `yaml:"name"`
+	ManagerAddress    string   `yaml:"manager_address"`
+	// ManagerHTTPTLS 控制 Node 代理层连 Manager HTTP API（8090）时是否走 HTTPS。
+	// 默认 false（明文 HTTP）；当 Manager 的 8090 端口套了 TLS（反代/证书）时必须置 true，
+	// 否则 Node 代理请求会被 Manager TLS 层以 "Client sent an HTTP request to an HTTPS server" 拒绝，
+	// 前端表现为 captcha/auth 接口全部 400。
+	ManagerHTTPTLS    bool     `yaml:"manager_http_tls"`
+	NodeSecret        string   `yaml:"secret"`
+	ListenAddress     string   `yaml:"listen_address"`
+	PublicAddress     string   `yaml:"public_address"`
+	WebSocketPath     string   `yaml:"websocket_path"`
+	Location          string   `yaml:"location"`
+	MaxConnections    int64    `yaml:"max_connections"`
+	MaxBandwidth      int64    `yaml:"max_bandwidth"`
+	AllowedOrigins    []string `yaml:"allowed_origins"`
 }
 
 // GRPCSettings 与配置文件 YAML 中的 grpc: 段一一对应。

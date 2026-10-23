@@ -173,6 +173,19 @@ func (sm *SessionManager) GetTotalTraffic() (int64, int64) {
 	return totalUpload, totalDownload
 }
 
+// ResetAllTraffic 清零所有会话流量。
+// 在流量上报成功后调用：本次上报的是「上一周期累计值」，清零后下一次上报
+// 即为「周期增量」，与 manager 端连接表/用户流量的累加语义对齐，避免重复累加。
+func (sm *SessionManager) ResetAllTraffic() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	for _, session := range sm.sessions {
+		session.BytesUpload = 0
+		session.BytesDownload = 0
+	}
+}
+
 // CleanupInactiveSessions 清理不活跃的会话
 func (sm *SessionManager) CleanupInactiveSessions(timeout time.Duration) int {
 	sm.mu.Lock()

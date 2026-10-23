@@ -4,6 +4,7 @@ import (
 	"aldux-proxy/manager/internal/model"
 	"aldux-proxy/manager/internal/service"
 	"aldux-proxy/pkg/proto"
+	"aldux-proxy/pkg/utils"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -37,6 +38,9 @@ type NodeGRPCServer struct {
 type NodeClientConn struct {
 	NodeID      string
 	LastContact time.Time
+	// Breaker 节点级熔断器：配置下发连续失败达到阈值后熔断该节点的推送，
+	// 避免对已断开的节点反复发起无效写入（架构评审 1.2 熔断遗留项）。
+	Breaker *utils.CircuitBreaker
 }
 
 // NewNodeGRPCServer 创建gRPC服务端
@@ -426,26 +430,39 @@ func (s *NodeGRPCServer) KickUser(ctx context.Context, req *proto.KickUserReques
 func (s *NodeGRPCServer) PushConfig(req *proto.PushConfigRequest, stream proto.NodeService_PushConfigServer) error {
 	nodeID := req.NodeId
 
-	// 记录节点连接
-	s.mu.Lock()
-	s.nodeClients[nodeID] = &NodeClientConn{
+	// 记录节点连接（每节点一个熔断器：连续 5 次下发失败开路，30s 后允许重试）
+	conn := &NodeClientConn{
 		NodeID:      nodeID,
 		LastContact: time.Now(),
+		Breaker:     utils.NewCircuitBreaker(5, 30*time.Second),
 	}
+	s.mu.Lock()
+	s.nodeClients[nodeID] = conn
 	s.mu.Unlock()
+
+	// 熔断检查：开路状态下拒绝下发，避免对故障节点反复推送
+	if !conn.Breaker.Allow() {
+		return status.Errorf(codes.Unavailable, "node %s circuit breaker open (state=%s), skip config push",
+			nodeID, conn.Breaker.StateName())
+	}
 
 	// 获取配置
 	_, config, err := s.nodeService.GetNodeConfig(nodeID)
 	if err != nil {
-		return stream.Send(&proto.ConfigUpdate{
+		if sendErr := stream.Send(&proto.ConfigUpdate{
 			Type:      proto.ConfigUpdate_FULL,
 			Timestamp: time.Now().Unix(),
 			Data:      map[string]string{"error": err.Error()},
-		})
+		}); sendErr != nil {
+			conn.Breaker.Failure()
+			return sendErr
+		}
+		conn.Breaker.Success()
+		return nil
 	}
 
 	// 发送完整配置
-	return stream.Send(&proto.ConfigUpdate{
+	if err := stream.Send(&proto.ConfigUpdate{
 		Type:      proto.ConfigUpdate_FULL,
 		Timestamp: time.Now().Unix(),
 		Config: &proto.Config{
@@ -461,7 +478,13 @@ func (s *NodeGRPCServer) PushConfig(req *proto.PushConfigRequest, stream proto.N
 			Settings:              config,
 		},
 		Data: map[string]string{"status": "ok"},
-	})
+	}); err != nil {
+		conn.Breaker.Failure()
+		return err
+	}
+
+	conn.Breaker.Success()
+	return nil
 }
 
 // VerifyToken 验证用户Token

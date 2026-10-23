@@ -287,7 +287,7 @@ func TestAuditService_Query(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	logs, total, err := service.Query("", "", "", time.Time{}, time.Time{}, 1, 10)
+	logs, total, err := service.Query("", "", "", "", time.Time{}, time.Time{}, 1, 10)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(5), total)
 	assert.Len(t, logs, 5)
@@ -300,7 +300,7 @@ func TestAuditService_Query_WithUsernameFilter(t *testing.T) {
 	service.LogLogin("user1", "192.168.1.1", "Mozilla/5.0", true, "")
 	service.LogLogin("user2", "192.168.1.2", "Mozilla/5.0", true, "")
 
-	logs, total, err := service.Query("user1", "", "", time.Time{}, time.Time{}, 1, 10)
+	logs, total, err := service.Query("user1", "", "", "", time.Time{}, time.Time{}, 1, 10)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(1), total)
 	assert.Len(t, logs, 1)
@@ -314,7 +314,7 @@ func TestAuditService_Query_WithActionFilter(t *testing.T) {
 	service.LogLogin("user1", "192.168.1.1", "Mozilla/5.0", true, "")
 	service.LogLogout("user1", "192.168.1.1", "Mozilla/5.0")
 
-	logs, total, err := service.Query("", model.AuditActionLogin, "", time.Time{}, time.Time{}, 1, 10)
+	logs, total, err := service.Query("", model.AuditActionLogin, "", "", time.Time{}, time.Time{}, 1, 10)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(1), total)
 	assert.Equal(t, model.AuditActionLogin, logs[0].Action)
@@ -328,7 +328,7 @@ func TestAuditService_Query_WithPagination(t *testing.T) {
 		service.LogLogin("testuser", "192.168.1.1", "Mozilla/5.0", true, "")
 	}
 
-	logs, total, err := service.Query("", "", "", time.Time{}, time.Time{}, 2, 10)
+	logs, total, err := service.Query("", "", "", "", time.Time{}, time.Time{}, 2, 10)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(15), total)
 	assert.Len(t, logs, 5)
