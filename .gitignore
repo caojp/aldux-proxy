@@ -53,6 +53,10 @@ desktop/.npmrc
 desktop/scripts/icon-gen/output/
 desktop/aldux-proxy-backend
 desktop/aldux-proxy-client
+desktop/go-backend/go-backend
+# vite 构建产物误放仓库根的兜底
+desktop/index-*.js
+desktop/index-*.css
 
 # Web admin
 web-admin/node_modules/
@@ -66,11 +70,12 @@ web-admin/dist/
 # Docker Compose 本地覆盖：承载真实密钥，切勿提交
 docker-compose.override.yml
 
-# Certificates (keep private keys out of git)
-certs/*.key
-certs/*.pem
-certs/server.key
-!certs/jwt_secret
+# Certificates (服务器/本地证书与密钥，一律不进版本库)
+certs/
+
+# 真实配置（含密钥/账号），仅提交 *.example.yaml
+configs/manager.yaml
+configs/client.yaml
 
 # Flutter / Dart (mobile/flutter_app)
 mobile/flutter_app/.dart_tool/
@@ -87,3 +92,19 @@ mobile/flutter_app/**/*.iml
 # 由 flutter pub get 生成
 mobile/flutter_app/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 # 注意：pubspec.lock 需要提交（本工程 publish_to: none，属于应用而非库）
+
+# HarmonyOS (client-harmony)
+client-harmony/oh_modules/
+client-harmony/.hvigor/
+client-harmony/.idea/
+client-harmony/build/
+client-harmony/**/build/
+client-harmony/.clangd
+client-harmony/.clang-format
+client-harmony/.clang-tidy
+client-harmony/.cxx/
+client-harmony/.appanalyzer/
+client-harmony/.test/
+client-harmony/*.har
+client-harmony/entry/oh_modules/
+client-harmony/.hvigor/outputs/
