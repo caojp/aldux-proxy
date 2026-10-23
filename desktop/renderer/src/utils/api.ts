@@ -68,12 +68,15 @@ export function isTokenExpiredError(error: any): boolean {
 }
 
 // 创建 axios 实例
+// Content-Type 只对带 body 的方法（POST/PUT）设置；
+// 对 GET 显式避免 —— 一旦发送 Content-Type，浏览器会把 GET 视为"非简单请求"，
+// 在生产环境（file:// origin → https://node:8443）触发 CORS 预检，增加失败面。
 const api = axios.create({
   timeout: 30000,
-  headers: {
-    'Content-Type': 'application/json',
-  },
 });
+api.defaults.headers.post['Content-Type'] = 'application/json';
+api.defaults.headers.put['Content-Type'] = 'application/json';
+api.defaults.headers.delete['Content-Type'] = 'application/json';
 
 // 请求拦截器：自动添加 token
 api.interceptors.request.use((config) => {
@@ -105,6 +108,31 @@ api.interceptors.response.use(
 // 端口可在 Settings 中修改并持久化到 userData/config.json；这里动态读取最新值
 const DEFAULT_BACKEND_PORT = 18080;
 let cachedBackendPort: number | null = null;
+
+/**
+ * 本地后端 GET 请求（带强超时）。
+ * 用 AbortController 主动取消而不是只靠 axios timeout —— 后者在 Chromium
+ * 中不覆盖 SOCKS 代理连接建立阶段，断网（系统代理不可达）时请求会挂起，
+ * 导致前端轮询卡死、UI 停在旧状态。signal 取消覆盖请求全生命周期。
+ */
+async function localApiGet<T>(url: string, timeoutMs = 4000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs);
+  try {
+    const response = await api.get<T>(url, {
+      signal: controller.signal as any,
+      timeout: timeoutMs,
+    });
+    return response.data;
+  } catch (error: any) {
+    if (error?.code !== 'ERR_CANCELED' && !/cancel/i.test(error?.message || '')) {
+      console.error(`[api] local GET ${url} failed:`, error?.message || error);
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function getBackendPort(): Promise<number> {
   // 1) Prefer in-memory cache
@@ -149,6 +177,9 @@ function getLocalApiUrlSync(): string {
 }
 
 // 验证滑块位置（通过 Node Server 代理）
+// 注意：captcha verify 是一次性的，在同一个 Node 进程的内存 captchaStore 里校验。
+// 因此 generate 和 verify 必须命中同一台 Node。当前 Desktop 始终从同一个
+// nodeApiUrl（用户配置的）请求，generate/verify 自然落在同一 Node，不会错位。
 export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string, sliderX: number): Promise<{ success: boolean; token?: string; message?: string }> {
   // Mock captcha 直接验证成功
   if (captchaId === 'mock-captcha') {
@@ -158,20 +189,23 @@ export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string,
       message: '验证成功',
     };
   }
-  
+
   try {
-    const response = await api.post(`${nodeApiUrl}/api/v1/captcha/slider/verify`, {
+    const url = `${nodeApiUrl}/api/v1/captcha/slider/verify`;
+    console.log('[captcha] verify POST', url, { captchaId, sliderX });
+    const response = await api.post(url, {
       captcha_id: captchaId,
       slider_x: sliderX,
     });
     const data = response.data;
+    console.log('[captcha] verify response:', data);
     return {
       success: data.success === true,
       token: data.data?.token || '',
       message: data.message || '',
     };
   } catch (error: any) {
-    console.error('Verify captcha error:', error);
+    console.error('[captcha] verify error:', error?.response?.status, error?.response?.data || error?.message);
     return {
       success: false,
       message: error.response?.data?.message || error.message || '验证失败',
@@ -179,40 +213,59 @@ export async function verifySliderCaptcha(nodeApiUrl: string, captchaId: string,
   }
 }
 
-// 获取滑块验证码（通过 Node Server 代理，需要认证）
-export async function getSliderCaptcha(nodeApiUrl: string, username?: string, password?: string): Promise<SliderCaptcha> {
+// 获取滑块验证码（通过 Node Server 代理到 Manager HTTP API）
+// Manager 的 /api/v1/captcha/slider 是公开接口（路由注册没有 auth:true），
+// 不需要任何认证头。此前 Desktop 端误加了 Basic Auth，在用户名/密码含非 Latin1
+// 字符（中文、emoji 等）时 btoa() 会抛 "Invalid character"，导致整个函数
+// 进入 catch 块返回空图片字段，表现为"加载不到图片"。
+export async function getSliderCaptcha(nodeApiUrl: string): Promise<SliderCaptcha> {
   try {
-    // 通过 Node Server (8443) 代理访问 Manager 的验证码接口
-    // 需要使用 Basic Auth 认证
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    
-    // 如果提供了用户名密码，使用 Basic Auth
-    if (username && password) {
-      const basicAuth = btoa(`${username}:${password}`);
-      headers['Authorization'] = `Basic ${basicAuth}`;
-    }
-    
-    const response = await api.get(`${nodeApiUrl}/api/v1/captcha/slider`, { headers });
+    const url = `${nodeApiUrl}/api/v1/captcha/slider`;
+    console.log('[captcha] get slider GET', url);
+
+    // 纯净 GET：不传 Content-Type、不传 Authorization、带短超时。
+    // axios 对 GET 默认不带 Content-Type，因此不会触发 CORS 预检（preflight），
+    // 确保生产环境（file:// origin → https://node:8443）下浏览器不会被 CORS 拦截。
+    // 8 秒超时：Manager 本地生成 captcha（PNG 编码 25KB 级别）远快于此；
+    // 网络异常时快速失败，避免用户盯着 30 秒全局超时的 spinner。
+    const response = await api.get(url, { timeout: 8000 });
     const data = response.data;
-    
-    // 后端返回格式: { success: true, data: { captcha_id, background, slider, slider_y } }
-    const captchaData = data.data || data;
-    
+
+    console.log('[captcha] raw response keys:', Object.keys(data || {}));
+
+    // 后端返回: { success: true, data: { captcha_id, background, slider, slider_x, slider_y, slider_width, slider_height } }
+    const captchaData = data?.data || data || {};
+
+    const bg = captchaData.background || captchaData.background_image || '';
+    const slider = captchaData.slider || captchaData.slider_image || '';
+
+    console.log('[captcha] parsed:', {
+      success: data.success,
+      captchaId: captchaData.captcha_id || captchaData.captchaId,
+      bgLength: bg.length,
+      sliderLength: slider.length,
+      bgPrefix: bg.slice(0, 30),
+      sliderPrefix: slider.slice(0, 30),
+    });
+
     return {
       success: data.success !== false,
       captcha_id: captchaData.captcha_id || captchaData.captchaId || '',
-      slider_image: captchaData.slider || captchaData.slider_image || '',
-      background_image: captchaData.background || captchaData.background_image || '',
-      slider_x: captchaData.slider_x || captchaData.sliderX || 0,
-      slider_y: captchaData.slider_y || captchaData.sliderY || 0,
-      slider_width: captchaData.slider_width || captchaData.sliderWidth || 50,
-      slider_height: captchaData.slider_height || captchaData.sliderHeight || 50,
+      slider_image: slider,
+      background_image: bg,
+      slider_x: captchaData.slider_x ?? captchaData.sliderX ?? 0,
+      slider_y: captchaData.slider_y ?? captchaData.sliderY ?? 0,
+      slider_width: captchaData.slider_width ?? captchaData.sliderWidth ?? 50,
+      slider_height: captchaData.slider_height ?? captchaData.sliderHeight ?? 50,
       message: data.message || '',
     };
   } catch (error: any) {
-    console.error('Get captcha error:', error);
+    console.error('[captcha] get error:', {
+      status: error?.response?.status,
+      data: error?.response?.data,
+      message: error?.message,
+      code: error?.code,
+    });
     return {
       success: false,
       captcha_id: '',
@@ -243,6 +296,7 @@ export async function login(
       captcha_id: captchaId,
       captcha_token: captchaToken,
       totp_code: totpCode,
+      client: 'desktop',
     });
     return response.data;
   } catch (error: any) {
@@ -483,40 +537,41 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
 // 获取连接状态（通过本地 API）
 // ok=false 表示本地后端不可达（区别于"后端可达但未连接"），
 // 调用方必须据此避免把"后端没响应"误判成"连接已断开"。
-export async function getConnectionStatus(): Promise<{ connected: boolean; serverName: string; reason: string; ok: boolean }> {
+export async function getConnectionStatus(): Promise<{
+  connected: boolean;
+  serverName: string;
+  reason: string;
+  kind: string;
+  reconnecting: boolean;
+  ok: boolean;
+}> {
   const url = `${getLocalApiUrlSync()}/status`;
-  try {
-    const response = await api.get(url, { timeout: 4000 });
-    const data = response.data || {};
-    return {
-      connected: data.connected === true,
-      serverName: typeof data.serverName === 'string' ? data.serverName : '',
-      reason: typeof data.reason === 'string' ? data.reason : '',
-      ok: true,
-    };
-  } catch (error) {
-    console.error('Get status error:', error);
-    return { connected: false, serverName: '', reason: '', ok: false };
+  const data = await localApiGet<any>(url, 4000);
+  if (!data) {
+    return { connected: false, serverName: '', reason: '', kind: '', reconnecting: false, ok: false };
   }
+  return {
+    connected: data.connected === true,
+    serverName: typeof data.serverName === 'string' ? data.serverName : '',
+    reason: typeof data.reason === 'string' ? data.reason : '',
+    kind: typeof data.kind === 'string' ? data.kind : '',
+    reconnecting: data.reconnecting === true,
+    ok: true,
+  };
 }
 
 // 获取日志（通过本地 API）
 export async function getLogs(): Promise<{ logs: string[] }> {
   const url = `${getLocalApiUrlSync()}/logs`;
-  try {
-    const response = await api.get(url);
-    return response.data;
-  } catch (error) {
-    console.error('Get logs error:', error);
-    return { logs: [] };
-  }
+  const data = await localApiGet<{ logs: string[] }>(url, 4000);
+  return data && Array.isArray(data.logs) ? data : { logs: [] };
 }
 
 // 清空日志（通过本地 API）
 export async function clearLogsAPI(): Promise<boolean> {
   const url = `${getLocalApiUrlSync()}/logs/clear`;
   try {
-    await api.post(url);
+    await api.post(url, {}, { timeout: 4000 });
     return true;
   } catch (error) {
     console.error('Clear logs error:', error);
@@ -527,13 +582,8 @@ export async function clearLogsAPI(): Promise<boolean> {
 // 获取刷新后的 token（通过本地 API）
 export async function getRefreshedToken(): Promise<{ success: boolean; token?: string }> {
   const url = `${getLocalApiUrlSync()}/token`;
-  try {
-    const response = await api.get(url);
-    return response.data;
-  } catch (error) {
-    console.error('Get refreshed token error:', error);
-    return { success: false };
-  }
+  const data = await localApiGet<any>(url, 4000);
+  return data && data.token ? { success: true, token: data.token } : { success: false };
 }
 
 // 修改密码（直接调用 Node API）

@@ -135,4 +135,14 @@ export function initAutoUpdater(window: BrowserWindow): void {
     autoUpdater.quitAndInstall(false, true);
     return true;
   });
+
+  // ---- 静默自动下载（P2 改造）----
+  ipcMain.handle('set-auto-download-update', (_event, enabled: boolean) => {
+    try {
+      autoUpdater.autoDownload = !!enabled;
+      return { success: true, message: '' };
+    } catch (e: any) {
+      return { success: false, message: e?.message || '设置自动下载更新失败' };
+    }
+  });
 }

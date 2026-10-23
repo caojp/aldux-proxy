@@ -18,6 +18,8 @@ import {
   Palette,
   RefreshCw,
   Power,
+  Download,
+  Rocket,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { changePassword, getUserPreferences, updateUserPreferences } from '../utils/api';
@@ -114,6 +116,19 @@ export default function Settings() {
   const [autoConnect, setAutoConnect] = useState(config.autoConnect);
   const [closeToTray, setCloseToTray] = useState(config.closeToTray);
   const [autoReconnectOnWake, setAutoReconnectOnWake] = useState(config.autoReconnectOnWake);
+  // P1 改造：窗口置顶（即时生效，重启恢复默认）/ 开机自启（OS 持久化）
+  const [alwaysOnTop, setAlwaysOnTopFlag] = useState(false);
+  const [autoLaunch, setAutoLaunchFlag] = useState(false);
+  const [appBehaviorNotice, setAppBehaviorNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  // 软件更新（P2 改造）：状态机展示 + 静默自动下载开关
+  const [updateStatus, setUpdateStatus] = useState<
+    'idle' | 'checking' | 'available' | 'none' | 'downloading' | 'downloaded' | 'error'
+  >('idle');
+  const [updateVersion, setUpdateVersion] = useState('');
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateMessage, setUpdateMessage] = useState('');
+  const [updateNotice, setUpdateNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [autoDownloadUpdate, setAutoDownloadUpdate] = useState(false);
   const [managerApiUrl, setManagerApiUrl] = useState(config.managerApiUrl);
   const [themeMode, setThemeMode] = useState<ThemeMode>(config.themeMode);
   const [refreshInterval, setRefreshInterval] = useState(config.refreshInterval);
@@ -162,8 +177,126 @@ export default function Settings() {
       }
     };
     loadPreferences();
+
+    const checkAutoLaunch = async () => {
+      if (window.electronAPI?.getAutoLaunch) {
+        const r = await window.electronAPI.getAutoLaunch();
+        if (r?.success) setAutoLaunchFlag(r.enabled);
+      }
+    };
+    checkAutoLaunch();
+
+    // 订阅更新事件（P2 改造）
+    if (window.electronAPI?.onUpdaterEvent) {
+      const off = window.electronAPI.onUpdaterEvent((payload: any) => {
+        switch (payload?.event) {
+          case 'checking':
+            setUpdateStatus('checking');
+            setUpdateMessage('');
+            break;
+          case 'update-available':
+            setUpdateStatus('available');
+            setUpdateVersion(payload.version || '');
+            setUpdateNotice({ type: 'info', message: `发现新版本 ${payload.version || ''}` });
+            break;
+          case 'update-not-available':
+            setUpdateStatus('none');
+            setUpdateNotice({ type: 'info', message: '已是最新版本' });
+            break;
+          case 'downloading':
+            setUpdateStatus('downloading');
+            break;
+          case 'download-progress':
+            setUpdateProgress(payload.percent ?? 0);
+            break;
+          case 'downloaded':
+            setUpdateStatus('downloaded');
+            setUpdateNotice({ type: 'success', message: `更新 ${payload.version || ''} 已下载完成，可重启安装` });
+            break;
+          case 'error':
+            setUpdateStatus('error');
+            setUpdateMessage(payload.message || '更新出错');
+            setUpdateNotice({ type: 'error', message: payload.message || '更新出错' });
+            break;
+        }
+      });
+      return off;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // P1 改造：窗口置顶 / 开机自启 即时生效
+  const handleToggleAlwaysOnTop = async (v: boolean) => {
+    if (!window.electronAPI?.setAlwaysOnTop) {
+      setAppBehaviorNotice({ type: 'error', message: '当前环境不支持窗口置顶' });
+      return;
+    }
+    const r = await window.electronAPI.setAlwaysOnTop(v);
+    if (r?.success) {
+      setAlwaysOnTopFlag(v);
+      setAppBehaviorNotice({ type: 'success', message: v ? '已开启窗口置顶' : '已关闭窗口置顶' });
+      useAppStore.getState().addLog('info', `窗口置顶：${v ? '开启' : '关闭'}`);
+    } else {
+      setAppBehaviorNotice({ type: 'error', message: r?.message || '设置窗口置顶失败' });
+    }
+  };
+
+  const handleToggleAutoLaunch = async (v: boolean) => {
+    if (!window.electronAPI?.setAutoLaunch) {
+      setAppBehaviorNotice({ type: 'error', message: '当前环境不支持开机自启' });
+      return;
+    }
+    const r = await window.electronAPI.setAutoLaunch(v);
+    if (r?.success) {
+      setAutoLaunchFlag(v);
+      setAppBehaviorNotice({ type: 'success', message: v ? '已开启开机自启' : '已关闭开机自启' });
+      useAppStore.getState().addLog('info', `开机自启：${v ? '开启' : '关闭'}`);
+    } else {
+      setAppBehaviorNotice({ type: 'error', message: r?.message || '设置开机自启失败' });
+    }
+  };
+
+  // ---- 软件更新（P2 改造）----
+  const handleCheckUpdate = async () => {
+    if (!window.electronAPI?.checkUpdate) {
+      setUpdateNotice({ type: 'error', message: '当前环境不支持更新检查' });
+      return;
+    }
+    setUpdateStatus('checking');
+    setUpdateNotice(null);
+    useAppStore.getState().addLog('info', '开始检查更新');
+    await window.electronAPI.checkUpdate();
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!window.electronAPI?.downloadUpdate) return;
+    setUpdateStatus('downloading');
+    setUpdateProgress(0);
+    setUpdateNotice({ type: 'info', message: '正在下载更新…' });
+    useAppStore.getState().addLog('info', '开始下载更新');
+    await window.electronAPI.downloadUpdate();
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!window.electronAPI?.installUpdate) return;
+    useAppStore.getState().addLog('info', '退出并安装更新');
+    await window.electronAPI.installUpdate();
+  };
+
+  const handleToggleAutoDownloadUpdate = async (v: boolean) => {
+    if (!window.electronAPI?.setAutoDownloadUpdate) {
+      setUpdateNotice({ type: 'error', message: '当前环境不支持静默自动下载' });
+      return;
+    }
+    const r = await window.electronAPI.setAutoDownloadUpdate(v);
+    if (r?.success) {
+      setAutoDownloadUpdate(v);
+      setUpdateNotice({ type: 'success', message: v ? '已开启：发现新版本将自动下载' : '已关闭自动下载' });
+      useAppStore.getState().addLog('info', `自动下载更新：${v ? '开启' : '关闭'}`);
+    } else {
+      setUpdateNotice({ type: 'error', message: r?.message || '设置失败' });
+    }
+  };
 
   const handleSaveNetwork = async () => {
     setPreferencesLoading(true);
@@ -502,6 +635,31 @@ export default function Settings() {
               checked={autoReconnectOnWake}
               onChange={setAutoReconnectOnWake}
             />
+            {/* P1 改造：窗口置顶 / 开机自启 */}
+            <SwitchRow
+              title="窗口置顶"
+              desc="窗口保持在其他应用之上（重启后恢复默认）"
+              checked={alwaysOnTop}
+              onChange={handleToggleAlwaysOnTop}
+            />
+            <SwitchRow
+              title="开机自启"
+              desc="登录系统后自动启动客户端（状态保存在操作系统中）"
+              checked={autoLaunch}
+              onChange={handleToggleAutoLaunch}
+            />
+            {appBehaviorNotice && (
+              <p
+                className={`text-xs mt-2 ${appBehaviorNotice.type === 'success' ? 'text-ok' : 'text-error'}`}
+                style={
+                  appBehaviorNotice.type === 'success'
+                    ? { color: 'rgb(var(--ok))' }
+                    : { color: 'rgb(var(--error))' }
+                }
+              >
+                {appBehaviorNotice.message}
+              </p>
+            )}
           </SectionCard>
 
           {/* 通知 */}
@@ -514,6 +672,67 @@ export default function Settings() {
               checked={notifyOnTraffic}
               onChange={setNotifyOnTraffic}
             />
+          </SectionCard>
+
+          {/* 软件更新（P2 改造：检查/下载/安装 + 静默自动下载） */}
+          <SectionCard icon={<Rocket size={17} />} title="软件更新" desc="检查并安装新版本">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={handleCheckUpdate}
+                disabled={updateStatus === 'checking' || updateStatus === 'downloading'}
+                className="btn btn-soft !px-3 !py-1.5 text-xs"
+              >
+                <RefreshCw size={14} className={updateStatus === 'checking' ? 'animate-spin' : ''} />
+                检查更新
+              </button>
+              {(updateStatus === 'available' || updateStatus === 'downloading') && (
+                <button onClick={handleDownloadUpdate} disabled={updateStatus === 'downloading'} className="btn btn-ghost !px-3 !py-1.5 text-xs">
+                  <Download size={14} />
+                  {updateStatus === 'downloading' ? `下载中 ${updateProgress.toFixed(0)}%` : '下载更新'}
+                </button>
+              )}
+              {updateStatus === 'downloaded' && (
+                <button onClick={handleInstallUpdate} className="btn !px-3 !py-1.5 text-xs">
+                  <Rocket size={14} />
+                  重启安装
+                </button>
+              )}
+              <span className="text-xs text-fg-tertiary">
+                {updateStatus === 'available' && updateVersion ? `新版本 ${updateVersion}` : ''}
+                {updateStatus === 'downloaded' && updateVersion ? `已就绪 ${updateVersion}` : ''}
+                {updateStatus === 'error' ? updateMessage || '更新出错' : ''}
+              </span>
+            </div>
+            {updateStatus === 'downloading' && (
+              <div className="mt-2 h-1.5 rounded-full overflow-hidden" style={{ background: 'rgb(var(--bg-inset))' }}>
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${updateProgress}%`, background: 'rgb(var(--brand))' }}
+                />
+              </div>
+            )}
+            <SwitchRow
+              title="自动下载更新（静默）"
+              desc="发现新版本后自动在后台下载，安装仍需您在「已下载」时重启；需配合发布服务器"
+              checked={autoDownloadUpdate}
+              onChange={handleToggleAutoDownloadUpdate}
+            />
+            {updateNotice && (
+              <p
+                className={`text-xs mt-2 ${
+                  updateNotice.type === 'success' ? 'text-ok' : updateNotice.type === 'error' ? 'text-error' : 'text-fg-tertiary'
+                }`}
+                style={
+                  updateNotice.type === 'success'
+                    ? { color: 'rgb(var(--ok))' }
+                    : updateNotice.type === 'error'
+                    ? { color: 'rgb(var(--error))' }
+                    : undefined
+                }
+              >
+                {updateNotice.message}
+              </p>
+            )}
           </SectionCard>
 
           {/* 安全设置 */}

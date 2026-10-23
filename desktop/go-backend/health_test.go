@@ -225,3 +225,66 @@ func startIdleProcess(t *testing.T) *exec.Cmd {
 	})
 	return cmd
 }
+
+// ============================================================================
+// 服务器通信探测：每个巡检周期（5s）都执行，连续 2 次失败判定断开
+// ============================================================================
+
+// 回归：探测周期 healthProbeEveryNTicks=1，每个 tick 都探测服务器；
+// 探测目标不可达（直连 127.0.0.1:1 被拒）时连续 2 次失败即断开，
+// 且直连服务器失败 → 归类为网络问题，不触发自动重连。
+func TestTickProbesServerAndMarksNetworkDisconnect(t *testing.T) {
+	globals := saveConnGlobals()
+	defer globals.restore()
+
+	cmd := startIdleProcess(t)
+	socksPort, l := busyPort(t) // SOCKS5 本地端口在监听 → 走"与服务器通信"探测分支
+	defer l.Close()
+	clientMutex.Lock()
+	isConnected = true
+	currentServer = "us-east-1"
+	clientCmd = cmd
+	currentSocksPort = socksPort
+	currentHttpPort = 0
+	currentProxyType = "socks5"
+	currentManagerURL = "http://127.0.0.1:1" // 探测目标不可达（立即被拒，测试快且稳定）
+	lastDisconnectReason = ""
+	lastDisconnectKind = ""
+	reconnecting = false
+	lastConnParams = nil
+	clientMutex.Unlock()
+
+	state := &healthState{}
+	state.tick()
+	if !isConnectedNow() {
+		t.Fatal("a single failed probe tick must not flip the connection to disconnected")
+	}
+	if state.probeFailures != 1 {
+		t.Errorf("probeFailures = %d after one tick, want 1 (probe must run every tick)", state.probeFailures)
+	}
+
+	state.tick()
+	if isConnectedNow() {
+		t.Fatal("two consecutive probe failures must mark the connection as disconnected")
+	}
+	clientMutex.Lock()
+	kind := lastDisconnectKind
+	reconnectingNow := reconnecting
+	clientMutex.Unlock()
+	if kind != "network" {
+		t.Errorf("kind = %q, want %q (unreachable server → network issue)", kind, "network")
+	}
+	if reconnectingNow {
+		t.Error("network issue must not trigger auto-reconnect")
+	}
+}
+
+// diagnoseNetwork 在无法判定（空 target / 无效 URL）时视为可达，避免误报网络问题。
+func TestDiagnoseNetworkUnjudgeableTargetsAreReachable(t *testing.T) {
+	if !diagnoseNetwork("") {
+		t.Error("empty target must be treated as reachable (avoid false network issue)")
+	}
+	if !diagnoseNetwork("://bad-url") {
+		t.Error("invalid target must be treated as reachable")
+	}
+}

@@ -50,13 +50,14 @@ export interface UpdaterEventPayload {
   message?: string;
 }
 
-/** 主进程主动推送到渲染层的应用事件（电源、隧道、代理清理等） */
+/** 主进程主动推送到渲染层的应用事件（电源、隧道、代理清理、托盘快捷操作） */
 export interface AppEventPayload {
-  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down';
+  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down' | 'tray-connect' | 'tray-disconnect';
   message?: string;
   /** 事件发生时是否处于已连接状态 */
   wasConnected?: boolean;
   serverName?: string;
+  kind?: 'network' | 'client';
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -81,6 +82,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('set-system-proxy', enabled, port, proxyType),
   getSystemProxyStatus: () => ipcRenderer.invoke('get-system-proxy-status'),
   setCloseToTray: (enabled: boolean) => ipcRenderer.invoke('set-close-to-tray', enabled),
+  // ---- 窗口置顶 / 开机自启（P1 改造）----
+  setAlwaysOnTop: (enabled: boolean): Promise<{ success: boolean; message: string }> =>
+    ipcRenderer.invoke('set-always-on-top', enabled),
+  setAutoLaunch: (enabled: boolean): Promise<{ success: boolean; message: string }> =>
+    ipcRenderer.invoke('set-auto-launch', enabled),
+  getAutoLaunch: (): Promise<{ success: boolean; enabled: boolean; message?: string }> =>
+    ipcRenderer.invoke('get-auto-launch'),
+  // ---- 日志导出 ----
+  exportLogs: (content: string): Promise<{ success: boolean; canceled?: boolean; path?: string; message?: string }> =>
+    ipcRenderer.invoke('export-logs', content),
+  // ---- 节点延迟测速 ----
+  measureNodeLatency: (host: string, port: number): Promise<{ success: boolean; latency: number; samples?: number[]; message?: string }> =>
+    ipcRenderer.invoke('measure-node-latency', host, port),
+  // ---- 软件更新（P2 改造：渲染层入口接线）----
+  setAutoDownloadUpdate: (enabled: boolean): Promise<{ success: boolean; message: string }> =>
+    ipcRenderer.invoke('set-auto-download-update', enabled),
+  // ---- 密码安全存储（safeStorage 加密，替代明文 localStorage）----
+  encryptSecret: (plain: string): Promise<{ ok: boolean; value: string; message?: string }> =>
+    ipcRenderer.invoke('secure-store:encrypt', plain),
+  decryptSecret: (stored: string): Promise<{ ok: boolean; value: string; message?: string }> =>
+    ipcRenderer.invoke('secure-store:decrypt', stored),
+  getSecureStoreAvailable: (): Promise<boolean> => ipcRenderer.invoke('secure-store:available'),
   runNetworkDiagnose: (req?: NetworkDiagnoseRequest): Promise<NetworkDiagnoseResult> =>
     ipcRenderer.invoke('run-network-diagnose', req || {}),
   fixNetworkIssue: (id: string, req?: NetworkDiagnoseRequest): Promise<FixNetworkIssueResult> =>
@@ -124,6 +147,15 @@ declare global {
       setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
       getSystemProxyStatus: () => Promise<{ enabled: boolean; supported: boolean; detail?: string }>;
       setCloseToTray: (enabled: boolean) => Promise<void>;
+      setAlwaysOnTop: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+      setAutoLaunch: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+      getAutoLaunch: () => Promise<{ success: boolean; enabled: boolean; message?: string }>;
+      exportLogs: (content: string) => Promise<{ success: boolean; canceled?: boolean; path?: string; message?: string }>;
+      measureNodeLatency: (host: string, port: number) => Promise<{ success: boolean; latency: number; samples?: number[]; message?: string }>;
+      setAutoDownloadUpdate: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+      encryptSecret: (plain: string) => Promise<{ ok: boolean; value: string; message?: string }>;
+      decryptSecret: (stored: string) => Promise<{ ok: boolean; value: string; message?: string }>;
+      getSecureStoreAvailable: () => Promise<boolean>;
       runNetworkDiagnose: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
       fixNetworkIssue: (id: string, req?: NetworkDiagnoseRequest) => Promise<FixNetworkIssueResult>;
       checkForUpdate: () => Promise<unknown>;

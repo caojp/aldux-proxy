@@ -16,18 +16,21 @@ func TestMain(m *testing.M) {
 }
 
 // connGlobals 是连接相关全局状态的一份快照。
-// handleConnect / handleDisconnect 会写这些包级变量，测试之间必须隔离。
+// handleConnect / handleDisconnect / 自动重连会写这些包级变量，测试之间必须隔离。
 type connGlobals struct {
-	cmd       *exec.Cmd
-	connected bool
-	server    string
-	serverID  string
-	token     string
-	socksPort int
-	httpPort  int
-	proxyType string
-	manager   string
-	reason    string
+	cmd         *exec.Cmd
+	connected   bool
+	server      string
+	serverID    string
+	token       string
+	socksPort   int
+	httpPort    int
+	proxyType   string
+	manager     string
+	reason      string
+	kind        string
+	reconnecting bool
+	connParams  *connParams
 }
 
 func saveConnGlobals() connGlobals {
@@ -35,16 +38,19 @@ func saveConnGlobals() connGlobals {
 	defer clientMutex.Unlock()
 
 	return connGlobals{
-		cmd:       clientCmd,
-		connected: isConnected,
-		server:    currentServer,
-		serverID:  currentServerID,
-		token:     currentToken,
-		socksPort: currentSocksPort,
-		httpPort:  currentHttpPort,
-		proxyType: currentProxyType,
-		manager:   currentManagerURL,
-		reason:    lastDisconnectReason,
+		cmd:          clientCmd,
+		connected:    isConnected,
+		server:       currentServer,
+		serverID:     currentServerID,
+		token:        currentToken,
+		socksPort:    currentSocksPort,
+		httpPort:     currentHttpPort,
+		proxyType:    currentProxyType,
+		manager:      currentManagerURL,
+		reason:       lastDisconnectReason,
+		kind:         lastDisconnectKind,
+		reconnecting: reconnecting,
+		connParams:   lastConnParams,
 	}
 }
 
@@ -62,6 +68,9 @@ func (g connGlobals) restore() {
 	currentProxyType = g.proxyType
 	currentManagerURL = g.manager
 	lastDisconnectReason = g.reason
+	lastDisconnectKind = g.kind
+	reconnecting = g.reconnecting
+	lastConnParams = g.connParams
 }
 
 // setConnected 直接改写"是否已连接"，供测试构造前置状态。

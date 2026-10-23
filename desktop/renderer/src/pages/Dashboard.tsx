@@ -16,11 +16,15 @@ import {
   RefreshCw,
   Trash2,
   Copy,
+  Download,
+  Gauge,
+  Zap,
   Check,
   AlertCircle,
   Loader2,
   ArrowDown,
   ArrowUp,
+  Search,
   Activity,
   X,
   CheckCircle2,
@@ -42,7 +46,7 @@ import {
   getConnectionStatus,
 } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
-import { ServerInfo } from '../types';
+import { ServerInfo, LogEntry } from '../types';
 import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
 
 /** 剩余天数（返回 null 表示无到期时间或解析失败） */
@@ -95,7 +99,13 @@ export default function Dashboard() {
   const [autoReconnecting, setAutoReconnecting] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  // 日志过滤/搜索（P0 改造）：级别过滤 + 关键词搜索
+  const [logFilterLevel, setLogFilterLevel] = useState<'all' | LogEntry['level']>('all');
+  const [logKeyword, setLogKeyword] = useState('');
   const [showDiagnose, setShowDiagnose] = useState(false);
+  // 节点延迟测速（P2 改造）：serverId -> 延迟 ms（null 表示不可达/未测出）
+  const [latencyMap, setLatencyMap] = useState<Record<string, number | null>>({});
+  const [speedTestRunning, setSpeedTestRunning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
@@ -104,6 +114,8 @@ export default function Dashboard() {
 
   const toastAutoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEmittedErrorRef = useRef<string>('');
+  // 本次断开已弹过的通知分类（''=未弹，network/client=已弹），避免 SSE/轮询/主进程事件重复弹断开提醒
+  const disconnectNoticeRef = useRef<string>('');
   // 已提醒过的流量阈值（80 / 90），避免每次刷新都重复提醒
   const trafficWarnLevelRef = useRef(0);
   // 最近一次成功连接的节点，用于睡眠唤醒后自动重连
@@ -112,10 +124,10 @@ export default function Dashboard() {
   const autoConnectAttemptedRef = useRef(false);
   // 始终指向最新的 handleConnect，避免事件回调拿到过期的闭包
   const handleConnectRef = useRef<(server?: ServerInfo, reconnectGeneration?: number) => Promise<void>>(async () => {});
-  const reconnectTimerRef = useRef<number | null>(null);
-  const reconnectAttemptRef = useRef(0);
+  // 始终指向最新的 handleDisconnect（托盘"断开连接"等事件回调使用）
+  const handleDisconnectRef = useRef<() => Promise<void>>(async () => {});
   const reconnectGenerationRef = useRef(0);
-  const reconnectActiveRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const logsContainerRef = useRef<HTMLDivElement>(null);
   // 供 SSE / 轮询回调读取最新连接状态，避免把状态写进 effect 依赖导致反复重建订阅
@@ -145,81 +157,15 @@ export default function Dashboard() {
     }
   };
 
+  // 取消自动重连展示状态（重连本身由 Go 后端执行，前端只负责展示与取消）。
+  // 递增 generation 使任何进行中的旧连接尝试立即失效。
   const cancelAutoReconnect = () => {
     reconnectGenerationRef.current += 1;
-    reconnectActiveRef.current = false;
-    reconnectAttemptRef.current = 0;
     setAutoReconnecting(false);
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-  };
-
-  const scheduleAutoReconnect = (server: ServerInfo | null) => {
-    const state = useAppStore.getState();
-    if (!server || !state.isLoggedIn) return;
-    if (reconnectActiveRef.current && reconnectTimerRef.current !== null) return;
-    reconnectActiveRef.current = true;
-    setAutoReconnecting(true);
-    const generation = reconnectGenerationRef.current;
-    const delayMs = Math.min(1000 * 2 ** reconnectAttemptRef.current, 30000);
-
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-    }
-    addLog('warn', `代理连接中断，将在 ${Math.ceil(delayMs / 1000)} 秒后自动重连`);
-    reconnectTimerRef.current = window.setTimeout(async () => {
-      reconnectTimerRef.current = null;
-      const state = useAppStore.getState();
-      if (
-        generation !== reconnectGenerationRef.current ||
-        !reconnectActiveRef.current
-      ) {
-        return;
-      }
-      if (!state.isLoggedIn || state.connection.connected) {
-        cancelAutoReconnect();
-        return;
-      }
-      if (state.connection.disconnecting) {
-        cancelAutoReconnect();
-        return;
-      }
-      if (state.connection.connecting) {
-        scheduleAutoReconnect(server);
-        return;
-      }
-
-      addLog('info', `正在自动重连到服务器: ${server.name}`);
-      try {
-        if (window.electronAPI?.setSystemProxy) {
-          const proxyPort = state.config.proxyType === 'http' ? state.config.httpPort : state.config.socksPort;
-          await window.electronAPI.setSystemProxy(false, proxyPort, state.config.proxyType);
-        }
-        await handleConnectRef.current(server, generation);
-      } catch (err) {
-        console.warn('[auto-reconnect] attempt failed:', err);
-      }
-
-      const latest = useAppStore.getState();
-      if (generation !== reconnectGenerationRef.current || !reconnectActiveRef.current) return;
-      if (!latest.isLoggedIn || latest.connection.connected) {
-        cancelAutoReconnect();
-        return;
-      }
-      reconnectAttemptRef.current += 1;
-      scheduleAutoReconnect(server);
-    }, delayMs);
   };
 
   useEffect(() => () => {
     reconnectGenerationRef.current += 1;
-    reconnectActiveRef.current = false;
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
   }, []);
 
   const dismissToast = () => {
@@ -479,24 +425,80 @@ export default function Dashboard() {
             if (data.connected && !cur.connected) {
               cancelAutoReconnect();
               connectionSuccess();
+              // 自动重连/后端恢复连接后补齐"服务器信息"显示（connectionSuccess 不清不设 currentServer）
+              if (!useAppStore.getState().connection.currentServer && lastConnectedServerRef.current) {
+                useAppStore.getState().restoreServer(lastConnectedServerRef.current);
+              }
+              disconnectNoticeRef.current = '';
               refreshDashboardData({ silent: true });
             } else if (!data.connected && cur.connected) {
-              const reconnectServer = cur.currentServer || lastConnectedServerRef.current;
               disconnectionSuccess();
+              const kind = typeof data.kind === 'string' ? data.kind : '';
+              const reconnecting = data.reconnecting === true;
               const reason = typeof data.reason === 'string' && data.reason ? data.reason : '';
-              if (useAppStore.getState().config.notifyOnDisconnect) {
-                showToast(
-                  'error',
-                  '代理连接已断开',
-                  reason || '本地代理与节点之间的连接已中断，请重新连接'
-                );
-                window.electronAPI?.showNotification?.(
-                  'Aldux Proxy - 连接已断开',
-                  reason || '本地代理与节点之间的连接已中断'
-                );
+              const cfg = useAppStore.getState().config;
+
+              // 后端网络诊断中（kind 尚未判定）：先不弹具体断开文案，等后续状态确认后补弹
+              if (!kind) {
+                setAutoReconnecting(reconnecting);
+                refreshDashboardData({ silent: true });
+                return;
               }
-              if (!cur.disconnecting) scheduleAutoReconnect(reconnectServer);
+
+              // 自动重连由 Go 后端执行，前端只做状态展示与弹窗。
+              if (reconnecting) {
+                setAutoReconnecting(true);
+                if (cfg.notifyOnDisconnect) {
+                  showToast('info', '正在自动重连', '连接已中断，正在自动重连到最近节点…', { autoCloseMs: 6000 });
+                }
+              } else if (kind === 'network') {
+                setAutoReconnecting(false);
+                if (cfg.notifyOnDisconnect) {
+                  showToast('error', '网络连接异常', '网络连接异常，请检查本地网络后重试', { autoCloseMs: 8000 });
+                  window.electronAPI?.showNotification?.(
+                    'Aldux Proxy - 网络连接异常',
+                    '网络连接异常，请检查本地网络后重试'
+                  );
+                }
+                disconnectNoticeRef.current = 'network';
+              } else {
+                setAutoReconnecting(false);
+                if (cfg.notifyOnDisconnect) {
+                  showToast(
+                    'error',
+                    '代理连接已断开',
+                    reason || '本地代理与节点之间的连接已中断，请重新连接'
+                  );
+                  window.electronAPI?.showNotification?.(
+                    'Aldux Proxy - 连接已断开',
+                    reason || '本地代理与节点之间的连接已中断'
+                  );
+                }
+                disconnectNoticeRef.current = 'client';
+              }
               refreshDashboardData({ silent: true });
+            } else if (!data.connected && !cur.connected) {
+              // 两侧都断开：同步后端"自动重连中"状态（SSE 中途恢复时补上）；
+              // 若首次断开时 kind 尚在诊断（未弹窗），这里按最终 kind 补弹一次
+              setAutoReconnecting(data.reconnecting === true);
+              if (
+                !data.reconnecting &&
+                (data.kind === 'network' || data.kind === 'client') &&
+                !disconnectNoticeRef.current
+              ) {
+                const cfg = useAppStore.getState().config;
+                if (cfg.notifyOnDisconnect) {
+                  if (data.kind === 'network') {
+                    showToast('error', '网络连接异常', '网络连接异常，请检查本地网络后重试', { autoCloseMs: 8000 });
+                    window.electronAPI?.showNotification?.('Aldux Proxy - 网络连接异常', '网络连接异常，请检查本地网络后重试');
+                  } else {
+                    const r = typeof data.reason === 'string' && data.reason ? data.reason : '';
+                    showToast('error', '代理连接已断开', r || '本地代理与节点之间的连接已中断，请重新连接', { autoCloseMs: 8000 });
+                    window.electronAPI?.showNotification?.('Aldux Proxy - 连接已断开', r || '本地代理与节点之间的连接已中断');
+                  }
+                  disconnectNoticeRef.current = data.kind;
+                }
+              }
             }
           } catch (err) {
             console.error('[SSE] status parse error:', err);
@@ -510,6 +512,23 @@ export default function Dashboard() {
             setLocalLogs((prev) => [...prev, entry].slice(-500));
           } catch (err) {
             console.error('[SSE] log parse error:', err);
+          }
+        });
+
+        // 流量实时推送：后端连接期间每 10s 拉取 profile，变化时推送 traffic 事件
+        eventSource.addEventListener('traffic', (e: MessageEvent) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (typeof data.trafficTotal === 'number' && typeof data.trafficUsed === 'number') {
+              const curUser = useAppStore.getState().user;
+              updateTrafficData(
+                data.trafficTotal,
+                data.trafficUsed,
+                curUser?.expiresAt ?? data.expiresAt ?? 0
+              );
+            }
+          } catch (err) {
+            console.error('[SSE] traffic parse error:', err);
           }
         });
 
@@ -550,21 +569,66 @@ export default function Dashboard() {
         if (st.connected && !latest.connected && !latest.connecting) {
           cancelAutoReconnect();
           connectionSuccess();
-        } else if (!st.connected && latest.connected) {
-          const reconnectServer = latest.currentServer || lastConnectedServerRef.current;
-          disconnectionSuccess();
-          if (useAppStore.getState().config.notifyOnDisconnect) {
-            showToast(
-              'error',
-              '代理连接已断开',
-              st.reason || '本地代理与节点之间的连接已中断，请重新连接'
-            );
-            window.electronAPI?.showNotification?.(
-              'Aldux Proxy - 连接已断开',
-              st.reason || '本地代理与节点之间的连接已中断'
-            );
+          // 自动重连/后端恢复连接后补齐"服务器信息"显示
+          if (!useAppStore.getState().connection.currentServer && lastConnectedServerRef.current) {
+            useAppStore.getState().restoreServer(lastConnectedServerRef.current);
           }
-          scheduleAutoReconnect(reconnectServer);
+          disconnectNoticeRef.current = '';
+        } else if (!st.connected && latest.connected) {
+          disconnectionSuccess();
+          const cfg = useAppStore.getState().config;
+          // 后端网络诊断中（kind 尚未判定）：先不弹具体断开文案，等后续状态确认后补弹
+          if (!st.kind) {
+            setAutoReconnecting(st.reconnecting);
+            return;
+          }
+          if (st.reconnecting) {
+            setAutoReconnecting(true);
+            if (cfg.notifyOnDisconnect) {
+              showToast('info', '正在自动重连', '连接已中断，正在自动重连到最近节点…', { autoCloseMs: 6000 });
+            }
+          } else if (st.kind === 'network') {
+            setAutoReconnecting(false);
+            if (cfg.notifyOnDisconnect) {
+              showToast('error', '网络连接异常', '网络连接异常，请检查本地网络后重试', { autoCloseMs: 8000 });
+              window.electronAPI?.showNotification?.(
+                'Aldux Proxy - 网络连接异常',
+                '网络连接异常，请检查本地网络后重试'
+              );
+            }
+            disconnectNoticeRef.current = 'network';
+          } else {
+            setAutoReconnecting(false);
+            if (cfg.notifyOnDisconnect) {
+              showToast(
+                'error',
+                '代理连接已断开',
+                st.reason || '本地代理与节点之间的连接已中断，请重新连接'
+              );
+              window.electronAPI?.showNotification?.(
+                'Aldux Proxy - 连接已断开',
+                st.reason || '本地代理与节点之间的连接已中断'
+              );
+            }
+            disconnectNoticeRef.current = 'client';
+          }
+        } else if (!st.connected && !latest.connected) {
+          // 两侧都断开：同步后端"自动重连中"状态（SSE 丢失时的兜底）；
+          // 首次断开时 kind 尚在诊断未弹窗 → 这里按最终 kind 补弹一次
+          setAutoReconnecting(st.reconnecting);
+          if (!st.reconnecting && (st.kind === 'network' || st.kind === 'client')) {
+            const cfg = useAppStore.getState().config;
+            if (cfg.notifyOnDisconnect && !disconnectNoticeRef.current) {
+              if (st.kind === 'network') {
+                showToast('error', '网络连接异常', '网络连接异常，请检查本地网络后重试', { autoCloseMs: 8000 });
+                window.electronAPI?.showNotification?.('Aldux Proxy - 网络连接异常', '网络连接异常，请检查本地网络后重试');
+              } else {
+                showToast('error', '代理连接已断开', st.reason || '本地代理与节点之间的连接已中断，请重新连接', { autoCloseMs: 8000 });
+                window.electronAPI?.showNotification?.('Aldux Proxy - 连接已断开', st.reason || '本地代理与节点之间的连接已中断');
+              }
+              disconnectNoticeRef.current = st.kind;
+            }
+          }
         }
       } catch {
         // 本地后端不可达时忽略，避免误报
@@ -626,29 +690,62 @@ export default function Dashboard() {
         }
 
         case 'tunnel-lost': {
-          const current = useAppStore.getState().connection;
-          const reconnectServer = current.currentServer || lastConnectedServerRef.current;
           addLog('error', payload.message || '本地代理与节点之间的连接已中断');
           disconnectionSuccess();
-          if (!current.disconnecting) scheduleAutoReconnect(reconnectServer);
+          // SSE/轮询已弹过断开提醒则不重复弹
+          if (disconnectNoticeRef.current) break;
           if (useAppStore.getState().config.notifyOnDisconnect) {
-            showToast('error', '代理连接已断开', payload.message || '本地代理与节点之间的连接已中断，请重新连接');
+            const isNetwork = payload.kind === 'network';
+            showToast(
+              'error',
+              isNetwork ? '网络连接异常' : '代理连接已断开',
+              payload.message || '本地代理与节点之间的连接已中断，请重新连接'
+            );
+            disconnectNoticeRef.current = isNetwork ? 'network' : 'client';
           }
           break;
         }
 
         case 'backend-down': {
-          const current = useAppStore.getState().connection;
-          const reconnectServer = current.currentServer || lastConnectedServerRef.current;
           addLog('error', payload.message || '本地代理服务无响应');
           disconnectionSuccess();
-          if (!current.disconnecting) scheduleAutoReconnect(reconnectServer);
           break;
         }
 
         case 'proxy-cleaned': {
           addLog('warn', payload.message || '检测到残留的系统代理，已自动关闭以恢复上网');
           showToast('info', '已恢复网络', payload.message || '检测到残留的系统代理，已自动关闭', { autoCloseMs: 6000 });
+          break;
+        }
+
+        // 托盘快捷操作：连接 / 断开（P1 改造）
+        case 'tray-connect': {
+          const state = useAppStore.getState();
+          if (state.connection.connected || state.connection.connecting) break;
+          const target =
+            lastConnectedServerRef.current ||
+            (state.config.selectedServer
+              ? state.servers.find((s) => s.id === state.config.selectedServer)
+              : state.servers[0]);
+          if (!target) {
+            addLog('warn', '未找到可用节点，请打开窗口手动选择');
+            showToast('error', '无法连接', '未找到可用节点，请在窗口中选择服务器', { autoCloseMs: 6000 });
+            break;
+          }
+          addLog('info', `托盘触发连接：${target.name}`);
+          handleConnectRef.current(target).catch((e) =>
+            console.warn('[tray-connect] connect failed:', e)
+          );
+          break;
+        }
+
+        case 'tray-disconnect': {
+          const state = useAppStore.getState();
+          if (!state.connection.connected && !state.connection.connecting) break;
+          addLog('info', '托盘触发断开连接');
+          handleDisconnectRef.current().catch((e) =>
+            console.warn('[tray-disconnect] disconnect failed:', e)
+          );
           break;
         }
       }
@@ -896,6 +993,9 @@ export default function Dashboard() {
     }
   };
 
+  // 让事件回调（托盘断开等）始终能拿到最新的 handleDisconnect
+  handleDisconnectRef.current = handleDisconnect;
+
   const handleCancelAutoReconnect = async () => {
     if (!autoReconnecting) return;
     cancelAutoReconnect();
@@ -951,14 +1051,82 @@ export default function Dashboard() {
     }
   };
 
+  const buildLogsText = () => [
+    ...localLogs,
+    ...logs.map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.message}`),
+  ].join('\n');
+
   const handleCopyLogs = async () => {
-    const allLogs = [
-      ...localLogs,
-      ...logs.map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.message}`),
-    ].join('\n');
+    const allLogs = buildLogsText();
     await navigator.clipboard.writeText(allLogs);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  // P2 改造：导出日志到文件（主进程 save dialog + 写盘）
+  const handleExportLogs = async () => {
+    if (!window.electronAPI?.exportLogs) {
+      showToast('error', '导出失败', '当前环境不支持日志导出');
+      return;
+    }
+    const r = await window.electronAPI.exportLogs(buildLogsText());
+    if (r?.success) {
+      addLog('info', `日志已导出：${r.path}`);
+      showToast('success', '日志已导出', `已保存到 ${r.path}`, { autoCloseMs: 6000 });
+    } else if (r?.canceled) {
+      // 用户取消，不提示
+    } else {
+      showToast('error', '导出失败', r?.message || '未知错误');
+    }
+  };
+
+  // P2 改造：节点延迟测速（主进程 TCP 3 次计时取均值，并行测全部节点）
+  const handleSpeedTest = async () => {
+    if (!window.electronAPI?.measureNodeLatency) {
+      showToast('error', '测速失败', '当前环境不支持延迟测速');
+      return;
+    }
+    if (serversArray.length === 0) return;
+    setSpeedTestRunning(true);
+    addLog('info', `开始测速：${serversArray.length} 个节点`);
+    const results: Record<string, number | null> = {};
+    await Promise.all(
+      serversArray.map(async (s) => {
+        try {
+          const r = await window.electronAPI!.measureNodeLatency!(s.address, s.port);
+          results[s.id] = r?.success ? r.latency : null;
+        } catch {
+          results[s.id] = null;
+        }
+      })
+    );
+    setLatencyMap(results);
+    setSpeedTestRunning(false);
+    const ok = Object.values(results).filter((v) => v !== null).length;
+    addLog('info', `测速完成：${ok}/${serversArray.length} 个节点可达`);
+    showToast('info', '测速完成', `${ok}/${serversArray.length} 个节点可达，已按延迟排序，可一键连接最快节点`, {
+      autoCloseMs: 6000,
+    });
+  };
+
+  // 连接延迟最低的可达节点
+  const handleConnectFastest = async () => {
+    const reachable = serversArray
+      .map((s) => ({ server: s, latency: latencyMap[s.id] ?? null }))
+      .filter((x) => x.latency !== null)
+      .sort((a, b) => (a.latency as number) - (b.latency as number));
+    if (reachable.length === 0) {
+      showToast('info', '没有可达节点', '请先点击「测速」，或手动选择节点后连接');
+      return;
+    }
+    const fastest = reachable[0];
+    setSelectedServer(fastest.server);
+    addLog('info', `自动选择最快节点：${fastest.server.name}（${fastest.latency}ms）`);
+    if (!connection.connected && !connection.connecting) {
+      await handleConnect(fastest.server);
+    } else {
+      showToast('info', '已选择最快节点', `当前已连接，下次重连将使用 ${fastest.server.name}`);
+    }
   };
 
   const getLogLevel = (log: string): string => {
@@ -1192,11 +1360,14 @@ export default function Dashboard() {
                 </button>
 
                 {serverDropdownOpen && (
-                  <div className="absolute top-full left-0 right-0 mt-2 card-raised overflow-hidden z-50 max-h-64 overflow-y-auto">
+                  <div className="absolute top-full left-0 right-0 mt-2 card-raised overflow-hidden z-50">
+                    <div className="max-h-56 overflow-y-auto">
                     {serversArray.length === 0 && (
                       <div className="p-4 text-xs text-fg-tertiary text-center">暂无可用节点</div>
                     )}
-                    {serversArray.map((server) => (
+                    {serversArray.map((server) => {
+                      const latency = latencyMap[server.id];
+                      return (
                       <button
                         key={server.id}
                         onClick={() => {
@@ -1216,11 +1387,40 @@ export default function Dashboard() {
                             <p className="text-xs text-fg-tertiary truncate">{server.location}</p>
                           </div>
                         </div>
-                        <span className="text-[11px] text-fg-tertiary font-mono shrink-0 ml-2">
+                        <span className="text-[11px] text-fg-tertiary font-mono shrink-0 ml-2 flex items-center gap-1.5">
+                          {latency !== undefined &&
+                            (latency === null ? (
+                              <span className="text-[10px] text-fg-tertiary">✕ 不可达</span>
+                            ) : (
+                              <span style={{ color: latency < 150 ? 'rgb(var(--ok))' : latency < 300 ? 'rgb(var(--warn))' : 'rgb(var(--danger))' }}>
+                                {latency}ms
+                              </span>
+                            ))}
                           {formatServerAddress(server.address, server.port)}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
+                    </div>
+                    {/* 测速操作栏（P2 改造：节点延迟测速自动选择） */}
+                    <div className="border-t flex gap-1 p-2" style={{ borderColor: 'rgb(var(--border-subtle))' }}>
+                      <button
+                        onClick={handleSpeedTest}
+                        disabled={speedTestRunning}
+                        className="btn btn-ghost !px-3 !py-1.5 text-xs flex-1"
+                      >
+                        <Gauge size={14} />
+                        {speedTestRunning ? '测速中…' : '测速'}
+                      </button>
+                      <button
+                        onClick={handleConnectFastest}
+                        className="btn btn-soft !px-3 !py-1.5 text-xs flex-1"
+                        title="连接延迟最低的可达节点"
+                      >
+                        <Zap size={14} />
+                        连接最快
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1355,7 +1555,7 @@ export default function Dashboard() {
           <div className="flex-1 overflow-hidden p-6">
             {activeTab === 'overview' ? (
               <div className="h-full overflow-y-auto space-y-5">
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   <div className="card p-5">
                     <div className="flex items-center gap-2.5 mb-4">
                       <div className="w-9 h-9 rounded-lg flex items-center justify-center"
@@ -1469,12 +1669,16 @@ export default function Dashboard() {
               </div>
             ) : (
               <div className="h-full flex flex-col">
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center justify-between mb-2">
                   <h3 className="text-sm font-medium text-fg-primary">连接日志</h3>
                   <div className="flex gap-2">
                     <button onClick={handleCopyLogs} className="btn btn-ghost !px-3 !py-1.5 text-xs">
                       {copied ? <Check size={14} style={{ color: 'rgb(var(--ok))' }} /> : <Copy size={14} />}
                       {copied ? '已复制' : '复制'}
+                    </button>
+                    <button onClick={handleExportLogs} className="btn btn-ghost !px-3 !py-1.5 text-xs" title="导出日志为文本文件">
+                      <Download size={14} />
+                      导出
                     </button>
                     <button
                       onClick={async () => {
@@ -1498,31 +1702,90 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                <div
-                  ref={logsContainerRef}
-                  onScroll={handleLogsScroll}
-                  className="flex-1 card p-4 overflow-y-auto font-mono text-[12.5px] leading-relaxed"
-                >
-                  {localLogs.length === 0 && logs.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-fg-tertiary">
-                      <p>暂无日志</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      {localLogs.map((log, index) => (
-                        <div key={`local-${index}`} className={`log-${getLogLevel(log)} break-all`}>
-                          {log}
-                        </div>
-                      ))}
-                      {logs.map((log, index) => (
-                        <div key={`store-${index}`} className={`log-${log.level} break-all`}>
-                          [{log.timestamp}] [{log.level.toUpperCase()}] {log.message}
-                        </div>
-                      ))}
-                      <div ref={logsEndRef} />
-                    </div>
+                {/* 日志过滤条：级别筛选 + 关键词搜索 */}
+                <div className="flex items-center gap-2 mb-3 flex-wrap">
+                  <select
+                    value={logFilterLevel}
+                    onChange={(e) => setLogFilterLevel(e.target.value as 'all' | LogEntry['level'])}
+                    className="input !w-auto !px-2 !py-1.5 text-xs"
+                    title="按日志级别筛选"
+                  >
+                    <option value="all">全部级别</option>
+                    <option value="info">INFO</option>
+                    <option value="warn">WARN</option>
+                    <option value="error">ERROR</option>
+                    <option value="debug">DEBUG</option>
+                  </select>
+                  <div className="relative flex-1 min-w-[140px]">
+                    <input
+                      type="text"
+                      value={logKeyword}
+                      onChange={(e) => setLogKeyword(e.target.value)}
+                      placeholder="搜索日志内容…"
+                      className="input !py-1.5 text-xs w-full !pl-7"
+                    />
+                    <Search
+                      size={13}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
+                    />
+                  </div>
+                  {(logFilterLevel !== 'all' || logKeyword) && (
+                    <button
+                      onClick={() => {
+                        setLogFilterLevel('all');
+                        setLogKeyword('');
+                      }}
+                      className="btn btn-ghost !px-2.5 !py-1.5 text-xs shrink-0"
+                      title="清除过滤条件"
+                    >
+                      <X size={13} />
+                      清除
+                    </button>
                   )}
                 </div>
+
+                {(() => {
+                  const kw = logKeyword.trim().toLowerCase();
+                  const filteredLocal = kw ? localLogs.filter((l) => l.toLowerCase().includes(kw)) : localLogs;
+                  const filteredStore = logs.filter(
+                    (l) =>
+                      (logFilterLevel === 'all' || l.level === logFilterLevel) &&
+                      (!kw || l.message.toLowerCase().includes(kw))
+                  );
+                  const totalEmpty = localLogs.length === 0 && logs.length === 0;
+                  const noMatch = !totalEmpty && filteredLocal.length === 0 && filteredStore.length === 0;
+                  return (
+                    <div
+                      ref={logsContainerRef}
+                      onScroll={handleLogsScroll}
+                      className="flex-1 card p-4 overflow-y-auto font-mono text-[12.5px] leading-relaxed"
+                    >
+                      {totalEmpty ? (
+                        <div className="h-full flex items-center justify-center text-fg-tertiary">
+                          <p>暂无日志</p>
+                        </div>
+                      ) : noMatch ? (
+                        <div className="h-full flex items-center justify-center text-fg-tertiary">
+                          <p>没有匹配当前过滤条件的日志</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {filteredLocal.map((log, index) => (
+                            <div key={`local-${index}`} className={`log-${getLogLevel(log)} break-all`}>
+                              {log}
+                            </div>
+                          ))}
+                          {filteredStore.map((log, index) => (
+                            <div key={`store-${index}`} className={`log-${log.level} break-all`}>
+                              [{log.timestamp}] [{log.level.toUpperCase()}] {log.message}
+                            </div>
+                          ))}
+                          <div ref={logsEndRef} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>

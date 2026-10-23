@@ -14,6 +14,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
@@ -42,6 +44,12 @@ const (
 	// healthInterval 是健康巡检周期。
 	healthInterval = 5 * time.Second
 
+	// trafficPollInterval 是连接状态下拉取用户流量快照并推送 SSE 的周期。
+	trafficPollInterval = 10 * time.Second
+
+	// trafficFetchTimeout 是拉取 manager profile 的超时。
+	trafficFetchTimeout = 5 * time.Second
+
 	// defaultManagerURL 是未显式提供 ManagerApiUrl 时的兜底地址。
 	defaultManagerURL = "https://www.aldus.cn:8443"
 )
@@ -66,6 +74,18 @@ var (
 
 	// 最近一次断开的原因（用于向前端解释"为什么断了"）
 	lastDisconnectReason string
+	// 最近一次断开的分类：network=网络问题 / client=客户端或隧道掉线 / ""=未断开或用户主动断开
+	lastDisconnectKind string
+
+	// 是否正在自动重连（由健康巡检触发，供前端渲染"自动重连中"状态）
+	reconnecting bool
+
+	// 上次成功连接的完整参数，供健康巡检触发自动重连时复用
+	lastConnParams *connParams
+
+	// 上次推送过的用户流量快照，用于判断流量是否变化（避免重复刷屏推送）
+	lastTrafficTotal int64
+	lastTrafficUsed  int64
 
 	// SSE subscribers
 	sseClients   map[chan string]struct{}
@@ -93,6 +113,8 @@ func main() {
 
 	// 启动健康巡检，及时发现"隧道已断但进程还在"的情况
 	go startHealthMonitor()
+	// 启动用户流量轮询：连接期间拉取 profile，变化时通过 SSE 推送 event: traffic
+	go startTrafficMonitor()
 	go handleShutdown()
 
 	if err := http.ListenAndServe(addr, nil); err != nil {
@@ -189,24 +211,128 @@ func broadcastSSE(data string) {
 }
 
 // statusPayload 生成统一的 status 事件负载。
-// 断开时会带上 reason，让前端能告诉用户"为什么断了"。
+// 断开时会带上 reason 与 kind（network=网络问题 / client=客户端或隧道掉线），
+// 让前端能告诉用户"为什么断了"，并按分类分流弹窗文案；
+// reconnecting 标记后端是否正在自动重连。
 func statusPayload() string {
 	clientMutex.Lock()
 	connected := isConnected
 	server := currentServer
 	reason := ""
+	kind := ""
+	reconnectingNow := reconnecting
 	if !connected {
 		reason = lastDisconnectReason
+		kind = lastDisconnectKind
 	}
 	clientMutex.Unlock()
 
-	return fmt.Sprintf(`event: status\ndata: {"connected":%v,"serverName":"%s","reason":"%s"}\n\n`,
-		connected, escapeJSONString(server), escapeJSONString(reason))
+	return fmt.Sprintf(`event: status\ndata: {"connected":%v,"serverName":"%s","reason":"%s","kind":"%s","reconnecting":%v}\n\n`,
+		connected, escapeJSONString(server), escapeJSONString(reason), escapeJSONString(kind), reconnectingNow)
 }
 
 // broadcastStatus pushes the current connection status to all SSE subscribers.
 func broadcastStatus() {
 	broadcastSSE(statusPayload())
+}
+
+// trafficPayload 生成当前流量快照（SSE 订阅时的初始帧，供前端立即渲染）。
+func trafficPayload() string {
+	clientMutex.Lock()
+	total := lastTrafficTotal
+	used := lastTrafficUsed
+	clientMutex.Unlock()
+
+	return fmt.Sprintf(`event: traffic\ndata: {"trafficTotal":%d,"trafficUsed":%d}\n\n`, total, used)
+}
+
+// startTrafficMonitor 在连接期间周期拉取用户流量快照，变化时通过 SSE 推送。
+// 让前端「已用流量 / 剩余流量 / 流量百分比」实时更新，无需等下一次手动刷新。
+func startTrafficMonitor() {
+	ticker := time.NewTicker(trafficPollInterval)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		clientMutex.Lock()
+		if !isConnected {
+			clientMutex.Unlock()
+			continue
+		}
+		token := currentToken
+		clientMutex.Unlock()
+
+		if token == "" {
+			continue
+		}
+
+		total, used, ok := fetchTrafficFromManager(token)
+		if !ok {
+			continue
+		}
+
+		clientMutex.Lock()
+		changed := total != lastTrafficTotal || used != lastTrafficUsed
+		if changed {
+			lastTrafficTotal = total
+			lastTrafficUsed = used
+		}
+		clientMutex.Unlock()
+
+		if changed {
+			broadcastSSE(fmt.Sprintf(`event: traffic\ndata: {"trafficTotal":%d,"trafficUsed":%d}\n\n`, total, used))
+		}
+	}
+}
+
+// fetchTrafficFromManager 调用 manager 用户信息接口，返回用户流量快照。
+// 使用与健康巡检一致的「跳过证书校验」策略（本地代理链路为自签证书）。
+// 目标地址优先使用当前连接的 Manager 地址（currentManagerURL），
+// 未连接或从未配置时回退 defaultManagerURL —— 避免换服务器/证书后仍打旧地址。
+func fetchTrafficFromManager(token string) (total, used int64, ok bool) {
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	client := &http.Client{Transport: transport, Timeout: trafficFetchTimeout}
+
+	clientMutex.Lock()
+	managerURL := currentManagerURL
+	clientMutex.Unlock()
+	if managerURL == "" {
+		managerURL = defaultManagerURL
+	}
+
+	req, err := http.NewRequest(http.MethodGet, managerURL+"/api/v1/user/profile", nil)
+	if err != nil {
+		return 0, 0, false
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		addLog("WARN", fmt.Sprintf("流量刷新失败：无法访问用户信息接口（%v）", err))
+		return 0, 0, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		addLog("WARN", fmt.Sprintf("流量刷新失败：用户信息接口返回 %d", resp.StatusCode))
+		return 0, 0, false
+	}
+
+	var payload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			TrafficTotal int64 `json:"traffic_total"`
+			TrafficUsed  int64 `json:"traffic_used"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return 0, 0, false
+	}
+	if !payload.Success {
+		return 0, 0, false
+	}
+	return payload.Data.TrafficTotal, payload.Data.TrafficUsed, true
 }
 
 // classifyLogLevel 根据日志内容自动判断级别。

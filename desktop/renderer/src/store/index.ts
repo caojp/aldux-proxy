@@ -47,6 +47,7 @@ interface AppState {
   clearConnectionError: () => void;
   startDisconnecting: () => void;
   disconnectionSuccess: () => void;
+  restoreServer: (server: ServerInfo) => void;
   
   // 日志
   addLog: (level: LogEntry['level'], message: string) => void;
@@ -222,6 +223,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       errorMessage: undefined,
     },
   }),
+
+  restoreServer: (server) => set((state) => ({
+    connection: {
+      ...state.connection,
+      currentServer: server,
+    },
+  })),
   
   addLog: (level, message) => set((state) => ({
     logs: [

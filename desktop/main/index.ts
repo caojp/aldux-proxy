@@ -1,7 +1,8 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, powerMonitor, nativeTheme, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, powerMonitor, nativeTheme, dialog, safeStorage } from 'electron';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
+import net from 'net';
 import { initAutoUpdater } from './auto-updater';
 import {
   callLocalBackend,
@@ -54,12 +55,13 @@ let closeConfirmOpen: boolean = false;
 // 退出清理是否正在进行（防止 before-quit 重入）
 let quitCleanupRunning: boolean = false;
 
-/** 向渲染层推送应用级事件（电源、隧道断开、代理清理） */
+/** 向渲染层推送应用级事件（电源、隧道断开、代理清理、托盘快捷操作） */
 function sendAppEvent(payload: {
-  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down';
+  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down' | 'tray-connect' | 'tray-disconnect';
   message?: string;
   wasConnected?: boolean;
   serverName?: string;
+  kind?: 'network' | 'client';
 }) {
   try {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -202,6 +204,13 @@ function updateTrayMenu() {
       label: isConnected ? `Status: Connected (${currentServerName})` : 'Status: Disconnected',
       enabled: false,
     },
+    {
+      // 托盘快捷连接/断开：通过 app:event 交由渲染层执行实际的连接/断开流程
+      label: isConnected ? '断开连接' : '连接',
+      click: () => {
+        sendAppEvent({ type: isConnected ? 'tray-disconnect' : 'tray-connect' });
+      },
+    },
     { type: 'separator' },
     {
       label: 'Quit',
@@ -334,6 +343,10 @@ async function gracefulDisconnect(timeoutMs = 4000): Promise<{ ok: boolean; deta
 app.commandLine.appendSwitch('ignore-certificate-errors');
 app.commandLine.appendSwitch('allow-insecure-localhost');
 app.commandLine.appendSwitch('disable-features', 'CertificateTransparency');
+// 本地回环请求必须绕过系统代理：本应用会启用 SOCKS 系统代理，若不断网，
+// renderer 请求本地 Go 后端（127.0.0.1:18081，状态/日志/SSE）会走 SOCKS，
+// 断网时 SOCKS 不可达导致 fetch 永久挂起、前端轮询卡死（表现为 UI 停在旧状态）。
+app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;[::1]');
 
 if (isDev) {
   // 仅开发模式需要的宽松安全设置（不影响证书问题）
@@ -431,16 +444,31 @@ function startBackendWatchdog() {
         isConnected = false;
         currentServerName = '';
         updateTrayMenu();
+
+        const kind = typeof status.kind === 'string' ? status.kind : '';
+        const reconnecting = status.reconnecting === true;
+
+        // 后端正在自动重连：只同步托盘状态，不弹断开通知（避免"断开+重连中"双弹窗打扰）
+        if (reconnecting) {
+          console.log('[Watchdog] backend is auto-reconnecting, skip disconnect notification');
+          return;
+        }
+
+        // 按断开原因分流通知文案：网络问题 vs 客户端/隧道掉线
+        const body = kind === 'network'
+          ? '网络连接异常，请检查本地网络后重试'
+          : '本地代理与节点之间的连接已中断，请重新连接';
         try {
           new Notification({
             title: 'Aldux Proxy - 连接已断开',
-            body: '本地代理与节点之间的连接已中断，请重新连接',
+            body,
           }).show();
         } catch {}
         sendAppEvent({
           type: 'tunnel-lost',
           wasConnected: true,
-          message: '本地代理与节点之间的连接已中断，请重新连接',
+          message: body,
+          kind: kind === 'network' ? 'network' : 'client',
         });
       } else if (backendConnected && !isConnected) {
         // 后端仍在连接态（例如窗口刚重建），以渲染层展示为准，仅同步服务器名
@@ -594,6 +622,47 @@ ipcMain.handle('show-notification', (_event, title: unknown, body: unknown) => {
 // Returns the backend API port currently in use (read from config.json at startup)
 ipcMain.handle('get-backend-port', () => getBackendPort());
 
+// ============================================================================
+// 密码安全存储（safeStorage）：用于「记住密码」落盘前的加密，替代明文 localStorage。
+//   - 加密值带 "enc:v1:" 前缀，便于识别与兼容旧明文（旧数据无前缀，直接原样返回）。
+//   - Linux 无钥匙串（kwallet/gnome-keyring）时 isEncryptionAvailable() 为 false，
+//     此时返回 ok=false，渲染层回退明文存储并在日志中告警。
+// ============================================================================
+const SECRET_PREFIX = 'enc:v1:';
+
+ipcMain.handle('secure-store:available', () => safeStorage.isEncryptionAvailable());
+
+ipcMain.handle('secure-store:encrypt', (_event, plain: unknown) => {
+  const value = typeof plain === 'string' ? plain : '';
+  if (!value) return { ok: true, value: '' };
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { ok: false, value: '', message: '系统安全存储不可用（缺少钥匙串）' };
+  }
+  try {
+    return { ok: true, value: SECRET_PREFIX + safeStorage.encryptString(value).toString('base64') };
+  } catch (e: any) {
+    console.warn('[secure-store] encrypt failed:', e?.message || e);
+    return { ok: false, value: '', message: e?.message || '加密失败' };
+  }
+});
+
+ipcMain.handle('secure-store:decrypt', (_event, stored: unknown) => {
+  const value = typeof stored === 'string' ? stored : '';
+  if (!value) return { ok: true, value: '' };
+  // 兼容旧版本明文：不带前缀的视为明文直接返回（再次保存时会被转成密文）
+  if (!value.startsWith(SECRET_PREFIX)) return { ok: true, value };
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { ok: false, value: '', message: '系统安全存储不可用（缺少钥匙串）' };
+  }
+  try {
+    const buf = Buffer.from(value.slice(SECRET_PREFIX.length), 'base64');
+    return { ok: true, value: safeStorage.decryptString(buf) };
+  } catch (e: any) {
+    console.warn('[secure-store] decrypt failed:', e?.message || e);
+    return { ok: false, value: '', message: e?.message || '解密失败' };
+  }
+});
+
 // Updates the backend API port in config.json and returns whether restart is needed
 ipcMain.handle('set-backend-port', (_event, port: number) => setBackendPort(port));
 
@@ -616,6 +685,83 @@ ipcMain.handle('close-window', () => {
 ipcMain.handle('set-close-to-tray', (_event, enabled: boolean) => {
   closeToTray = enabled;
   console.log(`[Settings] closeToTray = ${closeToTray}`);
+});
+
+// ---- 窗口置顶 / 开机自启（P1 改造：think1 声称项落地）----
+ipcMain.handle('set-always-on-top', (_event, enabled: boolean) => {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { success: false, message: '窗口尚未就绪' };
+  }
+  mainWindow.setAlwaysOnTop(!!enabled);
+  return { success: true, message: '' };
+});
+
+ipcMain.handle('set-auto-launch', (_event, enabled: boolean) => {
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!enabled });
+    return { success: true, message: '' };
+  } catch (e: any) {
+    console.warn('[Settings] setAutoLaunch failed:', e);
+    return { success: false, message: e?.message || '设置开机自启失败' };
+  }
+});
+
+ipcMain.handle('get-auto-launch', () => {
+  try {
+    return { success: true, enabled: app.getLoginItemSettings().openAtLogin };
+  } catch (e: any) {
+    return { success: false, enabled: false, message: e?.message || '查询开机自启状态失败' };
+  }
+});
+
+// ---- 节点延迟测速（P2 改造：think1 4.8 desktop 侧补齐；TCP 连接 3 次计时取均值）----
+ipcMain.handle('measure-node-latency', async (_event, host: string, port: number) => {
+  const TIMEOUT_MS = 3000;
+  const samples: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const start = Date.now();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const sock = net.createConnection({ host, port });
+        sock.setTimeout(TIMEOUT_MS, () => {
+          sock.destroy();
+          reject(new Error(`timeout after ${TIMEOUT_MS}ms`));
+        });
+        sock.once('connect', () => {
+          sock.destroy();
+          resolve();
+        });
+        sock.once('error', (err) => {
+          sock.destroy();
+          reject(err);
+        });
+      });
+      samples.push(Date.now() - start);
+    } catch {
+      return { success: false, latency: -1, message: `连接失败或超时（${TIMEOUT_MS / 1000}s）` };
+    }
+  }
+  const avg = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+  return { success: true, latency: avg, samples };
+});
+
+// ---- 日志导出（P2 改造：PRD/think1 声称项）----
+ipcMain.handle('export-logs', async (_event, content: string) => {
+  try {
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      title: '导出连接日志',
+      defaultPath: `aldux-logs-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.txt`,
+      filters: [{ name: '文本文件', extensions: ['txt'] }],
+    });
+    if (canceled || !filePath) {
+      return { success: false, canceled: true, message: '已取消导出' };
+    }
+    const header = `# Aldux Proxy 连接日志\n# 导出时间: ${new Date().toLocaleString()}\n# ---\n\n`;
+    await fs.promises.writeFile(filePath, header + (content || ''), 'utf-8');
+    return { success: true, path: filePath, message: '' };
+  } catch (e: any) {
+    return { success: false, canceled: false, message: e?.message || '导出失败' };
+  }
 });
 
 ipcMain.handle('get-platform', () => os.platform());

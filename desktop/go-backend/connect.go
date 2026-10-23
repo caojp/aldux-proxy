@@ -68,6 +68,13 @@ type clientProcess struct {
 	stderr io.ReadCloser
 }
 
+// connParams 是"上次成功连接"的完整参数，供健康巡检触发自动重连时复用。
+// 在 confirmPortsReady 判定连接成功时保存。
+type connParams struct {
+	req   ConnectRequest
+	token string
+}
+
 // handleConnect 处理一次连接请求：校验 → 预检 → 启动客户端 → 等待结果 → 响应。
 func handleConnect(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w)
@@ -92,37 +99,23 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		token = req.ServerId
 	}
 
-	// 连接建立是串行的：整个预检 + 启动阶段持有 clientMutex，
-	// 避免并发的两次 connect 各起一个子进程。
-	clientMutex.Lock()
+	// 用户手动发起连接 → 取消可能正在进行的自动重连
+	cancelAutoReconnect()
 
-	if isConnected {
-		server := currentServer
-		clientMutex.Unlock()
-		addLog("WARN", fmt.Sprintf("Already connected to %s, skipping connection", server))
+	// 已连接时直接短路（保持原有语义；launchAndWait 内部仍有兜底检查）
+	clientMutex.Lock()
+	alreadyConnected := isConnected
+	alreadyServer := currentServer
+	clientMutex.Unlock()
+	if alreadyConnected {
+		addLog("WARN", fmt.Sprintf("Already connected to %s, skipping connection", alreadyServer))
 		writeConnectResult(w, true, "Already connected")
 		return
 	}
 
-	logConnectRequest(req, token)
-
-	proc, errMsg := prepareAndLaunch(req, token)
-	if errMsg != "" {
-		failConnectPreflight(w, errMsg)
-		return
-	}
-	clientMutex.Unlock()
-
-	result := &connectResult{}
-	addLog("INFO", fmt.Sprintf("Waiting for client to connect (timeout: %d seconds)...", int(connectTimeout.Seconds())))
-
-	scanDone := proc.watchStdout(req, result)
-	proc.reapOnExit(result)
-
-	errMsg, timedOut := waitForConnectResult(result, scanDone, time.After(connectTimeout))
+	errMsg, timedOut := launchAndWait(req, token)
 	if timedOut {
 		addLog("ERROR", fmt.Sprintf("Connection timeout after %d seconds", int(connectTimeout.Seconds())))
-		killProcess(proc.cmd)
 		writeConnectResult(w, false, "Connection timeout")
 		return
 	}
@@ -134,6 +127,60 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	addLog("INFO", "Proxy client connected successfully")
 	writeConnectResult(w, true, "Connected successfully")
+}
+
+// launchAndWait 完成"启动客户端并等待连接结果"的完整流程，
+// 供手动连接（handleConnect）与自动重连（startAutoReconnect）共用。
+// 返回 errMsg 为空表示成功；timedOut 为 true 表示超过 connectTimeout 仍未判定。
+//
+// 锁语义：预检 + 启动阶段持有 clientMutex（串行化并发 connect / 自动重连），
+// 之后释放锁等待 stdout 结果。用户手动接管时会在锁内终止正在重连的进程。
+func launchAndWait(req ConnectRequest, token string) (errMsg string, timedOut bool) {
+	clientMutex.Lock()
+
+	// 用户手动接管：终止正在自动重连的客户端进程，避免端口被旧进程占用导致启动失败。
+	if reconnecting && clientCmd != nil && clientCmd.Process != nil {
+		reconnecting = false
+		stale := clientCmd
+		clientMutex.Unlock()
+		terminateProcess(stale, disconnectWaitTimeout)
+		clientMutex.Lock()
+	}
+
+	if isConnected {
+		server := currentServer
+		clientMutex.Unlock()
+		addLog("WARN", fmt.Sprintf("Already connected to %s, skipping connection", server))
+		return "", false
+	}
+
+	if token != "" {
+		// 记录本次连接 token：连接成功后保存进 lastConnParams，供自动重连使用。
+		currentToken = token
+	}
+	logConnectRequest(req, token)
+
+	proc, perr := prepareAndLaunch(req, token)
+	if perr != "" {
+		addLog("ERROR", perr)
+		clientMutex.Unlock()
+		return perr, false
+	}
+	clientMutex.Unlock()
+
+	result := &connectResult{}
+	addLog("INFO", fmt.Sprintf("Waiting for client to connect (timeout: %d seconds)...", int(connectTimeout.Seconds())))
+
+	scanDone := proc.watchStdout(req, result)
+	proc.reapOnExit(result)
+
+	errMsg, timedOut = waitForConnectResult(result, scanDone, time.After(connectTimeout))
+	if timedOut {
+		// 超时未判定：杀掉半启动的客户端，避免残留进程占用端口。
+		addLog("ERROR", fmt.Sprintf("Connection timeout after %d seconds", int(connectTimeout.Seconds())))
+		killProcess(proc.cmd)
+	}
+	return errMsg, timedOut
 }
 
 // prepareAndLaunch 在持有 clientMutex 的前提下完成启动前检查并拉起子进程。
@@ -165,14 +212,6 @@ func prepareAndLaunch(req ConnectRequest, token string) (*clientProcess, string)
 	addLog("INFO", fmt.Sprintf("Client process started successfully, PID: %d", proc.cmd.Process.Pid))
 	clientCmd = proc.cmd
 	return proc, ""
-}
-
-// failConnectPreflight 统一处理"预检阶段失败"：记日志 → 放锁 → 回响应。
-// 旧实现把这三步在 handleConnect 里重复写了三遍，漏一步就会死锁。
-func failConnectPreflight(w http.ResponseWriter, errMsg string) {
-	addLog("ERROR", errMsg)
-	clientMutex.Unlock()
-	writeConnectResult(w, false, errMsg)
 }
 
 // waitForConnectResult 等待连接结果落定。
@@ -377,6 +416,7 @@ func (p *clientProcess) confirmPortsReady(line string, req ConnectRequest, resul
 	isConnected = true
 	currentServer = req.ServerName
 	currentServerID = req.ServerId
+	lastConnParams = &connParams{req: req, token: currentToken}
 	clientMutex.Unlock()
 
 	result.settle("")
@@ -389,9 +429,16 @@ func (p *clientProcess) reapOnExit(result *connectResult) {
 		_ = p.cmd.Wait()
 
 		clientMutex.Lock()
+		// 仅当退出的进程仍是当前连接进程时才清理状态：
+		// 用户手动接管或新连接已启动后，旧进程的退出不得误清新连接的状态。
+		if clientCmd != p.cmd {
+			clientMutex.Unlock()
+			return
+		}
 		wasConnected := isConnected
 		if wasConnected {
 			lastDisconnectReason = "本地代理进程已退出"
+			lastDisconnectKind = "client"
 		}
 		// 始终清除状态，确保可以重新连接。
 		isConnected = false
@@ -409,6 +456,24 @@ func (p *clientProcess) reapOnExit(result *connectResult) {
 		}
 		broadcastStatus()
 		addLog("INFO", "Client process exited")
+
+		// 意外退出（此前已连接）→ 与 markDisconnected 对齐：先判断网络，
+		// 网络正常判定为"客户端/隧道掉线"并自动重连；网络问题只记日志（前端弹窗）。
+		if wasConnected {
+			kind := "client"
+			if !diagnoseNetwork(healthProbeTarget(currentManagerURL)) {
+				kind = "network"
+			}
+			clientMutex.Lock()
+			lastDisconnectKind = kind
+			clientMutex.Unlock()
+			if kind == "network" {
+				addLog("ERROR", "网络连接异常：无法访问服务器，请检查本地网络（已停止，等网络恢复后手动重试）")
+			} else {
+				addLog("WARN", "本地代理与节点之间的连接已中断，正在自动重连...")
+				go startAutoReconnect()
+			}
+		}
 	}()
 }
 

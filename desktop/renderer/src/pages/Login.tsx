@@ -33,6 +33,18 @@ const THEME_LABEL: Record<ThemeMode, string> = {
   dark: '深色',
 };
 
+/**
+ * 服务器地址规范化：补全缺失的协议头。
+ * 用户手动更新 Manager 地址时常只填 "www.aldus.cn:8443"，不带协议会导致
+ * axios 报 "Invalid URL"，这里统一补 https://（本产品服务端默认 TLS）。
+ */
+function normalizeServerUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export default function Login() {
   const navigate = useNavigate();
 
@@ -40,7 +52,8 @@ export default function Login() {
   const updateConfig = useAppStore((state) => state.updateConfig);
 
   const [username, setUsername] = useState(config.username || '');
-  const [password, setPassword] = useState(config.password || '');
+  // 记住的密码以密文（safeStorage）落盘，启动后经解密填充，初始不显示密文
+  const [password, setPassword] = useState('');
   const [nodeApiUrl, setNodeApiUrl] = useState(config.nodeApiUrl || config.managerApiUrl || 'https://www.aldus.cn:8443');
   const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
   const [autoLogin, setAutoLogin] = useState(config.autoLogin);
@@ -63,50 +76,86 @@ export default function Login() {
   const sliderRef = useRef<HTMLDivElement>(null);
   const sliderContainerRef = useRef<HTMLDivElement>(null);
 
-  const createMockCaptcha = (): SliderCaptcha => {
-    const bgImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE2MCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE2MCIgZmlsbD0iI2U0ZTZlOCIvPjxyZWN0IHg9IjE4MCIgeT0iNjAiIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgZmlsbD0icmdiYSgyNTUsIDI1NSwgMjU1LCAwLjUpIi8+PC9zdmc+';
-    const sliderImage = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNTAiIGhlaWdodD0iNTAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjUwIiBoZWlnaHQ9IjUwIiBmaWxsPSIjNWUyMWZhIi8+PC9zdmc+';
-    return {
-      success: true,
-      captcha_id: 'mock-captcha',
-      slider_image: sliderImage,
-      background_image: bgImage,
-      slider_x: 180,
-      slider_y: 60,
-      slider_width: 50,
-      slider_height: 50,
-    };
-  };
+  // captcha 弹层内部的错误提示（区别于表单级 error state）
+  const [captchaError, setCaptchaError] = useState('');
 
   const loadCaptcha = async () => {
     setCaptchaLoading(true);
+    setCaptchaError('');
     setIsCaptchaVerified(false);
     setSliderX(0);
 
-    if (!username || !password) {
+    // 统一规范化地址，保证验证码请求与登录请求打到同一地址
+    const normalized = normalizeServerUrl(nodeApiUrl);
+    if (normalized !== nodeApiUrl) setNodeApiUrl(normalized);
+
+    // captcha 是公开接口，不需要 username/password。但 nodeApiUrl 为空时不能请求
+    if (!normalized) {
+      setCaptchaError('请先填写服务器地址');
       setCaptcha(null);
       setCaptchaLoading(false);
       return;
     }
 
     try {
-      const result = await getSliderCaptcha(nodeApiUrl, username, password);
+      // 纯净 GET，不携带任何认证头（Manager / Node 代理层 captcha 接口无 auth:true）
+      const result = await getSliderCaptcha(normalized);
+
+      console.log('[login] loadCaptcha result:', {
+        success: result.success,
+        hasBg: !!result.background_image,
+        hasSlider: !!result.slider_image,
+        bgLength: result.background_image?.length || 0,
+      });
 
       if (result.success && result.background_image && result.slider_image) {
         setCaptcha(result);
       } else {
-        setCaptcha(createMockCaptcha());
+        // 不用 mock 假装成功 —— 直接让弹层显示"加载失败"提示，
+        // 避免用户看到一个灰色占位图却以为是服务端返回的真图片
+        setCaptcha(null);
+        setCaptchaError(result.message || '验证码加载失败，请检查服务器地址后点击刷新');
       }
-    } catch {
-      setCaptcha(createMockCaptcha());
+    } catch (e: any) {
+      console.error('[login] loadCaptcha 异常:', e);
+      setCaptcha(null);
+      const statusText = e?.code === 'ECONNABORTED' || e?.code === 'ERR_CANCELED'
+        ? '请求超时'
+        : e?.response?.status
+          ? `服务端返回 ${e.response.status}`
+          : '网络错误';
+      setCaptchaError(`验证码加载失败（${statusText}），请检查服务器地址后点击刷新`);
     } finally {
       setCaptchaLoading(false);
     }
   };
 
+  // 启动时异步解密"记住的密码"（密文在 safeStorage 中），解密完成后按需自动登录
   useEffect(() => {
-    if (autoLogin && username && password) {
-      handleLogin();
+    const stored = config.password || '';
+    const tryLogin = (plain: string) => {
+      if (autoLogin && username && plain) {
+        handleLogin();
+      }
+    };
+
+    if (!stored) return;
+    if (window.electronAPI?.decryptSecret) {
+      window.electronAPI
+        .decryptSecret(stored)
+        .then((r) => {
+          const plain = r?.ok ? r.value : '';
+          setPassword(plain);
+          tryLogin(plain);
+        })
+        .catch(() => {
+          // 解密失败（系统钥匙串不可用/数据损坏）：不填充密码，由用户手动输入
+          setPassword('');
+        });
+    } else {
+      // 旧版环境（无 preload 加密能力）：按明文兼容处理
+      setPassword(stored);
+      tryLogin(stored);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -216,8 +265,9 @@ export default function Login() {
   }, [isDragging]);
 
   const openCaptcha = () => {
-    if (!username || !password) {
-      setError('请先填写用户名和密码');
+    const normalized = normalizeServerUrl(nodeApiUrl);
+    if (!normalized) {
+      setError('请先填写服务器地址');
       return;
     }
     setError('');
@@ -235,6 +285,12 @@ export default function Login() {
       return;
     }
 
+    // 登录前规范化地址（兜底 onBlur）：确保下面的登录/验证码/保存都使用同一地址
+    const finalNodeApiUrl = normalizeServerUrl(nodeApiUrl);
+    if (finalNodeApiUrl !== nodeApiUrl) {
+      setNodeApiUrl(finalNodeApiUrl);
+    }
+
     // 未完成验证时，引导用户打开验证弹层，而不是让按钮"点了没反应"
     if (!isCaptchaVerified && !autoLogin) {
       setError('请先完成滑块验证');
@@ -250,7 +306,7 @@ export default function Login() {
       const result = await login(
         username,
         password,
-        nodeApiUrl,
+        finalNodeApiUrl,
         captcha?.captcha_id || '',
         captchaToken || '',
         totpCode || undefined
@@ -309,12 +365,33 @@ export default function Login() {
 
       useAppStore.getState().login(user, servers, token, password);
 
+      // 记住密码时以 safeStorage 密文落盘；加密不可用（如 Linux 无钥匙串）时回退明文并告警
+      let storedPassword = '';
+      if (rememberPassword) {
+        try {
+          const enc = await window.electronAPI?.encryptSecret?.(password);
+          if (enc?.ok) {
+            storedPassword = enc.value;
+          } else {
+            storedPassword = password;
+            useAppStore
+              .getState()
+              .addLog('warn', `密码将明文保存：系统安全存储不可用（${enc?.message || '未知原因'}）`);
+          }
+        } catch {
+          storedPassword = password;
+          useAppStore.getState().addLog('warn', '密码加密失败，已回退为明文保存');
+        }
+      }
       updateConfig({
         username: rememberPassword ? username : '',
-        password: rememberPassword ? password : '',
+        password: storedPassword,
         rememberPassword,
         autoLogin,
-        managerApiUrl: nodeApiUrl,
+        // 手动更新的服务器地址同时写入 nodeApiUrl 与 managerApiUrl：
+        // nodeApiUrl 供登录/Dashboard API 调用，managerApiUrl 供代理客户端 -manager 使用
+        nodeApiUrl: finalNodeApiUrl,
+        managerApiUrl: finalNodeApiUrl,
       });
 
       setTimeout(() => {
@@ -535,25 +612,29 @@ export default function Login() {
                   </button>
                 </div>
 
-                <details className="group">
-                  <summary className="cursor-pointer select-none text-xs text-fg-secondary hover:text-fg-primary transition-colors list-none flex items-center gap-1.5">
-                    <span className="inline-block transition-transform group-open:rotate-90">▸</span>
-                    高级选项（服务器地址）
-                  </summary>
-                  <div className="mt-3">
-                    <label className="label">节点 API 地址</label>
-                    <div className="relative">
-                      <Server size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
-                      <input
-                        type="text"
-                        value={nodeApiUrl}
-                        onChange={(e) => setNodeApiUrl(e.target.value)}
-                        placeholder="https://your-server:8443"
-                        className="input !pl-10 font-mono text-xs"
-                      />
-                    </div>
+                <div>
+                  <label className="label">
+                    服务器地址 <span className="text-fg-tertiary font-normal">（Manager API，证书/服务器变更后在此手动更新）</span>
+                  </label>
+                  <div className="relative">
+                    <Server size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none" />
+                    <input
+                      type="text"
+                      value={nodeApiUrl}
+                      onChange={(e) => {
+                        setNodeApiUrl(e.target.value);
+                        if (error) setError('');
+                      }}
+                      onBlur={() => setNodeApiUrl(normalizeServerUrl(nodeApiUrl))}
+                      placeholder="https://www.aldus.cn:8443"
+                      className="input !pl-10 font-mono text-xs"
+                      spellCheck={false}
+                    />
                   </div>
-                </details>
+                  <p className="text-[11px] text-fg-tertiary mt-1">
+                    登录与代理连接都会使用该地址；不填协议时默认补全 https://
+                  </p>
+                </div>
 
                 <div className="flex items-center gap-5 pt-1">
                   <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -682,6 +763,15 @@ export default function Login() {
                 {captchaLoading ? (
                   <div className="w-full h-full flex items-center justify-center">
                     <span className="w-5 h-5 border-2 border-line border-t-brand rounded-full animate-spin" />
+                  </div>
+                ) : captchaError ? (
+                  <div
+                    className="w-full h-full flex flex-col items-center justify-center gap-2 text-center px-3"
+                    style={{ color: 'rgb(var(--danger))' }}
+                  >
+                    <AlertCircle size={20} />
+                    <p className="text-xs leading-relaxed">{captchaError}</p>
+                    <p className="text-[11px] text-fg-tertiary mt-1">点击右上角 🔄 按钮重试</p>
                   </div>
                 ) : captcha?.background_image ? (
                   <img

@@ -50,10 +50,11 @@ export interface UpdaterEventPayload {
 
 /** 主进程主动推送到渲染层的应用事件（电源、隧道、代理清理等） */
 export interface AppEventPayload {
-  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down';
+  type: 'power-suspend' | 'power-resume' | 'tunnel-lost' | 'proxy-cleaned' | 'backend-down' | 'tray-connect' | 'tray-disconnect';
   message?: string;
   wasConnected?: boolean;
   serverName?: string;
+  kind?: 'network' | 'client';
 }
 
 export interface ElectronAPI {
@@ -76,6 +77,21 @@ export interface ElectronAPI {
   setSystemProxy?: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
   getSystemProxyStatus?: () => Promise<{ enabled: boolean; supported: boolean; detail?: string }>;
   setCloseToTray?: (enabled: boolean) => Promise<void>;
+  // ---- 窗口置顶 / 开机自启 ----
+  setAlwaysOnTop?: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+  setAutoLaunch?: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+  getAutoLaunch?: () => Promise<{ success: boolean; enabled: boolean; message?: string }>;
+  exportLogs?: (content: string) => Promise<{ success: boolean; canceled?: boolean; path?: string; message?: string }>;
+  measureNodeLatency?: (host: string, port: number) => Promise<{ success: boolean; latency: number; samples?: number[]; message?: string }>;
+  checkUpdate?: () => Promise<unknown>;
+  downloadUpdate?: () => Promise<unknown>;
+  installUpdate?: () => Promise<boolean>;
+  onUpdaterEvent?: (cb: (payload: any) => void) => () => void;
+  setAutoDownloadUpdate?: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
+  // ---- 密码安全存储（safeStorage 加密）----
+  encryptSecret?: (plain: string) => Promise<{ ok: boolean; value: string; message?: string }>;
+  decryptSecret?: (stored: string) => Promise<{ ok: boolean; value: string; message?: string }>;
+  getSecureStoreAvailable?: () => Promise<boolean>;
   runNetworkDiagnose?: (req?: NetworkDiagnoseRequest) => Promise<NetworkDiagnoseResult>;
   fixNetworkIssue?: (id: string, req?: NetworkDiagnoseRequest) => Promise<FixNetworkIssueResult>;
   // ---- 自动更新 ----

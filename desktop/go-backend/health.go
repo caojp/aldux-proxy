@@ -22,15 +22,15 @@ import (
 )
 
 const (
-	// healthProbeEveryNTicks 是穿透探测的执行间隔（单位：巡检周期）。
-	// 6 × 5s ≈ 30s 一次——穿透探测要真正走一遍链路，不能太频繁。
-	healthProbeEveryNTicks = 6
+	// healthProbeEveryNTicks 是与服务器通信探测的执行间隔（单位：巡检周期）。
+	// 1 × 5s = 5s——每个巡检周期都真正走一遍链路，最快发现隧道失效。
+	healthProbeEveryNTicks = 1
 
 	// healthPortFailureThreshold 是"端口/进程异常"判定断开所需的连续失败次数。
 	healthPortFailureThreshold = 2
 
-	// healthProbeFailureThreshold 是"穿透探测失败"判定断开所需的连续失败次数。
-	healthProbeFailureThreshold = 3
+	// healthProbeFailureThreshold 是"服务器通信探测失败"判定断开所需的连续失败次数。
+	healthProbeFailureThreshold = 2
 
 	probeDialTimeout   = 4 * time.Second
 	probeHeaderTimeout = 8 * time.Second
@@ -85,6 +85,8 @@ func startHealthMonitor() {
 }
 
 // tick 执行一次巡检。
+// 每个周期（5s）都做：进程/端口检查（自己的客户端在不在）+ 与服务器通信探测，
+// 任一连续失败达到阈值即判定断开，再按网络判断分类处置。
 func (s *healthState) tick() {
 	s.ticks++
 
@@ -103,10 +105,16 @@ func (s *healthState) tick() {
 		s.portFailures++
 	}
 
-	// 穿透探测：只在 HTTP 代理模式下可用（SOCKS5 无法直接作为 http.Client 的 Proxy）。
-	if reason == "" && s.ticks%healthProbeEveryNTicks == 0 && !isSOCKS5(snap.proxyType) {
+	// 与服务器通信探测：每个巡检周期都执行。
+	// HTTP 模式走本地代理验证"本地 → 节点 → 服务端"整条链路；
+	// SOCKS5 无法作为 http.Client 的 Proxy，改用直连服务器健康接口验证可达性。
+	if reason == "" {
 		target := healthProbeTarget(snap.managerURL)
-		if target != "" && !probeThroughProxy(snap.httpPort, target) {
+		reachable := probeThroughProxy(snap.httpPort, target)
+		if isSOCKS5(snap.proxyType) {
+			reachable = probeDirect(target)
+		}
+		if target != "" && !reachable {
 			s.probeFailures++
 			if s.probeFailures >= healthProbeFailureThreshold {
 				reason = "与节点/服务端的连接已中断（连续探测失败）"
@@ -116,7 +124,7 @@ func (s *healthState) tick() {
 		}
 	}
 
-	// 端口/进程异常需连续 2 次、探测失败需连续 3 次，才判定为断开。
+	// 端口/进程异常或服务器探测失败均需连续 healthXxxThreshold 次，才判定为断开。
 	if reason == "" ||
 		(s.portFailures < healthPortFailureThreshold && s.probeFailures < healthProbeFailureThreshold) {
 		return
@@ -149,6 +157,10 @@ func processOrPortFailure(snap connSnapshot) string {
 }
 
 // markDisconnected 置为断开、停止失效客户端并广播给前端。
+//
+// 断开后先直连服务器判断网络：
+//   - 网络问题（直连失败）→ 只记日志并让前端弹窗提醒，不自动重连；
+//   - 网络正常（直连成功）→ 判定为客户端/隧道掉线，触发自动重连。
 func (s *healthState) markDisconnected(snap connSnapshot, reason string) {
 	clientMutex.Lock()
 	// 巡检使用的是快照；如果连接已被用户主动断开或已切换到新进程，
@@ -161,17 +173,37 @@ func (s *healthState) markDisconnected(snap connSnapshot, reason string) {
 	}
 	isConnected = false
 	lastDisconnectReason = reason
+	lastDisconnectKind = ""
 	cmd := clientCmd
 	clientMutex.Unlock()
 
 	addLog("ERROR", fmt.Sprintf("代理连接已中断: %s（节点: %s）", reason, snap.server))
-	broadcastStatus()
+
+	// 区分网络问题 vs 客户端/隧道掉线：直连服务器（DNS+TCP，不走本地代理）。
+	kind := "client"
+	if !diagnoseNetwork(healthProbeTarget(snap.managerURL)) {
+		kind = "network"
+	}
+	clientMutex.Lock()
+	lastDisconnectKind = kind
+	clientMutex.Unlock()
+
 	// 仅标记状态会让失效客户端继续占用本地代理端口，导致后续重连失败。
 	// reapOnExit 持有 Wait()，这里仅发送 Kill 信号。
 	killProcess(cmd)
 
 	s.portFailures = 0
 	s.probeFailures = 0
+
+	broadcastStatus()
+
+	if kind == "network" {
+		addLog("ERROR", "网络连接异常：无法访问服务器，请检查本地网络（已停止，等网络恢复后手动重试）")
+		return
+	}
+
+	addLog("WARN", "本地代理与节点之间的连接已中断，正在自动重连...")
+	go startAutoReconnect()
 }
 
 func isSOCKS5(proxyType string) bool {
@@ -214,5 +246,63 @@ func probeThroughProxy(httpPort int, target string) bool {
 	defer resp.Body.Close()
 
 	_, _ = io.Copy(io.Discard, resp.Body)
+	return true
+}
+
+// probeDirect 直连服务器健康接口（不走本地代理），用于 SOCKS5 模式下的服务器通信探测。
+// SOCKS5 无法作为 http.Client 的 Proxy，只能验证"服务器/网络可达"这一层。
+// 无法探测时返回 true（不作为失败依据，避免误报）。
+func probeDirect(target string) bool {
+	if target == "" {
+		return true
+	}
+
+	transport := &http.Transport{
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, // 服务端自签证书
+		DialContext:           (&net.Dialer{Timeout: probeDialTimeout}).DialContext,
+		ResponseHeaderTimeout: probeHeaderTimeout,
+	}
+	client := &http.Client{Transport: transport, Timeout: probeTotalTimeout}
+
+	resp, err := client.Get(target)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return true
+}
+
+// diagnoseNetwork 直连服务器（DNS 解析 + TCP 握手，不走本地代理），
+// 用于断开后区分"网络问题"与"客户端/隧道掉线"。
+// 返回 true 表示本地网络到服务器可达；target 为空（无服务器可探）时返回 true，避免误报网络问题。
+func diagnoseNetwork(target string) bool {
+	if target == "" {
+		return true
+	}
+
+	u, err := url.Parse(target)
+	if err != nil {
+		return true
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if host == "" {
+		return true
+	}
+
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), probeDialTimeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
 	return true
 }

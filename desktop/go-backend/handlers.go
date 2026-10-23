@@ -43,9 +43,13 @@ type ConnectResponse struct {
 }
 
 type StatusResponse struct {
-	Connected  bool   `json:"connected"`
-	ServerName string `json:"serverName"`
-	Reason     string `json:"reason,omitempty"`
+	Connected   bool   `json:"connected"`
+	ServerName  string `json:"serverName"`
+	Reason      string `json:"reason,omitempty"`
+	// Kind 区分断开原因：network=网络问题 / client=客户端或隧道掉线 / 空=未断开或用户主动断开
+	Kind        string `json:"kind,omitempty"`
+	// Reconnecting 表示后端是否正在自动重连
+	Reconnecting bool  `json:"reconnecting"`
 }
 
 type LogResponse struct {
@@ -128,9 +132,10 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w)
 
 	clientMutex.Lock()
-	resp := StatusResponse{Connected: isConnected, ServerName: currentServer}
+	resp := StatusResponse{Connected: isConnected, ServerName: currentServer, Reconnecting: reconnecting}
 	if !isConnected {
 		resp.Reason = lastDisconnectReason
+		resp.Kind = lastDisconnectKind
 	}
 	clientMutex.Unlock()
 
@@ -168,6 +173,12 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 用户主动断开 → 立即取消可能正在进行的自动重连（即使下面 TryLock 失败也要生效，
+	// 否则自动重连协程返回后会把"自动重连失败"误写成断开原因）。
+	clientMutex.Lock()
+	reconnecting = false
+	clientMutex.Unlock()
+
 	// 尝试非阻塞获取锁：如果 handleConnect 正持有它（进程启动阶段），
 	// 我们仍然要立刻杀掉进程——用户要的是"现在就断"，不是等连接跑完。
 	locked := clientMutex.TryLock()
@@ -190,6 +201,7 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		currentServer = ""
 		currentServerID = ""
 		lastDisconnectReason = ""
+		lastDisconnectKind = ""
 		clientMutex.Unlock()
 	}
 	// 即使没拿到锁也没关系：handleConnect 里的 Wait 协程会在被杀的进程
@@ -227,6 +239,8 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	// 先推一份状态快照，UI 连上即可立即渲染，不必等下一次状态变化。
 	fmt.Fprint(w, statusPayload())
+	// 再补一份当前流量快照（若已有缓存值），避免错过连接后的首次变化推送。
+	fmt.Fprint(w, trafficPayload())
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
