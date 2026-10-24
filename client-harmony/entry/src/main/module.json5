@@ -63,6 +63,12 @@
             "resource": "$profile:backup_config"
           }
         ],
+      },
+      {
+        "name": "AldusVpnAbility",
+        "srcEntry": "./ets/vpn/AldusVpnAbility.ets",
+        "type": "vpn",
+        "exported": false
       }
     ]
   }

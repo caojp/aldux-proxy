@@ -46,7 +46,7 @@ async function request<T>(method: string, path: string, body?: object): Promise<
     if (resp.responseCode >= 200 && resp.responseCode < 300 && json['success'] !== false) {
       return { success: true, data: json['data'] as T };
     }
-    const errMsg = json['error'] !== undefined ? (json['error'] as string) : ('HTTP ' + resp.responseCode);
+    const errMsg = json['message'] !== undefined ? (json['message'] as string) : ('HTTP ' + resp.responseCode);
     return { success: false, error: errMsg };
   } catch (e) {
     return { success: false, error: (e as Error).message };
@@ -70,6 +70,11 @@ export interface VerifyCaptchaReq {
   slider_x: number;
 }
 
+export interface ChangePasswordReq {
+  old_password: string;
+  new_password: string;
+}
+
 export interface ApiClient {
   login(username: string, password: string, totp?: string, captchaToken?: string): Promise<ApiResult<LoginResp>>;
   profile(): Promise<ApiResult<Profile>>;
@@ -78,6 +83,7 @@ export interface ApiClient {
   logout(): Promise<ApiResult<object>>;
   getCaptcha(): Promise<ApiResult<CaptchaResp>>;
   verifyCaptcha(captchaId: string, sliderX: number): Promise<ApiResult<object>>;
+  changePassword(oldPassword: string, newPassword: string): Promise<ApiResult<object>>;
 }
 
 export class ApiClientImpl implements ApiClient {
@@ -118,6 +124,14 @@ export class ApiClientImpl implements ApiClient {
       slider_x: sliderX
     };
     return request<object>('POST', '/api/v1/captcha/slider/verify', body);
+  }
+
+  changePassword(oldPassword: string, newPassword: string): Promise<ApiResult<object>> {
+    const body: ChangePasswordReq = {
+      old_password: oldPassword,
+      new_password: newPassword
+    };
+    return request<object>('POST', '/api/v1/user/change-password', body);
   }
 }
 

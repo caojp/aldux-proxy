@@ -1,6 +1,20 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/Yolanda/.ohos/config/default_client-harmony_GYsfhAI2FCuqsGDMOa5c4IP71_Bh-fmqKnSmyeuL9dM=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001B5B9B327794D00FDF6608DA4FC8EC1F2A47E6BA7FD11625F49D8A2CA4D676BF510C3384B3EF40B8",
+          "profile": "/Users/Yolanda/.ohos/config/default_client-harmony_GYsfhAI2FCuqsGDMOa5c4IP71_Bh-fmqKnSmyeuL9dM=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/Yolanda/.ohos/config/default_client-harmony_GYsfhAI2FCuqsGDMOa5c4IP71_Bh-fmqKnSmyeuL9dM=.p12",
+          "storePassword": "0000001BF1B501817A3DB0BB2C9954ABF752E80EB470DBEE8D3630094C50C0B8FE19A644F96807E40D44BD"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",

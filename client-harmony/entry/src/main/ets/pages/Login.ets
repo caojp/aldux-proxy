@@ -4,11 +4,17 @@ import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { AppStore } from '../store/AppStore';
 import { api } from '../api/Client';
+import { palette, ColorPalette } from '../theme/AppTheme';
 
 @Entry
 @Component
 struct Login {
   @StorageLink('isDark') isDark: boolean = true;
+
+  // 统一获取当前主题配色，响应式
+  get colors(): ColorPalette {
+    return palette(this.isDark);
+  }
   @State username: string = '';
   @State password: string = '';
   @State totp: string = '';
@@ -159,6 +165,8 @@ struct Login {
       return;
     }
     AppStore.token = r.data.token;
+    // 持久化 token：VPN 扩展进程（独立进程）启动隧道时需要读取
+    await AppStore.savePref('token', r.data.token);
     AppStore.rememberPwd = this.rememberPwd;
     AppStore.autoLogin = this.autoLogin;
     AppStore.addLog('INFO', 'manual', '[' + this.username + '] 登录成功');
@@ -172,34 +180,43 @@ struct Login {
         Row() {
           Row() {
             Text('A')
-              .fontSize(20).fontWeight(700).fontColor('#FFFFFF')
+              .fontSize(22).fontWeight(700).fontColor('#FFFFFF')
           }
-          .width(36).height(36).borderRadius(10)
-          .backgroundColor('#22D3EE')
+          .width(44).height(44).borderRadius(14)
+          .linearGradient({
+            angle: 135,
+            colors: [['#6366F1', 0.0], ['#8B5CF6', 1.0]]
+          })
           .justifyContent(FlexAlign.Center)
+          .shadow({ radius: 12, color: '#6366F140', offsetY: 4 })
 
           Blank()
 
-          Text(this.isDark ? '☀' : '🌙')
-            .fontSize(18)
-            .onClick(() => {
-              const newVal = !this.isDark;
-              AppStore.setIsDark(newVal);
-              this.isDark = newVal;
-            })
+          Row() {
+            Text(this.isDark ? '☀️' : '🌙')
+              .fontSize(20)
+          }
+          .width(40).height(40).borderRadius(12)
+          .backgroundColor(AppStore.colors().cardBg)
+          .justifyContent(FlexAlign.Center)
+          .onClick(() => {
+            const newVal = !this.isDark;
+            AppStore.setIsDark(newVal);
+            this.isDark = newVal;
+          })
         }
-        .width('100%').padding({ left: 24, right: 24, top: 40 })
+        .width('100%').padding({ left: 24, right: 24, top: 50 })
 
         // 标题
         Column() {
-          Text('欢迎登录').fontSize(26).fontWeight(700).fontColor(AppStore.colors().textPrimary)
-          Text('Aldus Proxy').fontSize(13).fontColor(AppStore.colors().textSecondary).margin({ top: 4 })
+          Text('欢迎登录').fontSize(32).fontWeight(700).fontColor(palette(this.isDark).textPrimary)
+          Text('Aldus Proxy').fontSize(14).fontColor(palette(this.isDark).textSecondary).margin({ top: 6 })
         }
         .width('100%').alignItems(HorizontalAlign.Start)
-        .padding({ left: 24, right: 24, top: 24 })
+        .padding({ left: 24, right: 24, top: 32 })
 
         // 表单
-        Column({ space: 12 }) {
+        Column({ space: 16 }) {
           this.inputBox('用户名', this.username, false, (v: string) => { this.username = v; })
           this.inputBox('密码', this.password, true, (v: string) => { this.password = v; })
           if (this.totpNeeded) {
@@ -209,64 +226,86 @@ struct Login {
           // 滑块验证区
           if (!this.captchaPassed) {
             Row() {
-              Text('▢ 点击「开始验证」').fontSize(12).fontColor(AppStore.colors().textSecondary)
-              Blank()
-              Text('↻ 刷新').fontSize(12).fontColor(AppStore.colors().info)
+              Row() {
+                Text('▢').fontSize(14).fontColor(palette(this.isDark).textSecondary)
+                Text('  点击「开始验证」').fontSize(13).fontColor(palette(this.isDark).textSecondary)
+              }
+              Text('↻ 刷新').fontSize(13).fontColor(palette(this.isDark).accent).fontWeight(500)
             }
-            .width('100%').height(48)
-            .border({ width: 1, color: AppStore.colors().cardBorder, radius: 10, style: BorderStyle.Dashed })
+            .width('100%').height(52)
+            .border({ width: 1.5, color: palette(this.isDark).cardBorder, radius: 14, style: BorderStyle.Dashed })
             .justifyContent(FlexAlign.SpaceBetween)
-            .padding({ left: 14, right: 14 })
+            .padding({ left: 16, right: 16 })
+            .backgroundColor(palette(this.isDark).cardBg)
             .onClick(() => { this.captchaOpen = true; this.loadCaptcha(); })
           } else {
             Row() {
-              Text('✓ 验证已通过').fontSize(12).fontColor(AppStore.colors().accent)
+              Text('✓ 验证已通过').fontSize(13).fontColor(palette(this.isDark).success).fontWeight(500)
             }
-            .width('100%').height(44)
-            .backgroundColor(AppStore.colors().accentSoft).borderRadius(10)
+            .width('100%').height(48)
+            .backgroundColor(palette(this.isDark).accentSoft).borderRadius(14)
             .justifyContent(FlexAlign.Center)
           }
 
           // 记住/自动
           Row() {
-            Row().width(16).height(16).borderRadius(4)
-              .backgroundColor(this.rememberPwd ? AppStore.colors().accent : 'transparent')
-              .border({ width: 1.5, color: this.rememberPwd ? AppStore.colors().accent : AppStore.colors().textMuted })
-              .onClick(() => { this.rememberPwd = !this.rememberPwd; })
-            Text('记住密码').fontSize(12).fontColor(AppStore.colors().textSecondary).margin({ left: 6 })
+            Row() {
+              if (this.rememberPwd) {
+                Text('✓').fontSize(12).fontColor('#FFFFFF').fontWeight(700)
+              }
+            }
+            .width(18).height(18).borderRadius(6)
+            .backgroundColor(this.rememberPwd ? (palette(this.isDark).accent) : 'transparent')
+            .border({ width: 1.5, color: this.rememberPwd ? (palette(this.isDark).accent) : (palette(this.isDark).textMuted) })
+            .justifyContent(FlexAlign.Center)
+            .onClick(() => { this.rememberPwd = !this.rememberPwd; })
+            Text('记住密码').fontSize(13).fontColor(palette(this.isDark).textSecondary).margin({ left: 8 })
             Blank()
-            Row().width(16).height(16).borderRadius(4)
-              .backgroundColor(this.autoLogin ? AppStore.colors().accent : 'transparent')
-              .border({ width: 1.5, color: this.autoLogin ? AppStore.colors().accent : AppStore.colors().textMuted })
-              .onClick(() => { this.autoLogin = !this.autoLogin; })
-            Text('自动登录').fontSize(12).fontColor(AppStore.colors().textSecondary).margin({ left: 6 })
+            Row() {
+              if (this.autoLogin) {
+                Text('✓').fontSize(12).fontColor('#FFFFFF').fontWeight(700)
+              }
+            }
+            .width(18).height(18).borderRadius(6)
+            .backgroundColor(this.autoLogin ? (palette(this.isDark).accent) : 'transparent')
+            .border({ width: 1.5, color: this.autoLogin ? (palette(this.isDark).accent) : (palette(this.isDark).textMuted) })
+            .justifyContent(FlexAlign.Center)
+            .onClick(() => { this.autoLogin = !this.autoLogin; })
+            Text('自动登录').fontSize(13).fontColor(palette(this.isDark).textSecondary).margin({ left: 8 })
           }
           .width('100%')
 
           // 登录按钮
           Row() {
             Text(this.logging ? '登录中...' : (this.captchaPassed ? '登 录' : '请先完成验证'))
-              .fontSize(15).fontWeight(600)
-              .fontColor(this.captchaPassed ? '#0F1115' : AppStore.colors().textMuted)
+              .fontSize(16).fontWeight(600)
+              .fontColor(this.captchaPassed ? '#FFFFFF' : (palette(this.isDark).textMuted))
           }
-          .width('100%').height(48).borderRadius(10)
-          .backgroundColor(this.captchaPassed ? '#22D3EE' : AppStore.colors().cardBorder)
+          .width('100%').height(52).borderRadius(14)
+          .linearGradient(this.captchaPassed ? {
+            angle: 135,
+            colors: [['#6366F1', 0.0], ['#8B5CF6', 1.0]]
+          } : undefined)
+          .backgroundColor(!this.captchaPassed ? (palette(this.isDark).cardBg) : 'transparent')
           .justifyContent(FlexAlign.Center)
+          .shadow(this.captchaPassed ? { radius: 16, color: '#6366F140', offsetY: 6 } : { radius: 0, color: '#00000000', offsetY: 0 })
           .onClick(() => { this.doLogin(); })
 
           // 网络状态
           Row() {
-            Circle({ width: 6, height: 6 }).fill(this.networkOk ? '#4ADE80' : '#EF4444')
+            Circle({ width: 8, height: 8 }).fill(this.networkOk ? (palette(this.isDark).success) : (palette(this.isDark).danger))
             Text(this.networkOk ? '网络环境正常' : '网络异常，登录可能失败')
-              .fontSize(11).fontColor(this.networkOk ? '#4ADE80' : '#EF4444')
-              .margin({ left: 6 })
+              .fontSize(12).fontColor(this.networkOk ? (palette(this.isDark).success) : (palette(this.isDark).danger))
+              .margin({ left: 8 })
           }
           .width('100%').justifyContent(FlexAlign.Center)
+          .margin({ top: 8 })
         }
         .width('100%').padding({ left: 24, right: 24, top: 24 })
       }
       .width('100%').height('100%')
-      .backgroundColor(AppStore.colors().appBg)
+      .width('100%').height('100%')
+      .backgroundColor(palette(this.isDark).appBg)
 
       // 滑块浮层（居中弹窗）
       if (this.captchaOpen) {
@@ -378,19 +417,21 @@ struct Login {
 
   @Builder
   inputBox(label: string, value: string, isPassword: boolean, onChange: (v: string) => void) {
-    Column() {
-      Text(label).fontSize(11).fontColor(AppStore.colors().textSecondary)
-      TextInput({ text: value, placeholder: label })
+    Row({ space: 12 }) {
+      Text(label).fontSize(14).fontColor(palette(this.isDark).textSecondary).fontWeight(500).width(56)
+      TextInput({ text: value, placeholder: '请输入' + label })
         .type(isPassword ? InputType.Password : InputType.Normal)
-        .fontSize(16).fontColor(AppStore.colors().textPrimary)
-        .placeholderColor(AppStore.colors().textMuted)
+        .fontSize(16).fontColor(palette(this.isDark).textPrimary)
+        .placeholderColor(palette(this.isDark).textMuted)
         .backgroundColor('transparent')
-        .height(44).margin({ top: 4 })
-        .borderRadius(8)
+        .layoutWeight(1)
+        .borderRadius(0)
         .onChange((v: string) => { onChange(v); })
     }
-    .width('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-    .backgroundColor(AppStore.colors().cardBg).borderRadius(12)
+    .width('100%').alignItems(VerticalAlign.Center)
+    .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+    .backgroundColor(palette(this.isDark).cardBg)
+    .borderRadius(16)
+    .border({ width: 1, color: palette(this.isDark).cardBorder })
   }
 }

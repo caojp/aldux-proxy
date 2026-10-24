@@ -1,0 +1,1 @@
+/Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/target/aarch64-unknown-linux-ohos/release/libaldux_napi.so: /Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/src/lib.rs /Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/src/tun2socks.rs

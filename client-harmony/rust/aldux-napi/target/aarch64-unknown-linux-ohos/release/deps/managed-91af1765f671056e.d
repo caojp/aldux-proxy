@@ -1,0 +1,11 @@
+/Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/target/aarch64-unknown-linux-ohos/release/deps/managed-91af1765f671056e.d: /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/lib.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/object.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slice.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slotmap.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/map.rs
+
+/Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/target/aarch64-unknown-linux-ohos/release/deps/libmanaged-91af1765f671056e.rlib: /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/lib.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/object.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slice.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slotmap.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/map.rs
+
+/Users/Yolanda/caojp/aldux-proxy/client-harmony/rust/aldux-napi/target/aarch64-unknown-linux-ohos/release/deps/libmanaged-91af1765f671056e.rmeta: /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/lib.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/object.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slice.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slotmap.rs /Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/map.rs
+
+/Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/lib.rs:
+/Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/object.rs:
+/Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slice.rs:
+/Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/slotmap.rs:
+/Users/Yolanda/.cargo/registry/src/rsproxy.cn-e3de039b2554c837/managed-0.8.0/src/map.rs:

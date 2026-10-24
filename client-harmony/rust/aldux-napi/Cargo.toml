@@ -1,0 +1,15 @@
+[package]
+name = "aldux-napi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "aldux_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+rand = "0.8"
+libc = "0.2"
+# 用户态 TCP/IP 栈：TUN 只交出原始 IP 包，需要它来终结 TCP/UDP
+# 固定 0.11.x：API 稳定且与当前 tun2socks 实现方式匹配
+smoltcp = "=0.11.0"

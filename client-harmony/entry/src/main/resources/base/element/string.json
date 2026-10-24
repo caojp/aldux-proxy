@@ -15,6 +15,10 @@
     {
       "name": "internet_reason",
       "value": "用于连接代理服务器和同步节点数据"
+    },
+    {
+      "name": "vpn_reason",
+      "value": "用于创建 VPN 连接，实现代理功能"
     }
   ]
 }

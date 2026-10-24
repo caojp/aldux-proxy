@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.aldus.proxy",
+    "bundleName": "cn.aldus.proxy",
     "vendor": "aldus",
     "versionCode": 1000000,
     "versionName": "1.0.0",

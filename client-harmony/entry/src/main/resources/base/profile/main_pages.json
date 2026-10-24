@@ -2,6 +2,7 @@
   "src": [
     "pages/Login",
     "pages/Dashboard",
+    "pages/Browser",
     "pages/Nodes",
     "pages/Logs",
     "pages/Settings"

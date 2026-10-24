@@ -1,13 +1,25 @@
 import { router } from '@kit.ArkUI';
+import { palette, ColorPalette } from '../theme/AppTheme';
 import { AppStore, NodeInfo } from '../store/AppStore';
+import { api } from '../api/Client';
 
 @Entry
 @Component
 struct Nodes {
   @StorageLink('isDark') isDark: boolean = true;
-  @State nodes: NodeInfo[] = AppStore.nodes.length ? AppStore.nodes : [
-    { id: 'node-001', name: 'Default Node', address: 'www.aldus.cn', port: 8443, location: 'CN', pingMs: 42, selected: true }
-  ];
+  @State nodes: NodeInfo[] = AppStore.nodes.length ? AppStore.nodes : [];
+
+  aboutToAppear(): void {
+    this.fetchNodes();
+  }
+
+  async fetchNodes(): Promise<void> {
+    const result = await api.nodes();
+    if (result.success && result.data) {
+      this.nodes = result.data.items;
+      AppStore.nodes = this.nodes;
+    }
+  }
 
   select(n: NodeInfo): void {
     this.nodes.forEach(x => x.selected = (x.id === n.id));
@@ -20,9 +32,9 @@ struct Nodes {
   build() {
     Column() {
       Row() {
-        Text('‹').fontSize(20).fontColor(AppStore.colors().textSecondary)
+        Text('‹').fontSize(20).fontColor(palette(this.isDark).textSecondary)
           .onClick(() => router.back())
-        Text('节点选择').fontSize(18).fontWeight(700).fontColor(AppStore.colors().textPrimary).margin({ left: 12 })
+        Text('节点选择').fontSize(18).fontWeight(700).fontColor(palette(this.isDark).textPrimary).margin({ left: 12 })
       }
       .width('100%').alignItems(VerticalAlign.Center)
       .padding({ left: 20, top: 44, bottom: 12 })
@@ -31,20 +43,20 @@ struct Nodes {
         ForEach(this.nodes, (n: NodeInfo) => {
           Row() {
             Column() {
-              Text(n.name).fontSize(15).fontWeight(600).fontColor(AppStore.colors().textPrimary)
-              Text(n.address + ':' + n.port + ' · ' + n.location).fontSize(11).fontColor(AppStore.colors().textSecondary).margin({ top: 3 })
+              Text(n.name).fontSize(15).fontWeight(600).fontColor(palette(this.isDark).textPrimary)
+              Text(n.address + ':' + n.port + ' · ' + n.location).fontSize(11).fontColor(palette(this.isDark).textSecondary).margin({ top: 3 })
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Text(n.pingMs > 0 ? (n.pingMs + 'ms') : '—').fontSize(12).fontColor(n.pingMs > 0 ? '#4ADE80' : AppStore.colors().textMuted).margin({ right: 10 })
+            Text(n.pingMs > 0 ? (n.pingMs + 'ms') : '—').fontSize(12).fontColor(n.pingMs > 0 ? '#4ADE80' : palette(this.isDark).textMuted).margin({ right: 10 })
             Column().width(18).height(18).borderRadius(9)
-              .backgroundColor(n.selected ? AppStore.colors().accent : 'transparent')
-              .border({ width: 2, color: n.selected ? AppStore.colors().accent : AppStore.colors().textMuted })
+              .backgroundColor(n.selected ? palette(this.isDark).accent : 'transparent')
+              .border({ width: 2, color: n.selected ? palette(this.isDark).accent : palette(this.isDark).textMuted })
           }
-          .width('100%').padding(14).backgroundColor(AppStore.colors().cardBg).borderRadius(12)
+          .width('100%').padding(14).backgroundColor(palette(this.isDark).cardBg).borderRadius(12)
           .onClick(() => this.select(n))
         })
       }
       .width('92%')
     }
-    .width('100%').height('100%').backgroundColor(AppStore.colors().appBg)
+    .width('100%').height('100%').backgroundColor(palette(this.isDark).appBg)
   }
 }
