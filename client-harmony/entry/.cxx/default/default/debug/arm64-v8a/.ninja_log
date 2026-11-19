@@ -1,5 +1,0 @@
-# ninja log v7
-88	309	8146862738241251	clean	f73846dbf3bfaff7
-94	716	8146863124513369	CMakeFiles/aldux_napi.dir/aldux_napi.cpp.o	7fa3bcc1cd41d6f
-87	1643	8146881983198185	CMakeFiles/aldux_napi.dir/aldux_napi.cpp.o	7fa3bcc1cd41d6f
-1644	3946	8146881998763467	D:/Projects/GoLandProjects/src/aldux-proxy/client-harmony/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libaldux_napi.so	edee87c788ad3e63
