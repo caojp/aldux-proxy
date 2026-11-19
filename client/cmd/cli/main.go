@@ -58,46 +58,36 @@ func run() error {
 	connManager := connection.NewConnectionManager(cfg.Token, cfg.TLSSkipVerify, cfg.CACertFile, cfg.PinCertFingerprints, cfg.RequirePin)
 	defer connManager.Disconnect()
 
-	if err := connManager.Connect(toConnectionNode(selectedNode)); err != nil {
+	connNode := toConnectionNode(selectedNode)
+	if err := connManager.Connect(connNode); err != nil {
 		return fmt.Errorf("Failed to connect to node: %w", err)
 	}
-
 	fmt.Println("Connection successful, getting WebSocket connection...")
 
-	ws := connManager.GetConnection()
-	if ws == nil {
-		return errors.New("ERROR: WebSocket connection is nil!")
-	}
-	fmt.Println("WebSocket connection obtained successfully")
-
-	// Token 自动刷新覆盖整段会话。
+	// Token 自动刷新覆盖整段会话（含之后的断线重连）。
 	tokenRefreshStop := apiClient.StartTokenRefresh()
 	defer close(tokenRefreshStop)
 
-	fmt.Println("Creating WebSocket wrapper...")
-	wsConn := tunnel.NewWebSocketConn(ws)
-	fmt.Println("WebSocket wrapper created")
-
-	wsConn.StartObfuscation()
-	// defer 后进先出：先停混淆循环，再关闭连接。
-	defer wsConn.Close()
-	defer wsConn.StopObfuscation()
-
 	fmt.Println("Establishing mux session...")
-	muxSession, err := mux.NewClientSession(wsConn)
+	first, err := newMuxSession(connManager)
 	if err != nil {
 		// 无法建立 mux 会话时降级为直连模式。
 		fmt.Printf("Mux session failed: %v, using direct WebSocket connection\n", err)
+		ws := connManager.GetConnection()
+		if ws == nil {
+			return errors.New("ERROR: WebSocket connection is nil!")
+		}
+		wsConn := tunnel.NewWebSocketConn(ws)
+		wsConn.StartObfuscation()
+		// defer 后进先出：先停混淆循环，再关闭连接。
+		defer wsConn.Close()
+		defer wsConn.StopObfuscation()
 		return runDirectMode(cfg, wsConn)
 	}
-	defer muxSession.Close()
+	defer first.cleanup()
 
 	fmt.Println("Mux session established!")
-
-	stopWatcher, sessionClosed := watchSession(muxSession)
-	defer stopWatcher()
-
-	return runMuxMode(cfg, muxSession, sessionClosed)
+	return runMuxMode(cfg, connManager, connNode, first)
 }
 
 // options 汇总全部命令行参数。
@@ -261,17 +251,88 @@ func runDirectMode(cfg *config.Config, wsConn *tunnel.WebSocketConn) error {
 	return nil
 }
 
-// runMuxMode 是正常的数据面路径：每条入站连接通过 mux 会话开启独立流。
-func runMuxMode(cfg *config.Config, muxSession *mux.MuxSession, sessionClosed <-chan struct{}) error {
-	forward := func(_, _ string) (net.Conn, error) {
-		if muxSession.IsClosed() {
-			fmt.Println("[ERROR] Mux session is closed, cannot open stream")
-			return nil, errors.New("mux session is closed")
-		}
+// tunnelSession 是一次已建立的 WebSocket + mux 会话，以及配套的清理动作。
+// 断线重连时整个对象会被替换，但本地代理监听端口保持不变。
+type tunnelSession struct {
+	mux     *mux.MuxSession
+	wsConn  *tunnel.WebSocketConn
+	cleanup func()
+}
 
-		stream, err := muxSession.OpenStream()
+// newMuxSession 在当前 WebSocket 上叠加混淆层并建立 mux 会话。
+func newMuxSession(cm *connection.ConnectionManager) (*tunnelSession, error) {
+	ws := cm.GetConnection()
+	if ws == nil {
+		return nil, errors.New("WebSocket connection is nil")
+	}
+
+	wsConn := tunnel.NewWebSocketConn(ws)
+	wsConn.StartObfuscation()
+
+	session, err := mux.NewClientSession(wsConn)
+	if err != nil {
+		wsConn.StopObfuscation()
+		_ = wsConn.Close()
+		return nil, err
+	}
+
+	return &tunnelSession{
+		mux:    session,
+		wsConn: wsConn,
+		cleanup: func() {
+			_ = session.Close()
+			_ = wsConn.Close()
+			wsConn.StopObfuscation()
+			cm.Disconnect()
+		},
+	}, nil
+}
+
+// reconnectTunnel 重建底层 WebSocket 与 mux 会话。
+func reconnectTunnel(cm *connection.ConnectionManager, node *connection.NodeInfo) (*tunnelSession, error) {
+	cm.Disconnect()
+	if err := cm.Connect(node); err != nil {
+		return nil, fmt.Errorf("connect to node: %w", err)
+	}
+	return newMuxSession(cm)
+}
+
+// sessionHolder 让代理转发函数始终拿到"当前有效"的 mux 会话。
+// 重连成功后原子替换，已在传输中的连接继续用旧会话（它们本来就已经断了）。
+type sessionHolder struct {
+	mu      sync.RWMutex
+	session *mux.MuxSession
+}
+
+func (h *sessionHolder) set(s *mux.MuxSession) {
+	h.mu.Lock()
+	h.session = s
+	h.mu.Unlock()
+}
+
+func (h *sessionHolder) get() *mux.MuxSession {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.session
+}
+
+// runMuxMode 是正常的数据面路径：每条入站连接通过 mux 会话开启独立流。
+//
+// 关键点：本地代理端口只启动一次，隧道断开后进程不退出，而是在进程内重连并
+// 替换当前的 mux 会话。这样系统代理始终指向一个仍在监听的本地端口，
+// 用户不会因为运营商 NAT 的一次 TCP RST 就被判定为"掉线"。
+func runMuxMode(cfg *config.Config, cm *connection.ConnectionManager, node *connection.NodeInfo, first *tunnelSession) error {
+	holder := &sessionHolder{}
+	holder.set(first.mux)
+	defer holder.set(nil)
+
+	forward := func(_, _ string) (net.Conn, error) {
+		session := holder.get()
+		if session == nil || session.IsClosed() {
+			return nil, errors.New("tunnel reconnecting")
+		}
+		stream, err := session.OpenStream()
 		if err != nil {
-			fmt.Printf("[ERROR] Failed to open stream: %v\n", err)
 			return nil, fmt.Errorf("failed to open stream: %w", err)
 		}
 		return stream, nil
@@ -286,48 +347,75 @@ func runMuxMode(cfg *config.Config, muxSession *mux.MuxSession, sessionClosed <-
 
 	fmt.Println("\nConnected successfully!")
 	fmt.Println("\nPress Ctrl+C to exit")
-	return waitForSignalOrSessionClose(sessionClosed)
+
+	shutdown := make(chan struct{})
+	go func() {
+		waitForSignal()
+		close(shutdown)
+	}()
+
+	current := first
+	backoff := time.Second
+
+	for {
+		select {
+		case <-shutdown:
+			return nil
+		case <-waitSessionClosed(current.mux):
+		}
+
+		fmt.Println("[WARN] 隧道连接已断开，本地代理端口保持监听，开始自动重连...")
+		holder.set(nil)
+		current.cleanup()
+
+		// 进程内重连：失败按 1s → 2s → 4s … 退避重试，最长 30s 一次，直到成功或用户退出。
+		for {
+			select {
+			case <-shutdown:
+				return nil
+			default:
+			}
+
+			next, err := reconnectTunnel(cm, node)
+			if err == nil {
+				holder.set(next.mux)
+				current = next
+				backoff = time.Second
+				fmt.Println("[INFO] 隧道已恢复，本地代理端口无需重启")
+				break
+			}
+
+			fmt.Printf("[WARN] 隧道重连失败: %v（%s 后重试）\n", err, backoff)
+			select {
+			case <-shutdown:
+				return nil
+			case <-time.After(backoff):
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+		}
+	}
 }
 
-// watchSession 监控 mux 会话状态，一旦关闭立即提示。
-// 返回的 stop 用于在正常退出时结束监控，避免 goroutine 泄漏。
-func watchSession(session *mux.MuxSession) (stop func(), sessionClosed <-chan struct{}) {
-	done := make(chan struct{})
+// waitSessionClosed 在 mux 会话关闭时关闭返回的 channel。
+// 只负责发出一次信号：会话本身不可复用，重连后会创建新的 MuxSession。
+func waitSessionClosed(session *mux.MuxSession) <-chan struct{} {
 	closed := make(chan struct{})
 
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 
-		for {
-			select {
-			case <-done:
+		for range ticker.C {
+			if session.IsClosed() {
+				close(closed)
 				return
-			case <-ticker.C:
-				if session.IsClosed() {
-					fmt.Println("[ERROR] Mux session is closed! Connection may be lost.")
-					close(closed)
-					return
-				}
 			}
 		}
 	}()
 
-	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }, closed
-}
-
-func waitForSignalOrSessionClose(sessionClosed <-chan struct{}) error {
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigChan)
-
-	select {
-	case <-sigChan:
-		return nil
-	case <-sessionClosed:
-		return errors.New("Mux session closed unexpectedly")
-	}
+	return closed
 }
 
 // connHandler 抽象“按连接处理”的代理实现，使 MixedProxy 与 HTTPProxy
