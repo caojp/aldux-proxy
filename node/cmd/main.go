@@ -3,9 +3,15 @@ package main
 import (
 	"aldux-proxy/node/internal/config"
 	"aldux-proxy/node/internal/server"
+	"aldux-proxy/pkg/console"
 	"flag"
-	"fmt"
 	"os"
+)
+
+// 启动阶段的日志器。
+var (
+	logNode   = console.New("Node")
+	logConfig = console.New("Config")
 )
 
 func main() {
@@ -30,10 +36,10 @@ func main() {
 	if *configPath != "" {
 		cfg, err = config.LoadConfigFromFile(*configPath)
 		if err != nil {
-			fmt.Printf("Failed to load config: %v\n", err)
+			logNode.Error("failed to load config", "error", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Loaded config from %s\n", *configPath)
+		logConfig.Info("loaded config", "path", *configPath)
 	} else {
 		// 默认配置 + 命令行参数覆盖
 		cfg = config.DefaultConfig()
@@ -51,23 +57,22 @@ func main() {
 	// 创建并启动节点服务器
 	nodeServer, err := server.NewNodeServer(cfg)
 	if err != nil {
-		fmt.Printf("Failed to create node server: %v\n", err)
+		logNode.Error("failed to create node server", "error", err)
 		os.Exit(1)
 	}
 
-	fmt.Println("========================================")
-	fmt.Println("Aldux Proxy Node Server")
-	fmt.Println("========================================")
-	fmt.Printf("Node ID:        %s\n", cfg.NodeID)
-	fmt.Printf("Node Name:      %s\n", cfg.NodeName)
-	fmt.Printf("Manager:        %s\n", cfg.ManagerAddress)
-	fmt.Printf("Listen:         %s\n", cfg.ListenAddress)
-	fmt.Printf("WebSocket Path: %s\n", cfg.WebSocketPath)
-	fmt.Printf("Location:       %s\n", cfg.Location)
-	fmt.Println("========================================")
+	logNode.Info("Aldux Proxy Node Server")
+	logNode.Info("node configuration",
+		"id", cfg.NodeID,
+		"name", cfg.NodeName,
+		"manager", cfg.ManagerAddress,
+		"listen", cfg.ListenAddress,
+		"ws_path", cfg.WebSocketPath,
+		"location", cfg.Location,
+	)
 
 	if err := nodeServer.Run(); err != nil {
-		fmt.Printf("Server error: %v\n", err)
+		logNode.Error("server error", "error", err)
 		os.Exit(1)
 	}
 }

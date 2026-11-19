@@ -2,7 +2,7 @@ package logger
 
 import (
 	"aldux-proxy/node/internal/manager"
-	"fmt"
+	"aldux-proxy/pkg/console"
 	"sync"
 	"time"
 )
@@ -13,6 +13,7 @@ type NodeLogger struct {
 	logBuffer     []*manager.LogEntry
 	bufferSize    int
 	mu            sync.Mutex
+	log           *console.Logger
 
 	reportInterval time.Duration
 }
@@ -23,6 +24,7 @@ func NewNodeLogger(managerClient *manager.ManagerClient, reportInterval time.Dur
 		managerClient:  managerClient,
 		logBuffer:      make([]*manager.LogEntry, 0, bufferSize),
 		bufferSize:     bufferSize,
+		log:            console.New(""),
 		reportInterval: reportInterval,
 	}
 }
@@ -48,7 +50,19 @@ func (nl *NodeLogger) Log(level, message, username, connectionID, module string,
 		go nl.flush()
 	}
 
-	fmt.Printf("[%s] %s: %s\n", level, module, message)
+	// 模块标签交由 console 渲染，用户/连接等上下文以结构化属性追加
+	args := make([]any, 0, 4+len(metadata)*2)
+	args = append(args, "module", module)
+	if username != "" {
+		args = append(args, "user", username)
+	}
+	if connectionID != "" {
+		args = append(args, "connection", connectionID)
+	}
+	for k, v := range metadata {
+		args = append(args, k, v)
+	}
+	nl.log.Log(level, message, args...)
 }
 
 // Debug 记录调试日志
@@ -106,7 +120,7 @@ func (nl *NodeLogger) flush() {
 
 	if len(logsToReport) > 0 {
 		if err := nl.managerClient.ReportLogs(logsToReport); err != nil {
-			fmt.Printf("Failed to report logs: %v\n", err)
+			nl.log.Warn("failed to report logs", "module", "Logger", "error", err)
 			// 失败时放回缓冲区
 			nl.mu.Lock()
 			nl.logBuffer = append(logsToSend, nl.logBuffer...)

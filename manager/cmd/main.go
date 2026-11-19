@@ -7,6 +7,7 @@ import (
 	"aldux-proxy/manager/internal/repository"
 	"aldux-proxy/manager/internal/service"
 	"aldux-proxy/pkg/config"
+	"aldux-proxy/pkg/console"
 	"aldux-proxy/pkg/utils"
 	"crypto/rsa"
 	"crypto/x509"
@@ -25,6 +26,19 @@ import (
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+)
+
+// 各子模块的日志器，统一输出为“时间戳 + 高亮级别标签 + 模块标签 + 消息”。
+var (
+	logManager   = console.New("Manager")
+	logConfig    = console.New("Config")
+	logDatabase  = console.New("Database")
+	logCSRF      = console.New("CSRF")
+	logRetention = console.New("LogRetention")
+	logJWT       = console.New("JWT")
+	logSMTP      = console.New("SMTP")
+	logGRPC      = console.New("gRPC")
+	logHTTP      = console.New("HTTP")
 )
 
 // defaultAllowedOrigins 是允许「携带凭据」跨域访问的 Origin 白名单。
@@ -138,13 +152,14 @@ func csrfProtect(allowed map[string]bool, next http.Handler) http.Handler {
 		}
 
 		if enforce {
-			fmt.Printf("[CSRF] blocking cross-origin %s %s from Origin %q\n", r.Method, r.URL.Path, origin)
+			logCSRF.Warn("blocking cross-origin request",
+				"method", r.Method, "path", r.URL.Path, "origin", origin)
 			http.Error(w, "Cross-origin request blocked (CSRF protection)", http.StatusForbidden)
 			return
 		}
 
-		fmt.Printf("[CSRF] WARNING: cross-origin %s %s from Origin %q (set %s=1 to enforce)\n",
-			r.Method, r.URL.Path, origin, csrfEnforceEnv)
+		logCSRF.Warn("cross-origin request",
+			"method", r.Method, "path", r.URL.Path, "origin", origin, "enforce_env", csrfEnforceEnv)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -205,14 +220,14 @@ func startLogRetentionCleanup(repos repositories, auditSvc *service.AuditService
 			errorCutoff := time.Now().AddDate(0, 0, -90)
 			loginCutoff := time.Now().AddDate(0, 0, -90)
 			if n, err := repos.errorLog.CleanupOld(errorCutoff); err == nil {
-				fmt.Printf("[log-retention] error_logs cleaned: %d rows\n", n)
+				logRetention.Info("error_logs cleaned", "rows", n)
 			}
 			if n, err := repos.loginLog.CleanupOld(loginCutoff); err == nil {
-				fmt.Printf("[log-retention] login_logs cleaned: %d rows\n", n)
+				logRetention.Info("login_logs cleaned", "rows", n)
 			}
 			if auditSvc != nil {
 				if err := auditSvc.CleanupOldLogs(180); err == nil {
-					fmt.Println("[log-retention] audit_logs cleaned")
+					logRetention.Info("audit_logs cleaned")
 				}
 			}
 		}
@@ -221,7 +236,7 @@ func startLogRetentionCleanup(repos repositories, auditSvc *service.AuditService
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Printf("Manager server failed: %v\n", err)
+		logManager.Error("manager server failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -258,7 +273,7 @@ func loadConfig() (*config.ManagerConfig, string, error) {
 	flag.Parse()
 
 	if *configPath == "" {
-		fmt.Println("Using default configuration with environment variable overrides")
+		logConfig.Info("using default configuration with environment variable overrides")
 		return config.NewDefaultManagerConfig(), "", nil
 	}
 
@@ -266,7 +281,7 @@ func loadConfig() (*config.ManagerConfig, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to load config: %w", err)
 	}
-	fmt.Printf("Loaded config from %s\n", *configPath)
+	logConfig.Info("loaded config", "path", *configPath)
 	return cfg, *configPath, nil
 }
 
@@ -311,11 +326,11 @@ func openDatabase(cfg *config.ManagerConfig) (*gorm.DB, error) {
 		sqlDB.SetConnMaxLifetime(dbPoolConnMaxLifetime)
 		sqlDB.SetConnMaxIdleTime(dbPoolConnMaxIdleTime)
 	} else {
-		fmt.Printf("WARNING: failed to get underlying sql.DB for pool config: %v\n", err)
+		logDatabase.Warn("failed to get underlying sql.DB for pool config", "error", err)
 	}
 
 	if err := db.AutoMigrate(modelsToMigrate...); err != nil {
-		fmt.Printf("WARNING: database auto-migration failed: %v\n", err)
+		logDatabase.Warn("database auto-migration failed", "error", err)
 	}
 
 	return db, nil
@@ -357,11 +372,9 @@ func resolveJWTSecret(cfg *config.ManagerConfig) string {
 		return cfg.JWT.Secret
 	}
 
-	fmt.Println("========================================================================")
-	fmt.Println("WARNING: JWT_SECRET environment variable not set!")
-	fmt.Println("Using insecure default key - this is ONLY acceptable for development!")
-	fmt.Println("Please set JWT_SECRET to a secure random string (at least 32 characters).")
-	fmt.Println("========================================================================")
+	logJWT.Warn("JWT_SECRET environment variable not set")
+	logJWT.Warn("using insecure default key, only acceptable for development")
+	logJWT.Warn("please set JWT_SECRET to a secure random string (at least 32 characters)")
 	return insecureDevJWTSecret
 }
 
@@ -423,9 +436,10 @@ func buildApp(cfg *config.ManagerConfig, cfgPath string, db *gorm.DB) (*app, err
 			return nil, fmt.Errorf("failed to load JWT RSA private key: %w", err)
 		}
 		authService.SetRSAPrivateKey(key)
-		fmt.Printf("JWT signing method: RS256 (key file: %s)\n", cfg.JWT.RSAPrivateKeyFile)
+		logJWT.Info("signing method", "algorithm", "RS256", "key_file", cfg.JWT.RSAPrivateKeyFile)
 	} else {
-		fmt.Println("JWT signing method: HS256 (set jwt.rsa_private_key_file / JWT_RSA_PRIVATE_KEY_FILE to switch to RS256)")
+		logJWT.Info("signing method", "algorithm", "HS256",
+			"hint", "set jwt.rsa_private_key_file / JWT_RSA_PRIVATE_KEY_FILE to switch to RS256")
 	}
 
 	// 启动会话清理任务
@@ -466,9 +480,9 @@ func buildApp(cfg *config.ManagerConfig, cfgPath string, db *gorm.DB) (*app, err
 		})
 		expiryNotifier := service.NewExpiryNotifier(notifier, repos.user, cfg.SMTP.ExpiryReminderDays)
 		expiryNotifier.Start()
-		fmt.Printf("Expiry email notifier started (daily 02:00, reminder %d days)\n", cfg.SMTP.ExpiryReminderDays)
+		logSMTP.Info("expiry email notifier started", "daily_at", "02:00", "reminder_days", cfg.SMTP.ExpiryReminderDays)
 	} else {
-		fmt.Println("SMTP not configured, expiry email notifier disabled")
+		logSMTP.Warn("smtp not configured, expiry email notifier disabled")
 	}
 
 	return &app{
@@ -534,14 +548,14 @@ func startGRPCServer(cfg *config.ManagerConfig, server *grpc.NodeGRPCServer) {
 			err = server.Start(addr)
 		}
 		if err != nil {
-			fmt.Printf("gRPC server error: %v\n", err)
+			logGRPC.Error("server error", "error", err)
 		}
 	}()
 
 	if tlsEnabled {
-		fmt.Printf("gRPC server (TLS enabled) started on %s\n", addr)
+		logGRPC.Info("server started", "address", addr, "tls", true)
 	} else {
-		fmt.Printf("gRPC server (plaintext) started on %s\n", addr)
+		logGRPC.Info("server started", "address", addr, "tls", false)
 	}
 }
 
@@ -563,7 +577,7 @@ func startHTTPServer(cfg *config.ManagerConfig, apiHandler *api.APIHandler) {
 	}
 
 	addr := cfg.Server.HTTPAddr
-	fmt.Printf("Manager Server starting on %s...\n", addr)
+	logHTTP.Info("manager server starting", "address", addr)
 
 	allowed := corsAllowedOrigins()
 	handler := corsMiddleware(allowed, csrfProtect(allowed, rootMux))
@@ -571,22 +585,22 @@ func startHTTPServer(cfg *config.ManagerConfig, apiHandler *api.APIHandler) {
 		// 中间件顺序：CORS（下发跨域头）→ CSRF（变更类请求来源校验）→ 业务路由
 		if cfg.Server.HTTPSCertFile != "" && cfg.Server.HTTPSKeyFile != "" {
 			// 配置了证书，用 HTTPS
-			fmt.Printf("HTTPS enabled, using cert: %s\n", cfg.Server.HTTPSCertFile)
+			logHTTP.Info("https enabled", "cert", cfg.Server.HTTPSCertFile)
 			if err := http.ListenAndServeTLS(addr, cfg.Server.HTTPSCertFile, cfg.Server.HTTPSKeyFile, handler); err != nil {
-				fmt.Printf("HTTPS server error: %v\n", err)
+				logHTTP.Error("https server error", "error", err)
 			}
 		} else {
 			// 没有配置证书，用明文 HTTP
 			if err := http.ListenAndServe(addr, handler); err != nil {
-				fmt.Printf("HTTP server error: %v\n", err)
+				logHTTP.Error("http server error", "error", err)
 			}
 		}
 	}()
 
 	if cfg.Server.HTTPSCertFile != "" && cfg.Server.HTTPSKeyFile != "" {
-		fmt.Printf("HTTPS API server started on %s\n", addr)
+		logHTTP.Info("https api server started", "address", addr)
 	} else {
-		fmt.Printf("HTTP API server started on %s\n", addr)
+		logHTTP.Info("http api server started", "address", addr)
 	}
 }
 
@@ -596,5 +610,5 @@ func waitForShutdown() {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	<-sigChan
 
-	fmt.Println("Shutting down...")
+	logManager.Info("shutting down")
 }

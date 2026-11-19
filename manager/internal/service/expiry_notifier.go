@@ -2,12 +2,15 @@ package service
 
 import (
 	"fmt"
-	"log"
 	"math"
 	"time"
 
 	"aldux-proxy/manager/internal/repository"
+	"aldux-proxy/pkg/console"
 )
+
+// logExpiry 是到期提醒通知器的日志器。
+var logExpiry = console.New("ExpiryNotifier")
 
 // mailSender 邮件发送能力抽象（*utils.EmailNotifier 实现），便于测试注入。
 type mailSender interface {
@@ -43,7 +46,7 @@ func NewExpiryNotifier(notifier mailSender, userRepo repository.UserRepositoryIn
 func (n *ExpiryNotifier) Start() {
 	go func() {
 		if err := n.CheckAndNotify(); err != nil {
-			log.Printf("[expiry-notifier] initial check failed: %v", err)
+			logExpiry.Warn("initial check failed", "error", err)
 		}
 
 		for {
@@ -54,7 +57,7 @@ func (n *ExpiryNotifier) Start() {
 			}
 			time.Sleep(time.Until(next))
 			if err := n.CheckAndNotify(); err != nil {
-				log.Printf("[expiry-notifier] check failed: %v", err)
+				logExpiry.Warn("check failed", "error", err)
 			}
 		}
 	}()
@@ -83,7 +86,7 @@ func (n *ExpiryNotifier) CheckAndNotify() error {
 			u.Username, u.ExpiresAt.Format("2006-01-02"), daysLeft,
 		)
 		if err := n.notifier.SendEmail([]string{u.Email}, subject, body, false); err != nil {
-			log.Printf("[expiry-notifier] send email to %s failed: %v", u.Email, err)
+			logExpiry.Warn("send email failed", "email", u.Email, "error", err)
 		}
 	}
 	return nil

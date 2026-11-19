@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+
+	"aldux-proxy/pkg/console"
 )
+
+// socksLog 是 SOCKS5 协议层的调试日志器。
+var socksLog = console.New("Proxy")
 
 const (
 	Version             = 5
@@ -49,7 +54,7 @@ func ReadRequest(conn net.Conn) (*Request, error) {
 		return nil, err
 	}
 
-	fmt.Printf("[Proxy] ReadRequest: header bytes: %v (read: %d bytes)\n", header[:n], n)
+	socksLog.Debug("ReadRequest", "header", header[:n], "read", n)
 
 	if header[0] != Version {
 		return nil, fmt.Errorf("unsupported socks version: %d", header[0])
