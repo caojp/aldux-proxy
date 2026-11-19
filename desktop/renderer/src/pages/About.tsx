@@ -300,7 +300,8 @@ export default function About() {
 
             <div className="space-y-3">
               {[
-                { Icon: Github, title: 'Gitee', desc: 'gitee.com/caojp/aldux-proxy', href: 'https://gitee.com/caojp/aldux-proxy' },
+                // 下方三项为占位示例，部署到你自己的项目时请替换为真实仓库 / 官网 / 联系方式。
+                { Icon: Github, title: '代码仓库', desc: 'github.com/your-org/aldux-proxy', href: 'https://github.com/your-org/aldux-proxy' },
                 { Icon: Globe, title: '官方网站', desc: 'www.aldux-proxy.com', href: 'https://aldux-proxy.com' },
                 { Icon: Mail, title: '技术支持', desc: 'support@aldux-proxy.com', href: 'mailto:support@aldux-proxy.com' },
               ].map(({ Icon, title, desc, href }) => (

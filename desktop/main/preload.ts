@@ -60,6 +60,17 @@ export interface AppEventPayload {
   kind?: 'network' | 'client';
 }
 
+/** 关闭窗口确认弹窗：主进程推送的请求载荷 */
+export interface CloseConfirmRequestPayload {
+  /** 当前已连接的节点名（可能为空字符串） */
+  serverName: string;
+  /** 是否显示"保持连接并最小化"按钮（closeToTray 开启时为 true） */
+  canMinimize: boolean;
+}
+
+/** 用户在关闭确认弹窗中的选择 */
+export type CloseConfirmChoice = 'quit' | 'minimize' | 'cancel';
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getPlatform: () => ipcRenderer.invoke('get-platform') as Promise<string>,
@@ -71,6 +82,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   minimizeWindow: () => ipcRenderer.invoke('minimize-window'),
   maximizeWindow: () => ipcRenderer.invoke('maximize-window'),
   closeWindow: () => ipcRenderer.invoke('close-window'),
+  // ---- 关闭窗口确认弹窗（自定义 Modal，替代原生 dialog.showMessageBox）----
+  closeConfirmResponse: (choice: CloseConfirmChoice | null) =>
+    ipcRenderer.invoke('close-confirm:response', choice),
+  onCloseConfirmRequest: (callback: (payload: CloseConfirmRequestPayload) => void): (() => void) => {
+    const listener = (_event: unknown, payload: CloseConfirmRequestPayload) => callback(payload);
+    ipcRenderer.on('close-confirm:request', listener);
+    return () => ipcRenderer.removeListener('close-confirm:request', listener);
+  },
+  /** 主进程等待确认超时（或主进程已自行处理）时通知渲染层关闭弹窗 */
+  onCloseConfirmCancel: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('close-confirm:cancel', listener);
+    return () => ipcRenderer.removeListener('close-confirm:cancel', listener);
+  },
   updateConnectionStatus: (
     connected: boolean,
     serverName: string,
@@ -137,6 +162,9 @@ declare global {
       minimizeWindow: () => Promise<void>;
       maximizeWindow: () => Promise<void>;
       closeWindow: () => Promise<void>;
+      closeConfirmResponse: (choice: CloseConfirmChoice | null) => Promise<void>;
+      onCloseConfirmRequest: (callback: (payload: CloseConfirmRequestPayload) => void) => () => void;
+      onCloseConfirmCancel: (callback: () => void) => () => void;
       updateConnectionStatus: (
         connected: boolean,
         serverName: string,

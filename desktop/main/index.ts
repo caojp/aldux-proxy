@@ -54,6 +54,38 @@ let backendWatchdog: ReturnType<typeof setInterval> | null = null;
 let closeConfirmOpen: boolean = false;
 // 退出清理是否正在进行（防止 before-quit 重入）
 let quitCleanupRunning: boolean = false;
+// 关闭确认弹窗的 Promise resolver：等待渲染层回传用户选择
+// 替代原 dialog.showMessageBox 的原生系统弹窗，改用 React 渲染层自定义 Modal
+type CloseConfirmChoice = 'quit' | 'minimize' | 'cancel';
+let closeConfirmResolver: ((choice: CloseConfirmChoice | null) => void) | null = null;
+
+/**
+ * 请求渲染层弹出"关闭确认"自定义弹窗，并等待用户选择。
+ * 5 秒超时兜底：渲染层未就绪 / IPC 通道异常时直接按"取消"处理，避免主进程卡死。
+ */
+function requestCloseConfirm(payload: { serverName: string; canMinimize: boolean }): Promise<CloseConfirmChoice | null> {
+  return new Promise((resolve) => {
+    closeConfirmResolver = resolve;
+    const timer = setTimeout(() => {
+      if (closeConfirmResolver === resolve) {
+        closeConfirmResolver = null;
+        console.warn('[CloseConfirm] renderer timeout, treat as cancel');
+        resolve(null);
+        // 通知渲染层关掉仍在显示的弹窗：否则弹窗留在界面上，
+        // 但此时 resolver 已置空，用户点任何按钮都不会有反应。
+        try {
+          mainWindow?.webContents.send('close-confirm:cancel');
+        } catch (e) {
+          console.warn('[CloseConfirm] failed to notify renderer of timeout:', e);
+        }
+      }
+    }, 5000);
+    // timer 无需 clear：resolve 后 closeConfirmResolver 已置空，超时回调会直接 return
+    mainWindow?.webContents.send('close-confirm:request', payload);
+    // 标记 timer 避免未使用告警
+    void timer;
+  });
+}
 
 /** 向渲染层推送应用级事件（电源、隧道断开、代理清理、托盘快捷操作） */
 function sendAppEvent(payload: {
@@ -151,33 +183,20 @@ function createWindow() {
     closeConfirmOpen = true;
 
     try {
-      const { response } = await dialog.showMessageBox(mainWindow!, {
-        type: 'warning',
-        buttons: hideInsteadOfQuit
-          ? ['断开并退出', '保持连接并最小化', '取消']
-          : ['断开并退出', '取消'],
-        defaultId: 0,
-        cancelId: hideInsteadOfQuit ? 2 : 1,
-        noLink: true,
-        title: 'Aldux Proxy',
-        message: '代理仍在连接中',
-        detail:
-          `当前已连接到${currentServerName ? `「${currentServerName}」` : '节点'}。\n\n` +
-          (hideInsteadOfQuit
-            ? '断开并退出 —— 先关闭代理连接与系统代理，然后退出程序\n' +
-              '保持连接并最小化 —— 程序缩到托盘继续运行，代理保持连接\n' +
-              '取消 —— 返回界面'
-            : '断开并退出 —— 先关闭代理连接与系统代理，然后退出程序\n' +
-              '取消 —— 返回界面'),
+      // 改用渲染层自定义弹窗（React Modal），替代原生 dialog.showMessageBox，
+      // 让关闭确认框与应用整体 UI 风格统一（亮/暗主题、品牌色、圆角卡片）。
+      const choice = await requestCloseConfirm({
+        serverName: currentServerName,
+        canMinimize: hideInsteadOfQuit,
       });
 
-      if (response === 0) {
+      if (choice === 'quit') {
         (app as any).isQuiting = true;
         app.quit();
-      } else if (hideInsteadOfQuit && response === 1) {
+      } else if (choice === 'minimize') {
         mainWindow?.hide();
       }
-      // 取消：什么都不做
+      // 'cancel' 或 null（超时）：什么都不做，窗口保持打开
     } catch (e) {
       console.warn('[Close] confirm dialog failed:', e);
       if (hideInsteadOfQuit) mainWindow?.hide();
@@ -350,7 +369,12 @@ app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;[::1]');
 
 if (isDev) {
   // 仅开发模式需要的宽松安全设置（不影响证书问题）
-  app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', 'https://www.aldus.cn');
+  // ALDUX_INSECURE_ORIGINS: 逗号分隔的 origin 列表，开发时访问自签证书服务器用
+  //   例：set ALDUX_INSECURE_ORIGINS=https://your-server.example.com
+  const insecureOrigins = process.env.ALDUX_INSECURE_ORIGINS?.trim();
+  if (insecureOrigins) {
+    app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', insecureOrigins);
+  }
   app.commandLine.appendSwitch('disable-web-security');
 }
 
@@ -365,27 +389,44 @@ async function handleSystemSuspend() {
   resumeReconnectPending = wasConnected;
   if (wasConnected && currentServerName) lastConnectedServerName = currentServerName;
 
-  // 复用统一的断开流程：杀代理客户端 → 关系统代理 → 同步状态与托盘
-  await gracefulDisconnect(3000);
+  // 不在睡眠时主动 kill 隧道 / 关系统代理。
+  // 历史上这里会调 gracefulDisconnect()，把代理客户端进程杀掉 + 系统代理清掉，
+  // 用户期望"除了手动点断开，任何外部干扰（睡眠/唤醒/网络切换/锁屏）都不该主动断开"——
+  // 隧道在睡眠期间被系统挂起，唤醒后 Go 后端的健康探测会自然发现隧道失效并自动重连。
+  // 主动 kill 反而会留下"已睡眠→强制断开→唤醒后网络还没起来就自动重连→失败"的坏体验。
+  //
+  // 如果唤醒后 Go 后端的健康探测确实判定隧道死了，主进程 watchdog 也会自然发现。
+  // 不在这里重复做决定。
 
-  // 通知渲染层同步 UI
+  // 通知渲染层：记录了"睡眠前在连接"，唤醒后如果隧道死了就尝试恢复
   sendAppEvent({
     type: 'power-suspend',
     wasConnected,
     serverName: lastConnectedServerName,
-    message: '系统即将睡眠，已关闭代理',
+    message: '系统即将睡眠',
   });
 }
 
 async function handleSystemResume() {
   console.log(`[Power] resume detected (reconnectPending=${resumeReconnectPending})`);
 
-  // 唤醒后第一件事：确认系统代理没有指向已失效的本地端口
-  if (!isConnected) {
+  // 唤醒后先确认后端真实连接状态：
+  // 连接仍然存活时，系统代理是"正在使用"而不是"残留"，不能清理。
+  const liveStatus = await callLocalBackend('/api/status', 'GET', 3000);
+  const liveConnected = liveStatus?.connected === true;
+  if (liveConnected) {
+    if (!isConnected) {
+      isConnected = true;
+      if (typeof liveStatus?.serverName === 'string' && liveStatus.serverName) {
+        currentServerName = liveStatus.serverName;
+      }
+      updateTrayMenu();
+    }
+  } else if (!isConnected) {
     await cleanupSystemProxy();
   }
 
-  const shouldReconnect = resumeReconnectPending;
+  const shouldReconnect = resumeReconnectPending && !liveConnected;
   resumeReconnectPending = false;
 
   // 由渲染层根据「睡眠唤醒后自动重连」开关决定是否重连
@@ -436,6 +477,7 @@ function startBackendWatchdog() {
 
       consecutiveDown = 0;
       const backendConnected = status.connected === true;
+      const backendReconnecting = status.reconnecting === true;
       const backendServer = typeof status.serverName === 'string' ? status.serverName : '';
 
       if (!backendConnected && isConnected) {
@@ -446,10 +488,9 @@ function startBackendWatchdog() {
         updateTrayMenu();
 
         const kind = typeof status.kind === 'string' ? status.kind : '';
-        const reconnecting = status.reconnecting === true;
 
         // 后端正在自动重连：只同步托盘状态，不弹断开通知（避免"断开+重连中"双弹窗打扰）
-        if (reconnecting) {
+        if (backendReconnecting) {
           console.log('[Watchdog] backend is auto-reconnecting, skip disconnect notification');
           return;
         }
@@ -476,16 +517,34 @@ function startBackendWatchdog() {
       }
 
       // 脏代理检查频率降低（每 4 个周期 ≈ 60 秒），避免频繁调用系统命令
-      if (!isConnected && tick % 4 === 0) {
+      if (tick % 4 === 0) {
         const residual = await detectResidualLocalProxy();
-        if (residual.found) {
-          console.log('[Watchdog] residual local proxy while disconnected, cleaning:', residual.detail);
-          await cleanupSystemProxy();
-          sendAppEvent({
-            type: 'proxy-cleaned',
-            message: '检测到残留的系统代理，已自动关闭以恢复上网',
-          });
+        if (!residual.found) return;
+
+        // 关键：以本轮巡检刚拿到的「后端真实连接状态」为准，而不是可能滞后的 isConnected。
+        // 连接仍然存活时，系统代理指向本机是正常状态，绝不能被当成"残留"清掉，
+        // 否则会把一条正在工作的隧道掐断（表现为偶发/频繁掉线）。
+        // 后端正在自动重连时同样不能清：此刻 connected=false 只是暂时的，
+        // 清掉后重连成功也不会有人再把系统代理打开。
+        if (backendConnected || backendReconnecting) {
+          if (backendConnected && !isConnected) {
+            // 主进程状态滞后（窗口重建、渲染层未同步等）：自动恢复为已连接，保持系统代理。
+            isConnected = true;
+            if (backendServer) currentServerName = backendServer;
+            updateTrayMenu();
+            console.log('[Watchdog] residual proxy belongs to an active connection, keep it:', residual.detail);
+          } else if (backendReconnecting) {
+            console.log('[Watchdog] backend is auto-reconnecting, keep system proxy:', residual.detail);
+          }
+          return;
         }
+
+        console.log('[Watchdog] residual local proxy while disconnected, cleaning:', residual.detail);
+        await cleanupSystemProxy();
+        sendAppEvent({
+          type: 'proxy-cleaned',
+          message: '检测到残留的系统代理，已自动关闭以恢复上网',
+        });
       }
     } catch (e) {
       console.warn('[Watchdog] tick failed:', e);
@@ -510,9 +569,13 @@ app.whenReady().then(async () => {
       handleSystemResume().catch((e) => console.warn('[Power] resume handler failed:', e));
     });
     powerMonitor.on('lock-screen', () => {
-      if (!isConnected) {
-        cleanupSystemProxy().catch((e) => console.warn('[Power] lock-screen cleanup failed:', e));
-      }
+      // 先看后端真实状态：仍连接时系统代理是正常使用的，不能当作残留清掉。
+      void (async () => {
+        const status = await callLocalBackend('/api/status', 'GET', 3000);
+        if (status?.connected !== true) {
+          await cleanupSystemProxy();
+        }
+      })().catch((e) => console.warn('[Power] lock-screen cleanup failed:', e));
     });
     console.log('[Power] powerMonitor registered on', os.platform());
   } catch (e) {
@@ -680,6 +743,15 @@ ipcMain.handle('maximize-window', () => {
 
 ipcMain.handle('close-window', () => {
   mainWindow?.close();
+});
+
+// 渲染层自定义关闭确认弹窗回传用户选择（替代原 dialog.showMessageBox）
+ipcMain.handle('close-confirm:response', (_event, choice: CloseConfirmChoice | null) => {
+  if (closeConfirmResolver) {
+    const resolve = closeConfirmResolver;
+    closeConfirmResolver = null;
+    resolve(choice);
+  }
 });
 
 ipcMain.handle('set-close-to-tray', (_event, enabled: boolean) => {

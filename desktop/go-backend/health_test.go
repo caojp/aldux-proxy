@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"os/exec"
@@ -38,9 +38,9 @@ func TestHealthProbeTarget(t *testing.T) {
 		want       string
 	}{
 		{"", ""},
-		{"https://www.aldus.cn:8443", "https://www.aldus.cn:8443/api/health"},
-		{"https://www.aldus.cn:8443/", "https://www.aldus.cn:8443/api/health"},
-		{"https://www.aldus.cn:8443///", "https://www.aldus.cn:8443/api/health"},
+		{"https://node.example.com:8443", "https://node.example.com:8443/api/health"},
+		{"https://node.example.com:8443/", "https://node.example.com:8443/api/health"},
+		{"https://node.example.com:8443///", "https://node.example.com:8443/api/health"},
 	}
 
 	for _, tc := range cases {
@@ -227,12 +227,13 @@ func startIdleProcess(t *testing.T) *exec.Cmd {
 }
 
 // ============================================================================
-// 服务器通信探测：每个巡检周期（5s）都执行，连续 2 次失败判定断开
+// 服务器通信探测：按 healthProbeEveryNTicks 间隔执行，
+// 连续 healthProbeFailureThreshold 次失败才判定断开
 // ============================================================================
 
-// 回归：探测周期 healthProbeEveryNTicks=1，每个 tick 都探测服务器；
-// 探测目标不可达（直连 127.0.0.1:1 被拒）时连续 2 次失败即断开，
-// 且直连服务器失败 → 归类为网络问题，不触发自动重连。
+// 回归：探测目标不可达（直连 127.0.0.1:1 被拒）时，
+// 必须在连续 healthProbeFailureThreshold 次探测失败后才断开；
+// 且直连服务器失败 → 归类为网络问题，进入等待网络恢复而不是立即重连。
 func TestTickProbesServerAndMarksNetworkDisconnect(t *testing.T) {
 	globals := saveConnGlobals()
 	defer globals.restore()
@@ -255,17 +256,19 @@ func TestTickProbesServerAndMarksNetworkDisconnect(t *testing.T) {
 	clientMutex.Unlock()
 
 	state := &healthState{}
-	state.tick()
-	if !isConnectedNow() {
-		t.Fatal("a single failed probe tick must not flip the connection to disconnected")
-	}
-	if state.probeFailures != 1 {
-		t.Errorf("probeFailures = %d after one tick, want 1 (probe must run every tick)", state.probeFailures)
+
+	// 探测间隔是 healthProbeEveryNTicks，达到阈值需要 阈值 × 间隔 个巡检周期。
+	ticksToFail := healthProbeFailureThreshold * healthProbeEveryNTicks
+	for i := 0; i < ticksToFail-1; i++ {
+		state.tick()
+		if !isConnectedNow() {
+			t.Fatalf("disconnected too early at tick %d, want to tolerate transient probe failures", i+1)
+		}
 	}
 
 	state.tick()
 	if isConnectedNow() {
-		t.Fatal("two consecutive probe failures must mark the connection as disconnected")
+		t.Fatalf("%d consecutive probe ticks must mark the connection as disconnected", ticksToFail)
 	}
 	clientMutex.Lock()
 	kind := lastDisconnectKind
@@ -275,7 +278,7 @@ func TestTickProbesServerAndMarksNetworkDisconnect(t *testing.T) {
 		t.Errorf("kind = %q, want %q (unreachable server → network issue)", kind, "network")
 	}
 	if reconnectingNow {
-		t.Error("network issue must not trigger auto-reconnect")
+		t.Error("network issue must not immediately set reconnecting before the network recovers")
 	}
 }
 

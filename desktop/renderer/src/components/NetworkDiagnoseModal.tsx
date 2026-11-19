@@ -48,7 +48,7 @@ const STATUS_META: Record<NetworkDiagnoseItem['status'], {
 };
 
 /** 兜底：主进程未返回 fixable 时，仍按 id 判断 */
-const FALLBACK_FIXABLE_IDS = new Set(['registry', 'system-proxy']);
+const FALLBACK_FIXABLE_IDS = new Set(['registry', 'system-proxy', 'local-proxy-port']);
 
 function isFixable(item: NetworkDiagnoseItem): boolean {
   const supported = typeof item.fixable === 'boolean' ? item.fixable : FALLBACK_FIXABLE_IDS.has(item.id);
@@ -61,6 +61,7 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
   const [running, setRunning] = useState(false);
   const [fixing, setFixing] = useState<Set<string>>(new Set());
   const [fixNotes, setFixNotes] = useState<string[]>([]);
+  const [fixOk, setFixOk] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const summary = useMemo(() => {
@@ -71,20 +72,34 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
   }, [result]);
 
   const hasWarningsOrErrors = summary.warning > 0 || summary.error > 0;
-  // 只有"确实支持自动修复"的项才让「一键修复」可用。
-  // 否则节点延迟偏高之类的提示会让按钮亮起，点了却什么也修不了。
+  // 可自动修复的项（单项「修复」按钮只看这个）。
   const fixableCount = useMemo(
     () => (result ? result.items.filter(isFixable).length : 0),
     [result]
   );
   const hasFixableIssues = fixableCount > 0;
+  const problemCount = summary.warning + summary.error;
   const anyBusy = running || fixing.size > 0;
 
   const runCheck = async () => {
-    if (!window.electronAPI?.runNetworkDiagnose) return;
+    if (!window.electronAPI?.runNetworkDiagnose) {
+      // 主进程未注册 IPC（常见于陈旧 dist / 未重新编译）时给出明确错误，
+      // 而不是静默返回导致「诊断按钮无反应、一键修复永远禁用」。
+      setResult({
+        checkedAt: new Date().toISOString(),
+        items: [{
+          id: 'fatal',
+          name: '执行诊断失败',
+          status: 'error',
+          message: '主进程未注册 run-network-diagnose，请重新编译/更新主进程后重启应用',
+        }],
+      });
+      return;
+    }
     setRunning(true);
     setResult(null);
     setFixNotes([]);
+    setFixOk(true);
     try {
       const r = await window.electronAPI.runNetworkDiagnose(request || {});
       setResult(r);
@@ -98,6 +113,7 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
           message: e?.message || String(e),
         }],
       });
+      setFixOk(false);
     } finally {
       setRunning(false);
     }
@@ -105,6 +121,7 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
 
   const doFix = async (targetId: string) => {
     if (!window.electronAPI?.fixNetworkIssue) {
+      setFixOk(false);
       setFixNotes(['修复功能不可用：主进程未暴露 fixNetworkIssue，请重新编译主进程后重启应用']);
       return;
     }
@@ -122,13 +139,20 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
         for (const it of r.result.items) byId.set(it.id, it);
         return { checkedAt: r.result.checkedAt, items: Array.from(byId.values()) };
       });
+      const fixedItems = Array.isArray(r.fixed) ? r.fixed : [];
+      setFixOk(fixedItems.length > 0);
       setFixNotes((prev) => {
         const next = [...prev];
-        if (r.fixed && r.fixed.length > 0) next.push(`已修复项目: ${r.fixed.join(', ')}`);
+        if (fixedItems.length > 0) next.push(`已修复项目: ${fixedItems.join(', ')}`);
         if (r.notes && r.notes.length > 0) next.push(...r.notes);
+        if (targetId === '*' && !hasFixableIssues && problemCount > 0) {
+          next.push(`当前 ${problemCount} 个异常项不支持自动修复，请按各项说明人工排查`);
+        }
+        if (next.length === 0) next.push('未检测到需要修改的系统代理配置，已重新检测');
         return next;
       });
     } catch (e: any) {
+      setFixOk(false);
       setFixNotes((prev) => [...prev, `修复失败: ${e?.message || String(e)}`]);
     } finally {
       setFixing((prev) => {
@@ -197,7 +221,7 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
           <div className="flex items-center gap-2">
             <button
               onClick={() => doFix('*')}
-              disabled={anyBusy || !result || !hasFixableIssues}
+              disabled={anyBusy || !result || !hasWarningsOrErrors}
               className="btn !px-3 !py-2 text-xs"
               style={{
                 background: 'rgb(var(--warn) / 0.14)',
@@ -207,7 +231,9 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
               title={
                 hasFixableIssues
                   ? `一键修复 ${fixableCount} 个可自动恢复的项目（系统代理残留等）`
-                  : '当前没有可自动修复的项目'
+                  : hasWarningsOrErrors
+                  ? `检测到 ${problemCount} 个异常项；将尝试恢复系统代理并重新检测`
+                  : '当前没有需要修复的项目'
               }
             >
               <Sparkles size={15} className={fixing.has('*') ? 'animate-spin' : ''} />
@@ -229,11 +255,18 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
 
         {/* Fix notes */}
         {fixNotes.length > 0 && (
-          <div className="px-6 py-3 border-b border-line-subtle" style={{ background: 'rgb(var(--ok) / 0.06)' }}>
+          <div
+            className="px-6 py-3 border-b border-line-subtle"
+            style={{ background: fixOk ? 'rgb(var(--ok) / 0.06)' : 'rgb(var(--warn) / 0.08)' }}
+          >
             <ul className="space-y-1">
               {fixNotes.map((n, i) => (
-                <li key={i} className="text-xs flex items-start gap-2" style={{ color: 'rgb(var(--ok))' }}>
-                  <CheckCircle2 size={13} className="mt-0.5 shrink-0" />
+                <li
+                  key={i}
+                  className="text-xs flex items-start gap-2"
+                  style={{ color: fixOk ? 'rgb(var(--ok))' : 'rgb(var(--warn))' }}
+                >
+                  {fixOk ? <CheckCircle2 size={13} className="mt-0.5 shrink-0" /> : <AlertTriangle size={13} className="mt-0.5 shrink-0" />}
                   <span>{n}</span>
                 </li>
               ))}
@@ -333,9 +366,9 @@ export default function NetworkDiagnoseModal({ open, onClose, request }: Network
         <div className="px-6 py-3 border-t border-line-subtle flex items-center justify-between gap-4">
           <p className="text-xs text-fg-tertiary">
             {hasFixableIssues
-              ? '提示：检测到可自动修复的系统代理残留，点击「一键修复」或单项「修复」即可恢复；修复后会自动重新检测。'
+              ? `提示：检测到 ${fixableCount} 个可自动修复的问题（系统代理残留等），点击「一键修复」或单项「修复」即可恢复；修复后会自动重新检测。`
               : hasWarningsOrErrors
-              ? '提示：当前警告项无法自动修复（多为网络质量或远端服务状态），请根据各项说明排查。'
+              ? `提示：检测到 ${problemCount} 个异常项，均不支持自动修复（多为网络质量或远端服务状态）。点击「一键修复」会重新检测，具体请按各项说明排查。`
               : '提示：各项检测均正常，无需修复。'}
           </p>
           <button onClick={onClose} className="btn btn-ghost !px-4 !py-2 text-sm shrink-0">

@@ -49,13 +49,18 @@ const (
 
 	// trafficFetchTimeout 是拉取 manager profile 的超时。
 	trafficFetchTimeout = 5 * time.Second
-
-	// defaultManagerURL 是未显式提供 ManagerApiUrl 时的兜底地址。
-	defaultManagerURL = "https://www.aldus.cn:8443"
 )
 
 var (
-	clientCmd   *exec.Cmd
+	// defaultManagerURL 是未显式提供 ManagerApiUrl 时的兜底地址。
+	// 运行时从环境变量 ALDUX_MANAGER_URL 读取，生产部署通过它覆盖，
+	// 避免把个人服务器地址硬编码进仓库。
+	defaultManagerURL = os.Getenv("ALDUX_MANAGER_URL")
+
+	clientCmd *exec.Cmd
+	// currentProc 与 clientCmd 同步维护，额外持有退出诊断信息
+	// （退出码、最后一行输出、是否被本地主动终止），供掉线原因排查。
+	currentProc *clientProcess
 	clientMutex sync.Mutex
 
 	logBuffer []string
@@ -152,6 +157,7 @@ func handleShutdown() {
 	clientMutex.Lock()
 	cmd := clientCmd
 	clientCmd = nil
+	currentProc = nil
 	isConnected = false
 	clientMutex.Unlock()
 
@@ -244,6 +250,24 @@ func trafficPayload() string {
 	clientMutex.Unlock()
 
 	return fmt.Sprintf(`event: traffic\ndata: {"trafficTotal":%d,"trafficUsed":%d}\n\n`, total, used)
+}
+
+// logsPayload 生成一份完整日志快照（SSE 订阅时的初始帧）。
+//
+// SSE 连接断开期间（例如掉线/切换网络时）addLog 推送的日志不会补发，
+// 只靠一次性的 /api/logs 拉取会让"掉线那一刻的原因"永久丢失。
+// 因此每次（重）连上都先发一份快照，前端整体替换本地日志即可补齐。
+func logsPayload() string {
+	logMutex.Lock()
+	snapshot := make([]string, len(logBuffer))
+	copy(snapshot, logBuffer)
+	logMutex.Unlock()
+
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("event: logs\ndata: %s\n\n", data)
 }
 
 // startTrafficMonitor 在连接期间周期拉取用户流量快照，变化时通过 SSE 推送。

@@ -67,6 +67,13 @@ export interface ElectronAPI {
   minimizeWindow?: () => Promise<void>;
   maximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
+  // ---- 关闭窗口确认弹窗（自定义 Modal，替代原生 dialog）----
+  closeConfirmResponse?: (choice: 'quit' | 'minimize' | 'cancel' | null) => Promise<void>;
+  onCloseConfirmRequest?: (
+    callback: (payload: { serverName: string; canMinimize: boolean }) => void
+  ) => () => void;
+  /** 主进程等待确认超时后通知关闭弹窗（避免留下点击无效的弹窗） */
+  onCloseConfirmCancel?: (callback: () => void) => () => void;
   updateConnectionStatus?: (
     connected: boolean,
     serverName: string,

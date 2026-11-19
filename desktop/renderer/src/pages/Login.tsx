@@ -54,7 +54,7 @@ export default function Login() {
   const [username, setUsername] = useState(config.username || '');
   // 记住的密码以密文（safeStorage）落盘，启动后经解密填充，初始不显示密文
   const [password, setPassword] = useState('');
-  const [nodeApiUrl, setNodeApiUrl] = useState(config.nodeApiUrl || config.managerApiUrl || 'https://www.aldus.cn:8443');
+  const [nodeApiUrl, setNodeApiUrl] = useState(config.nodeApiUrl || config.managerApiUrl || '');
   const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
   const [autoLogin, setAutoLogin] = useState(config.autoLogin);
   const [showPassword, setShowPassword] = useState(false);
@@ -626,7 +626,7 @@ export default function Login() {
                         if (error) setError('');
                       }}
                       onBlur={() => setNodeApiUrl(normalizeServerUrl(nodeApiUrl))}
-                      placeholder="https://www.aldus.cn:8443"
+                      placeholder="https://your-server.example.com:8443"
                       className="input !pl-10 font-mono text-xs"
                       spellCheck={false}
                     />

@@ -43,13 +43,13 @@ type ConnectResponse struct {
 }
 
 type StatusResponse struct {
-	Connected   bool   `json:"connected"`
-	ServerName  string `json:"serverName"`
-	Reason      string `json:"reason,omitempty"`
+	Connected  bool   `json:"connected"`
+	ServerName string `json:"serverName"`
+	Reason     string `json:"reason,omitempty"`
 	// Kind 区分断开原因：network=网络问题 / client=客户端或隧道掉线 / 空=未断开或用户主动断开
-	Kind        string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
 	// Reconnecting 表示后端是否正在自动重连
-	Reconnecting bool  `json:"reconnecting"`
+	Reconnecting bool `json:"reconnecting"`
 }
 
 type LogResponse struct {
@@ -175,28 +175,36 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 
 	// 用户主动断开 → 立即取消可能正在进行的自动重连（即使下面 TryLock 失败也要生效，
 	// 否则自动重连协程返回后会把"自动重连失败"误写成断开原因）。
+	// 顺带在同一临界区取出进程句柄快照：currentProc/clientCmd 由 prepareAndLaunch 与
+	// reapOnExit 持锁改写，锁外读取会构成数据竞争。
 	clientMutex.Lock()
 	reconnecting = false
+	localProc := currentProc
+	localCmd := clientCmd
 	clientMutex.Unlock()
 
 	// 尝试非阻塞获取锁：如果 handleConnect 正持有它（进程启动阶段），
 	// 我们仍然要立刻杀掉进程——用户要的是"现在就断"，不是等连接跑完。
 	locked := clientMutex.TryLock()
 
-	// 先把命令指针取出来，这样可以在不持有锁的情况下 Kill + Wait，
+	// 用上面的快照在不持有锁的情况下 Kill + 等退出，
 	// 避免和 handleConnect 的 Wait 协程互相阻塞。
-	localCmd := clientCmd
 	if !locked && localCmd != nil {
 		addLog("WARN", "Disconnect called while connect is in progress, force-killing client process")
 	}
 
 	if localCmd != nil && localCmd.Process != nil {
 		addLog("INFO", "Disconnecting client...")
-		terminateProcess(localCmd, disconnectWaitTimeout)
+		if localProc != nil {
+			localProc.terminate("用户主动断开连接", disconnectWaitTimeout)
+		} else {
+			killProcess(localCmd)
+		}
 	}
 
 	if locked {
 		clientCmd = nil
+		currentProc = nil
 		isConnected = false
 		currentServer = ""
 		currentServerID = ""
@@ -241,6 +249,9 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, statusPayload())
 	// 再补一份当前流量快照（若已有缓存值），避免错过连接后的首次变化推送。
 	fmt.Fprint(w, trafficPayload())
+	// 最后补一份日志快照：SSE 断线重连期间推送的日志不会自动补发，
+	// 没有这一步就看不到"掉线那一刻"的断开原因。
+	fmt.Fprint(w, logsPayload())
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(sseHeartbeatInterval)

@@ -290,7 +290,7 @@ export async function runNetworkDiagnoseImpl(req: NetworkCheckRequest = {}): Pro
   }
 
   // 3. DNS resolution
-  const testDomains = (req.testDomains && req.testDomains.length > 0) ? req.testDomains : ['www.baidu.com', 'www.google.com', 'www.aldus.cn'];
+  const testDomains = (req.testDomains && req.testDomains.length > 0) ? req.testDomains : ['www.baidu.com', 'www.google.com'];
   for (const domain of testDomains) {
     const r = await resolveDNS(domain);
     all.push({

@@ -66,6 +66,18 @@ type clientProcess struct {
 	cmd    *exec.Cmd
 	stdout io.ReadCloser
 	stderr io.ReadCloser
+
+	// exited 由 reapOnExit 在 cmd.Wait() 返回后关闭。
+	// 全进程只有 reapOnExit 调用 Wait：其他需要"等进程退出"的路径只等这个 channel，
+	// 避免并发 Wait 让第二次调用立即报 "Wait was already called"，
+	// 导致旧进程端口还没释放就启动新进程（自动重连失败的根因之一）。
+	exited   chan struct{}
+	exitOnce sync.Once
+
+	// diagMu 保护退出诊断信息：最后一行输出 + 是否被本地主动终止。
+	diagMu     sync.Mutex
+	lastOutput string
+	killedBy   string
 }
 
 // connParams 是"上次成功连接"的完整参数，供健康巡检触发自动重连时复用。
@@ -113,7 +125,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	errMsg, timedOut := launchAndWait(req, token)
+	errMsg, timedOut := launchAndWait(req, token, false)
 	if timedOut {
 		addLog("ERROR", fmt.Sprintf("Connection timeout after %d seconds", int(connectTimeout.Seconds())))
 		writeConnectResult(w, false, "Connection timeout")
@@ -133,18 +145,34 @@ func handleConnect(w http.ResponseWriter, r *http.Request) {
 // 供手动连接（handleConnect）与自动重连（startAutoReconnect）共用。
 // 返回 errMsg 为空表示成功；timedOut 为 true 表示超过 connectTimeout 仍未判定。
 //
+// auto 为 true 表示本次调用来自自动重连：此时绝不能把 reconnecting 置 false，
+// 否则 startAutoReconnect 会把「自己的重连」误判成「用户已接管」而静默退出。
+//
 // 锁语义：预检 + 启动阶段持有 clientMutex（串行化并发 connect / 自动重连），
-// 之后释放锁等待 stdout 结果。用户手动接管时会在锁内终止正在重连的进程。
-func launchAndWait(req ConnectRequest, token string) (errMsg string, timedOut bool) {
+// 之后释放锁等待 stdout 结果。用户手动接管时先释放锁终止残留客户端进程，再重新取锁继续。
+func launchAndWait(req ConnectRequest, token string, auto bool) (errMsg string, timedOut bool) {
 	clientMutex.Lock()
 
-	// 用户手动接管：终止正在自动重连的客户端进程，避免端口被旧进程占用导致启动失败。
-	if reconnecting && clientCmd != nil && clientCmd.Process != nil {
-		reconnecting = false
-		stale := clientCmd
-		clientMutex.Unlock()
-		terminateProcess(stale, disconnectWaitTimeout)
-		clientMutex.Lock()
+	// 用户手动接管：终止仍在运行的客户端进程（含正在自动重连的进程），
+	// 避免端口被旧进程占用导致新连接失败，也避免旧进程被覆盖后失去跟踪变成孤儿。
+	//
+	// 这里刻意不用 reconnecting 作条件：handleConnect 在调用本函数之前已经执行过
+	// cancelAutoReconnect()，届时 reconnecting 已为 false，判断它会导致接管分支
+	// 永远不成立（旧客户端不会被终止）。
+	// 自动重连自身（auto=true）不能走这个分支。
+	if !auto && !isConnected {
+		stale := currentProc
+		staleCmd := clientCmd
+		if stale != nil || (staleCmd != nil && staleCmd.Process != nil) {
+			reconnecting = false
+			clientMutex.Unlock()
+			if stale != nil {
+				stale.terminate("用户手动接管连接", disconnectWaitTimeout)
+			} else {
+				killProcess(staleCmd)
+			}
+			clientMutex.Lock()
+		}
 	}
 
 	if isConnected {
@@ -178,7 +206,7 @@ func launchAndWait(req ConnectRequest, token string) (errMsg string, timedOut bo
 	if timedOut {
 		// 超时未判定：杀掉半启动的客户端，避免残留进程占用端口。
 		addLog("ERROR", fmt.Sprintf("Connection timeout after %d seconds", int(connectTimeout.Seconds())))
-		killProcess(proc.cmd)
+		proc.kill("连接判定超时")
 	}
 	return errMsg, timedOut
 }
@@ -211,6 +239,7 @@ func prepareAndLaunch(req ConnectRequest, token string) (*clientProcess, string)
 
 	addLog("INFO", fmt.Sprintf("Client process started successfully, PID: %d", proc.cmd.Process.Pid))
 	clientCmd = proc.cmd
+	currentProc = proc
 	return proc, ""
 }
 
@@ -305,7 +334,12 @@ func launchClient(clientPath, managerURL, token string, req ConnectRequest) (*cl
 		return nil, fmt.Sprintf("Failed to start client: %v", err)
 	}
 
-	return &clientProcess{cmd: cmd, stdout: stdout, stderr: stderr}, ""
+	return &clientProcess{
+		cmd:    cmd,
+		stdout: stdout,
+		stderr: stderr,
+		exited: make(chan struct{}),
+	}, ""
 }
 
 // watchStdout 启动 stdout/stderr 的读取协程，返回 stdout 读完后的关闭信号。
@@ -336,6 +370,7 @@ func (p *clientProcess) watchStderr() {
 		if line == "" {
 			continue
 		}
+		p.recordOutput(line)
 		level := classifyLogLevel(line)
 		if level == "INFO" {
 			level = "WARN"
@@ -346,6 +381,7 @@ func (p *clientProcess) watchStderr() {
 
 // handleStdoutLine 处理客户端 stdout 的一行。
 func (p *clientProcess) handleStdoutLine(line string, req ConnectRequest, result *connectResult) {
+	p.recordOutput(line)
 	addLog(classifyLogLevel(line), line)
 
 	// Token 刷新是长期运行的行为：连接判定结束之后仍必须继续处理。
@@ -365,7 +401,7 @@ func (p *clientProcess) handleStdoutLine(line string, req ConnectRequest, result
 	if isConnectFailureLine(line) {
 		result.settle(line)
 		addLog("WARN", "Killing proxy client due to connection failure: "+line)
-		killProcess(p.cmd)
+		p.kill("客户端报告连接失败: " + line)
 	}
 }
 
@@ -404,7 +440,7 @@ func (p *clientProcess) confirmPortsReady(line string, req ConnectRequest, resul
 		addLog("ERROR", fmt.Sprintf("Proxy ports not ready: SOCKS5=%v, HTTP=%v", socksReady, httpReady))
 		result.settle("Proxy ports failed to start listening")
 		addLog("WARN", "Killing proxy client due to ports-not-ready failure")
-		killProcess(p.cmd)
+		p.kill("代理端口未就绪")
 		return
 	}
 
@@ -423,29 +459,118 @@ func (p *clientProcess) confirmPortsReady(line string, req ConnectRequest, resul
 	broadcastStatus()
 }
 
-// reapOnExit 在子进程退出后清理连接状态。
+// recordOutput 记录客户端最后一行输出，用于退出时判断本地/远端原因。
+func (p *clientProcess) recordOutput(line string) {
+	p.diagMu.Lock()
+	p.lastOutput = line
+	p.diagMu.Unlock()
+}
+
+// kill 记录本地终止原因并发送 Kill 信号；不等待退出。
+func (p *clientProcess) kill(reason string) {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	p.diagMu.Lock()
+	if p.killedBy == "" {
+		p.killedBy = reason
+	}
+	p.diagMu.Unlock()
+	_ = p.cmd.Process.Kill()
+}
+
+// terminate 杀进程并等待 reapOnExit 观察到退出，最多 timeout。
+//
+// 全进程只有 reapOnExit 调用 cmd.Wait()，这里只等 exited channel。
+// 之前的实现会并发再调一次 cmd.Wait()，第二次会立即返回
+// "exec: Wait was already called"，导致旧进程端口还没释放就启动新进程，
+// 自动重连因此经常失败。
+func (p *clientProcess) terminate(reason string, timeout time.Duration) {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	p.kill(reason)
+	select {
+	case <-p.exited:
+	case <-time.After(timeout):
+		addLog("WARN", fmt.Sprintf("等待客户端进程退出超时（%s），继续后续流程", timeout))
+	}
+}
+
+// lastOutputLine 返回客户端最后一行输出。
+func (p *clientProcess) lastOutputLine() string {
+	p.diagMu.Lock()
+	defer p.diagMu.Unlock()
+	return p.lastOutput
+}
+
+// exitDiagnosis 判断退出来源：本地主动终止，还是远端关闭/客户端自行退出。
+func (p *clientProcess) exitDiagnosis() (reason, level string) {
+	p.diagMu.Lock()
+	lastOutput := p.lastOutput
+	killedBy := p.killedBy
+	p.diagMu.Unlock()
+
+	if killedBy != "" {
+		return fmt.Sprintf("本地主动终止（%s）", killedBy), "INFO"
+	}
+
+	switch {
+	case strings.Contains(lastOutput, "Mux session is closed"):
+		return "远端关闭了隧道会话（mux session closed），客户端随之退出", "ERROR"
+	case strings.Contains(lastOutput, "Login failed"),
+		strings.Contains(lastOutput, "Token authentication failed"):
+		return "认证失败导致客户端退出", "ERROR"
+	case strings.Contains(lastOutput, "Failed to connect"):
+		return "客户端连接节点失败后退出", "ERROR"
+	}
+	return "客户端自行退出（远端关闭隧道或客户端异常崩溃）", "ERROR"
+}
+
+// reapOnExit 在子进程退出后清理连接状态，并记录可诊断的退出信息。
 func (p *clientProcess) reapOnExit(result *connectResult) {
 	go func() {
-		_ = p.cmd.Wait()
+		// 唯一一次 cmd.Wait()：既回收进程，也为 terminate() 提供退出信号。
+		waitErr := p.cmd.Wait()
+		exitCode := -1
+		if p.cmd.ProcessState != nil {
+			exitCode = p.cmd.ProcessState.ExitCode()
+		}
+		p.exitOnce.Do(func() { close(p.exited) })
+
+		exitReason, exitLevel := p.exitDiagnosis()
+		pid := 0
+		if p.cmd.Process != nil {
+			pid = p.cmd.Process.Pid
+		}
+		// 即使是被本地主动终止也记一条：退出码 + 错误 + 来源 + 最后一行输出。
+		addLog(exitLevel, fmt.Sprintf(
+			"代理客户端进程已退出: pid=%d exitCode=%d waitErr=%v 退出类型=%s 最后输出=%q",
+			pid, exitCode, waitErr, exitReason, p.lastOutputLine()))
 
 		clientMutex.Lock()
 		// 仅当退出的进程仍是当前连接进程时才清理状态：
 		// 用户手动接管或新连接已启动后，旧进程的退出不得误清新连接的状态。
-		if clientCmd != p.cmd {
-			clientMutex.Unlock()
+		isCurrent := clientCmd == p.cmd
+		wasConnected := isCurrent && isConnected
+		if isCurrent {
+			if wasConnected {
+				lastDisconnectReason = "本地代理进程已退出: " + exitReason
+				lastDisconnectKind = "client"
+			}
+			// 始终清除状态，确保可以重新连接。
+			isConnected = false
+			currentServer = ""
+			currentServerID = ""
+			clientCmd = nil
+			currentProc = nil
+		}
+		clientMutex.Unlock()
+
+		if !isCurrent {
+			// 旧进程（被接管/已被替换）退出，不触碰新连接状态，也不触发重连。
 			return
 		}
-		wasConnected := isConnected
-		if wasConnected {
-			lastDisconnectReason = "本地代理进程已退出"
-			lastDisconnectKind = "client"
-		}
-		// 始终清除状态，确保可以重新连接。
-		isConnected = false
-		currentServer = ""
-		currentServerID = ""
-		clientCmd = nil
-		clientMutex.Unlock()
 
 		// 进程在结果确定之前就退出 → 归因为"意外退出"。
 		// 结果已确定时这次调用是空操作（先到先得）。
@@ -466,18 +591,29 @@ func (p *clientProcess) reapOnExit(result *connectResult) {
 			}
 			clientMutex.Lock()
 			lastDisconnectKind = kind
+			if kind == "network" {
+				lastDisconnectReason = "本地网络不可达，等待网络恢复后自动重连: " + exitReason
+			}
 			clientMutex.Unlock()
 			if kind == "network" {
-				addLog("ERROR", "网络连接异常：无法访问服务器，请检查本地网络（已停止，等网络恢复后手动重试）")
+				addLog("ERROR", "网络连接异常：暂时无法访问服务器，请检查本地网络（网络恢复后会自动重连）")
+				addLog("INFO", fmt.Sprintf("自动重连判定: 断开分类=%s 退出类型=%s，进入等待网络恢复", kind, exitReason))
+				go startAutoReconnectAfterNetworkRecovery()
 			} else {
 				addLog("WARN", "本地代理与节点之间的连接已中断，正在自动重连...")
+				addLog("INFO", fmt.Sprintf("自动重连判定: 断开分类=%s 退出类型=%s，将使用上次连接参数重试", kind, exitReason))
 				go startAutoReconnect()
 			}
 		}
 	}()
 }
 
-// updateTokenFromLine 从 "Token refreshed ... new token: xxx" 中取出新 token。
+// updateTokenFromLine 从 "Token refreshed ... new token: xxx" 中取出新 token，
+// 同步更新 currentToken 与 lastConnParams.token。
+//
+// lastConnParams 是自动重连用的参数快照。之前只更新 currentToken 而忘了同步它，
+// 导致"客户端自己刷新了 token → Go 后端自动重连仍用过期 token → 服务端拒绝 →
+// 前端弹登录过期"的连锁故障（日志可见：自动重连失败: 登录凭证已过期）。
 func updateTokenFromLine(line string) {
 	_, after, ok := strings.Cut(line, "new token: ")
 	if !ok {
@@ -487,38 +623,18 @@ func updateTokenFromLine(line string) {
 
 	clientMutex.Lock()
 	currentToken = newToken
+	if lastConnParams != nil {
+		lastConnParams.token = newToken
+	}
 	clientMutex.Unlock()
 
-	addLog("INFO", fmt.Sprintf("Token refreshed, updating stored token: %s", maskToken(newToken)))
+	addLog("INFO", fmt.Sprintf("Token refreshed, updating stored token: %s (lastConnParams also synced)", maskToken(newToken)))
 }
 
 // killProcess 尽力杀掉子进程。Process.Kill 是并发安全的，无需加锁。
 func killProcess(cmd *exec.Cmd) {
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-	}
-}
-
-// terminateProcess 杀掉子进程并等待其退出，最多等待 timeout。
-//
-// 刻意不持有 clientMutex：让 handleConnect 的 Wait 协程也能观察到退出，
-// 否则两个 Wait 会互相阻塞。
-func terminateProcess(cmd *exec.Cmd, timeout time.Duration) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	_ = cmd.Process.Kill()
-
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(timeout):
-		addLog("WARN", "Client process Wait() timed out during disconnect")
 	}
 }
 

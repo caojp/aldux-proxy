@@ -418,6 +418,20 @@ export default function Dashboard() {
 
         eventSource = new EventSource(url);
 
+        // SSE 断线重连期间后端推送的日志不会自动补发。
+        // 后端每次（重）连上都会先发一份日志快照，这里整体替换本地日志，
+        // 避免"掉线那一刻的断开原因因为没有 SSE 连接而永久丢失"。
+        eventSource.addEventListener('logs', (e: MessageEvent) => {
+          try {
+            const data = JSON.parse(e.data);
+            if (Array.isArray(data)) {
+              setLocalLogs(data.map((item) => String(item)).slice(-500));
+            }
+          } catch (err) {
+            console.warn('[SSE] log snapshot parse failed:', err);
+          }
+        });
+
         eventSource.addEventListener('status', (e: MessageEvent) => {
           try {
             const data = JSON.parse(e.data);
@@ -433,6 +447,12 @@ export default function Dashboard() {
               refreshDashboardData({ silent: true });
             } else if (!data.connected && cur.connected) {
               disconnectionSuccess();
+              // 掉线瞬间的日志可能因 SSE 抖动或推送缓冲丢弃而缺失，主动补拉一次完整日志。
+              void getLogs()
+                .then((logData) => {
+                  if (!cancelled) setLocalLogs(logData.logs);
+                })
+                .catch(() => {});
               const kind = typeof data.kind === 'string' ? data.kind : '';
               const reconnecting = data.reconnecting === true;
               const reason = typeof data.reason === 'string' && data.reason ? data.reason : '';

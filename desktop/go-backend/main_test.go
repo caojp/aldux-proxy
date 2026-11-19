@@ -18,19 +18,20 @@ func TestMain(m *testing.M) {
 // connGlobals 是连接相关全局状态的一份快照。
 // handleConnect / handleDisconnect / 自动重连会写这些包级变量，测试之间必须隔离。
 type connGlobals struct {
-	cmd         *exec.Cmd
-	connected   bool
-	server      string
-	serverID    string
-	token       string
-	socksPort   int
-	httpPort    int
-	proxyType   string
-	manager     string
-	reason      string
-	kind        string
+	cmd          *exec.Cmd
+	proc         *clientProcess
+	connected    bool
+	server       string
+	serverID     string
+	token        string
+	socksPort    int
+	httpPort     int
+	proxyType    string
+	manager      string
+	reason       string
+	kind         string
 	reconnecting bool
-	connParams  *connParams
+	connParams   *connParams
 }
 
 func saveConnGlobals() connGlobals {
@@ -39,6 +40,7 @@ func saveConnGlobals() connGlobals {
 
 	return connGlobals{
 		cmd:          clientCmd,
+		proc:         currentProc,
 		connected:    isConnected,
 		server:       currentServer,
 		serverID:     currentServerID,
@@ -59,6 +61,7 @@ func (g connGlobals) restore() {
 	defer clientMutex.Unlock()
 
 	clientCmd = g.cmd
+	currentProc = g.proc
 	isConnected = g.connected
 	currentServer = g.server
 	currentServerID = g.serverID

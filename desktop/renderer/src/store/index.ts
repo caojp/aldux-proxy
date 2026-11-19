@@ -67,8 +67,8 @@ const defaultConfig: AppConfig = {
   proxyType: 'http',
   selectedServer: '',
   autoConnect: false,
-  managerApiUrl: 'http://www.aldus.cn:8090',
-  nodeApiUrl: 'https://www.aldus.cn:8443',
+  managerApiUrl: '',  // 用户首次使用时手动填写服务器地址
+  nodeApiUrl: '',     // 用户首次使用时手动填写服务器地址
   closeToTray: true,
   backendPort: 18080,
   token: '',
