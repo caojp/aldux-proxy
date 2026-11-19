@@ -1,4 +1,4 @@
-package service
+﻿package service
 
 import (
 	"aldux-proxy/manager/internal/model"
@@ -483,8 +483,8 @@ func TestNodeService_ProcessTrafficReport_AccumulatesUserTraffic(t *testing.T) {
 	mockUserRepo := new(MockUserRepo)
 
 	// 用户初始已用 1000 字节
-	user := &model.User{Username: "caojp", TrafficUsed: 1000, TrafficTotal: 1000000}
-	mockUserRepo.On("GetByUsername", "caojp").Return(user, nil)
+	user := &model.User{Username: "aldux-test-user", TrafficUsed: 1000, TrafficTotal: 1000000}
+	mockUserRepo.On("GetByUsername", "aldux-test-user").Return(user, nil)
 	mockUserRepo.On("Update", mock.AnythingOfType("*model.User")).Return(nil)
 	mockConnRepo.On("UpdateTraffic", "conn-1", int64(500), int64(700)).Return(nil)
 	mockTrafficRepo.On("Create", mock.AnythingOfType("*model.TrafficLog")).Return(nil)
@@ -493,7 +493,7 @@ func TestNodeService_ProcessTrafficReport_AccumulatesUserTraffic(t *testing.T) {
 
 	now := time.Now()
 	connections := []*model.UserConnection{
-		{Username: "caojp", ConnectionID: "conn-1", BytesUpload: 500, BytesDownload: 700},
+		{Username: "aldux-test-user", ConnectionID: "conn-1", BytesUpload: 500, BytesDownload: 700},
 	}
 	err := service.ProcessTrafficReport("node-001", connections, 500, 700, now.Add(-30*time.Second), now)
 	assert.NoError(t, err)
@@ -518,10 +518,10 @@ func TestNodeService_ProcessTrafficReport_SkipsEmptyConnections(t *testing.T) {
 
 	now := time.Now()
 	connections := []*model.UserConnection{
-		{Username: "caojp", ConnectionID: "conn-2", BytesUpload: 0, BytesDownload: 0},
+		{Username: "aldux-test-user", ConnectionID: "conn-2", BytesUpload: 0, BytesDownload: 0},
 	}
 	err := service.ProcessTrafficReport("node-001", connections, 0, 0, now.Add(-30*time.Second), now)
 	assert.NoError(t, err)
 
-	mockUserRepo.AssertNotCalled(t, "GetByUsername", "caojp")
+	mockUserRepo.AssertNotCalled(t, "GetByUsername", "aldux-test-user")
 }

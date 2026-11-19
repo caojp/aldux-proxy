@@ -1,0 +1,30 @@
+# 镜像构建只需要 Go 源码、web-admin 源码与配置模板，其余全部排除。
+# 没有这个文件时，Actions 会把 desktop/node_modules、dist 等几百 MB 上传给 BuildKit，
+# 显著拖慢构建，甚至因上下文过大导致构建失败。
+
+.git
+.github
+.workbuddy-ai
+docs
+*.md
+
+# 依赖目录（Docker 的 .dockerignore 不会递归匹配，必须用 **/）
+**/node_modules
+
+# Electron 桌面端构建产物（镜像构建不需要）
+desktop/dist
+desktop/release
+desktop/*.exe
+
+# 鸿蒙客户端构建产物
+client-harmony
+
+# 构建输出目录：Dockerfile 内部会重新生成
+**/dist
+
+# 本地缓存与日志
+**/*.log
+**/.DS_Store
+**/__pycache__
+tmp
+target

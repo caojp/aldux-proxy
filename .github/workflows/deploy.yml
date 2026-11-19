@@ -2,12 +2,18 @@ name: Build & Deploy
 
 # 自动构建发布：
 # 1. push 到 master（或手动触发）后，在 GitHub Actions 上构建 manager/node 镜像
-# 2. 推送到 GHCR（ghcr.io/caojp/aldux-proxy-manager / -node）
+# 2. 推送到 GHCR（ghcr.io/${{ github.repository_owner }}/aldux-proxy-manager / -node）
 # 3. SSH 到服务器 pull 镜像并 up -d，服务器不保存源码
 on:
   push:
     branches: [master]
   workflow_dispatch:
+
+# 同一时间只允许一个部署在跑：连续两次 push 时，后一次会排队而不是并发
+# 覆盖前一次，避免旧镜像把新镜像回滚。
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -15,8 +21,9 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  MANAGER_IMAGE: ghcr.io/caojp/aldux-proxy-manager
-  NODE_IMAGE: ghcr.io/caojp/aldux-proxy-node
+  # 动态取当前仓库 owner：fork 后自动推到你自己的 namespace
+  MANAGER_IMAGE: ghcr.io/${{ github.repository_owner }}/aldux-proxy-manager
+  NODE_IMAGE: ghcr.io/${{ github.repository_owner }}/aldux-proxy-node
 
 jobs:
   build-and-push:
@@ -43,6 +50,9 @@ jobs:
           file: docker/Dockerfile.manager
           platforms: linux/amd64
           push: true
+          # 复用上一轮的层缓存，避免每次 push 都重新 go mod download + 全量编译
+          cache-from: type=gha,scope=manager
+          cache-to: type=gha,mode=max,scope=manager
           tags: |
             ${{ env.MANAGER_IMAGE }}:latest
             ${{ env.MANAGER_IMAGE }}:${{ github.sha }}
@@ -54,6 +64,8 @@ jobs:
           file: docker/Dockerfile.node
           platforms: linux/amd64
           push: true
+          cache-from: type=gha,scope=node
+          cache-to: type=gha,mode=max,scope=node
           tags: |
             ${{ env.NODE_IMAGE }}:latest
             ${{ env.NODE_IMAGE }}:${{ github.sha }}
@@ -73,8 +85,13 @@ jobs:
           script: |
             set -e
             cd /opt/aldux-proxy/aldux-proxy
-            # 若仓库为私有、GHCR 包不可匿名拉取，取消下面注释并用 GHCR_TOKEN secret 登录
-            # echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            # 服务器只保留 compose 配置、证书与 .env，不保存任何源码；
+            # 镜像全部来自 GHCR，由上面的 build-and-push 产出。
+            # 若仓库为私有、GHCR 包不可匿名拉取，服务器需提前 docker login ghcr.io。
+            echo "=== pulling images ==="
             docker-compose pull manager node
+            echo "=== recreating containers ==="
             docker-compose up -d --no-deps manager node
             docker image prune -f
+            echo "=== current state ==="
+            docker-compose ps

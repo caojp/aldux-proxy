@@ -1,4 +1,4 @@
-set(CMAKE_CXX_COMPILER "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/clang++")
+set(CMAKE_CXX_COMPILER "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/clang++.exe")
 set(CMAKE_CXX_COMPILER_ARG1 "")
 set(CMAKE_CXX_COMPILER_ID "Clang")
 set(CMAKE_CXX_COMPILER_VERSION "15.0.4")
@@ -22,11 +22,11 @@ set(CMAKE_CXX_SIMULATE_VERSION "")
 
 
 
-set(CMAKE_AR "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/llvm-ar")
-set(CMAKE_CXX_COMPILER_AR "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/llvm-ar")
-set(CMAKE_RANLIB "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/llvm-ranlib")
-set(CMAKE_CXX_COMPILER_RANLIB "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/llvm-ranlib")
-set(CMAKE_LINKER "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/ld.lld")
+set(CMAKE_AR "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/llvm-ar.exe")
+set(CMAKE_CXX_COMPILER_AR "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/llvm-ar.exe")
+set(CMAKE_RANLIB "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/llvm-ranlib.exe")
+set(CMAKE_CXX_COMPILER_RANLIB "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/llvm-ranlib.exe")
+set(CMAKE_LINKER "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/bin/ld.lld.exe")
 set(CMAKE_MT "")
 set(CMAKE_TAPI "CMAKE_TAPI-NOTFOUND")
 set(CMAKE_COMPILER_IS_GNUCXX )
@@ -50,7 +50,7 @@ endforeach()
 
 set(CMAKE_CXX_LINKER_PREFERENCE 30)
 set(CMAKE_CXX_LINKER_PREFERENCE_PROPAGATES 1)
-set(CMAKE_CXX_LINKER_DEPFILE_SUPPORTED FALSE)
+set(CMAKE_CXX_LINKER_DEPFILE_SUPPORTED TRUE)
 
 # Save compiler ABI information.
 set(CMAKE_CXX_SIZEOF_DATA_PTR "8")
@@ -79,7 +79,7 @@ endif()
 
 
 
-set(CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot/usr/include")
+set(CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/include/libcxx-ohos/include/c++/v1;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/include;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/sysroot/usr/include/aarch64-linux-ohos;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/sysroot/usr/include")
 set(CMAKE_CXX_IMPLICIT_LINK_LIBRARIES "unwind;c++;c++abi;unwind;m;-l:libunwind.a;c;-l:libunwind.a")
-set(CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot/usr/lib;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos")
+set(CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES "D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/sysroot/usr/lib;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/llvm/lib/aarch64-linux-ohos;D:/Programs/Huawei/DevEco Studio/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos")
 set(CMAKE_CXX_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES "")

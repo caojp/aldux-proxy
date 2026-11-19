@@ -1,9 +1,9 @@
-set(CMAKE_HOST_SYSTEM "Darwin-27.0.0")
-set(CMAKE_HOST_SYSTEM_NAME "Darwin")
-set(CMAKE_HOST_SYSTEM_VERSION "27.0.0")
-set(CMAKE_HOST_SYSTEM_PROCESSOR "arm64")
+set(CMAKE_HOST_SYSTEM "Windows-10.0.26340")
+set(CMAKE_HOST_SYSTEM_NAME "Windows")
+set(CMAKE_HOST_SYSTEM_VERSION "10.0.26340")
+set(CMAKE_HOST_SYSTEM_PROCESSOR "AMD64")
 
-include("/Applications/DevEco-Studio.app/Contents/sdk/default/hms/native/build/cmake/hmos.toolchain.cmake")
+include("D:/Programs/Huawei/DevEco Studio/sdk/default/hms/native/build/cmake/hmos.toolchain.cmake")
 
 set(CMAKE_SYSTEM "OHOS-1")
 set(CMAKE_SYSTEM_NAME "OHOS")

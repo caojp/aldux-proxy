@@ -103,8 +103,18 @@ client-harmony/.clangd
 client-harmony/.clang-format
 client-harmony/.clang-tidy
 client-harmony/.cxx/
+client-harmony/**/.cxx/
 client-harmony/.appanalyzer/
 client-harmony/.test/
 client-harmony/*.har
 client-harmony/entry/oh_modules/
 client-harmony/.hvigor/outputs/
+.workbuddy-ai/
+docs/notes/
+client-harmony/local.properties
+
+
+# 个人 IDE 插件记忆 / 思考笔记 / 本地 SDK 路径 —— 一律不进版本库
+.workbuddy-ai/
+docs/notes/
+client-harmony/local.properties

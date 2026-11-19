@@ -1,6 +1,6 @@
 services:
   manager:
-    image: ghcr.io/caojp/aldux-proxy-manager:latest
+    image: ${IMAGE_REGISTRY:-ghcr.io/your-org}/aldux-proxy-manager:latest
     container_name: aldux-manager
     restart: unless-stopped
     environment:
@@ -37,7 +37,7 @@ services:
       start_period: 60s
 
   node:
-    image: ghcr.io/caojp/aldux-proxy-node:latest
+    image: ${IMAGE_REGISTRY:-ghcr.io/your-org}/aldux-proxy-node:latest
     container_name: aldux-node
     restart: unless-stopped
     depends_on:
@@ -50,7 +50,7 @@ services:
       - MANAGER_ADDRESS=${MANAGER_ADDRESS:-manager:50051}
       # Manager HTTP API (8090) 是否走 HTTPS：当 Manager 8090 端口套了 TLS 时设 true
       - MANAGER_HTTP_TLS=${MANAGER_HTTP_TLS:-true}
-      - PUBLIC_ADDRESS=${PUBLIC_ADDRESS:-www.aldus.cn}
+      - PUBLIC_ADDRESS=${PUBLIC_ADDRESS:-your-node.example.com}
     volumes:
       - ./configs:/app/configs
       - ./certs:/app/certs
