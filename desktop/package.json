@@ -83,7 +83,7 @@
       "target": "nsis",
       "icon": "build/icon.ico",
       "requestedExecutionLevel": "asInvoker",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "extraResources": [
         {
           "from": "aldux-proxy-backend.exe",

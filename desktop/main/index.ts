@@ -106,6 +106,12 @@ function sendAppEvent(payload: {
 
 const isDev = !app.isPackaged;
 
+// Windows 任务栏/通知中心按 AppUserModelID 归组；必须与安装包 appId 一致，
+// 否则会沿用 electron.exe 的身份，任务栏继续显示 Electron 图标。
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.aldux.proxy');
+}
+
 (app as any).isQuiting = false;
 
 function createWindow() {
