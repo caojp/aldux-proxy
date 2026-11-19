@@ -2,9 +2,41 @@ package proxy
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"strings"
 )
+
+// IsBenignCloseError 判断错误是否只是"连接被正常关闭"的连带结果。
+//
+// Relay 在任一方向结束后会主动关闭两端，另一端的 io.Copy 必然返回
+// "use of closed network connection" / "read/write on closed pipe"；
+// 对端主动断开时则表现为 "connection reset by peer" / "broken pipe"。
+// 这些都是连接生命周期的正常收尾，不代表转发失败，调用方不应按 WARN 记录，
+// 否则每个页面关闭都会刷出"错误"日志，把真正的异常淹没。
+func IsBenignCloseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+
+	msg := err.Error()
+	for _, s := range []string{
+		"use of closed network connection",
+		"read/write on closed pipe",
+		"broken pipe",
+		"connection reset by peer",
+		"An established connection was aborted",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
 
 // Relay 在 client 与 target 之间做双向数据转发。
 //
@@ -21,7 +53,7 @@ import (
 // 请求分支，以及 node 侧的多路复用流处理中各写了一遍。
 func Relay(client, target net.Conn, clientReader io.Reader, onCopyErr func(direction string, err error)) {
 	report := func(direction string, err error) {
-		if err != nil && err != io.EOF && onCopyErr != nil {
+		if err != nil && !IsBenignCloseError(err) && onCopyErr != nil {
 			onCopyErr(direction, err)
 		}
 	}

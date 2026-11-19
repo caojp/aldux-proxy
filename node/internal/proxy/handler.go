@@ -179,7 +179,10 @@ func (ph *ProxyHandler) handleStream(stream net.Conn, username, connectionID str
 
 	req, err := proxy.ReadRequest(trafficStream)
 	if err != nil {
-		log.Warn(fmt.Sprintf("Failed to read request: %v", err))
+		// 客户端提前关闭流属于正常收尾（例如页面被关掉），不作为告警。
+		if !proxy.IsBenignCloseError(err) {
+			log.Warn(fmt.Sprintf("Failed to read request: %v", err))
+		}
 		return
 	}
 
@@ -221,7 +224,9 @@ func (ph *ProxyHandler) handleCONNECT(stream net.Conn, req *proxy.Request, log *
 	}
 
 	if err := proxy.Reply(stream, proxy.Succeeded, proxy.UnspecifiedHost, 0); err != nil {
-		log.Warn(fmt.Sprintf("Failed to send response: %v", err))
+		if !proxy.IsBenignCloseError(err) {
+			log.Warn(fmt.Sprintf("Failed to send response: %v", err))
+		}
 		return
 	}
 
