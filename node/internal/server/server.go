@@ -59,9 +59,16 @@ const (
 
 	logBufferSize = 1000
 
-	// WebSocket ping/pong 超时：服务端每 15s 发 ping，客户端 30s 内未回 pong 则判定连接已死。
-	wsPingInterval = 15 * time.Second
-	wsPongTimeout  = 30 * time.Second
+	// WebSocket ping/pong 超时：服务端每 20s 发 ping，客户端 90s 内未回 pong 才判定连接已死。
+	//
+	// 原来是 15s / 30s，对移动网络过于激进：4G/5G 小区切换、运营商 NAT 短暂挂起时，
+	// 客户端可能在 30s 内一个 pong 都发不出去（发送缓冲区被上行数据占满，
+	// WriteControl 排队等写锁），服务端就判定"连接已死"并拆掉整个 mux 会话，
+	// 连带把几十条已建立的 relay 一起打断——日志里就是成片的
+	// "read tcp ...: i/o timeout" + "broken pipe"。
+	// 放宽到 90s 后，短暂链路停顿可以自愈；真正的死连接由客户端健康探测兜底。
+	wsPingInterval = 20 * time.Second
+	wsPongTimeout  = 90 * time.Second
 )
 
 // Manager 地址端口约定：配置里给的是 gRPC 端口，透传认证请求时要换成 HTTP 端口。

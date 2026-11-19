@@ -15,6 +15,14 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// writeTimeout 是单次 WebSocket 写入的截止时间。
+//
+// 弱网/移动网络下，TCP 发送缓冲区可能几十秒没有进展。没有写截止时间时，
+// WriteMessage 会一直阻塞并持有写锁，连 pong 都会被卡住，
+// 对端只能把整条 mux 会话判死（节点日志里的 "i/o timeout" + "broken pipe"）。
+// 单帧 60s 写不出去说明链路已经不可用，让它失败并由上层重连更干净。
+const writeTimeout = 60 * time.Second
+
 type TunnelConfig struct {
 	ListenAddr     string
 	CertFile       string
@@ -297,6 +305,10 @@ func (wsc *WebSocketConn) Read(p []byte) (int, error) {
 func (wsc *WebSocketConn) Write(p []byte) (int, error) {
 	wsc.writeMu.Lock()
 	defer wsc.writeMu.Unlock()
+	// 单次写入必须有上限：移动网络上行拥塞时 TCP 发送缓冲区可能长时间无进展，
+	// 没有写截止时间会让 WriteMessage 永久阻塞并一直持有写锁，
+	// 导致 pong 发不出去、对端把整条 mux 会话判死（节点日志里的成片 i/o timeout）。
+	_ = wsc.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	err := wsc.conn.WriteMessage(websocket.BinaryMessage, p)
 	if err != nil {
 		return 0, err
@@ -307,12 +319,15 @@ func (wsc *WebSocketConn) Write(p []byte) (int, error) {
 func (wsc *WebSocketConn) WriteText(data string) error {
 	wsc.writeMu.Lock()
 	defer wsc.writeMu.Unlock()
+	_ = wsc.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return wsc.conn.WriteMessage(websocket.TextMessage, []byte(data))
 }
 
 func (wsc *WebSocketConn) WritePing() error {
 	wsc.writeMu.Lock()
 	defer wsc.writeMu.Unlock()
+	// 心跳帧必须能尽快发出，用更短的截止时间避免被拥塞的数据写拖住。
+	_ = wsc.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return wsc.conn.WriteMessage(websocket.PingMessage, nil)
 }
 

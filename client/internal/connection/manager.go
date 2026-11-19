@@ -194,13 +194,17 @@ func (cm *ConnectionManager) Connect(node *NodeInfo) error {
 	cm.isConnected = true
 	cm.connectTime = time.Now()
 
-	// 设置 pong 处理器：收到服务端 pong 后刷新读截止时间
+	// 设置 pong 处理器：收到服务端 pong 后刷新读截止时间。
+	//
+	// 超时从 45s 放宽到 120s：服务端每 20s 发一次 ping，移动网络（4G/5G 切换、
+	// 运营商 NAT 挂起）下客户端可能几十秒发不出 pong，45s 会把仍然可用的链路
+	// 直接判死。真正的死连接由桌面端健康探测（连续 40s 失败）兜底。
 	cm.conn.SetPongHandler(func(string) error {
-		cm.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+		cm.conn.SetReadDeadline(time.Now().Add(120 * time.Second))
 		return nil
 	})
 	// 初始读截止时间：防止握手后服务端无响应的空占位
-	cm.conn.SetReadDeadline(time.Now().Add(45 * time.Second))
+	cm.conn.SetReadDeadline(time.Now().Add(120 * time.Second))
 
 	fmt.Printf("Connected to node: %s (%s)\n", node.Name, node.Location)
 
