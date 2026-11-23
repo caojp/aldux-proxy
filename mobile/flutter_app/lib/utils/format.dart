@@ -1,7 +1,5 @@
 /// 字节数格式化：把字节数转为带单位的可读字符串。
-///
-/// 此前作为私有方法写在 `_StatsPageState` 内部，无法被其它页面复用。
-String formatBytes(int bytes) {
+String formatBytes(num bytes) {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   var size = bytes.toDouble();
@@ -10,7 +8,14 @@ String formatBytes(int bytes) {
     size /= 1024;
     i++;
   }
-  return '${size.toStringAsFixed(size >= 100 ? 0 : 2)} ${units[i]}';
+  final fixed = size >= 100 ? 0 : (size >= 10 ? 1 : 2);
+  return '${size.toStringAsFixed(fixed)} ${units[i]}';
+}
+
+/// 速率格式化：字节/秒 → 人类可读。
+String formatSpeed(num bytesPerSecond) {
+  if (bytesPerSecond <= 0) return '0 B/s';
+  return '${formatBytes(bytesPerSecond)}/s';
 }
 
 /// 时长格式化：把「起始时间 → 现在」的间隔格式化为 `HH:MM:SS`。
@@ -21,4 +26,27 @@ String formatDuration(DateTime? since) {
   final m = (diff.inMinutes % 60).toString().padLeft(2, '0');
   final s = (diff.inSeconds % 60).toString().padLeft(2, '0');
   return '$h:$m:$s';
+}
+
+/// Unix 秒 → `yyyy-MM-dd`（0 或负数表示永久）
+String formatExpiry(int unixSeconds) {
+  if (unixSeconds <= 0) return '永久';
+  final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${d.year}-${two(d.month)}-${two(d.day)}';
+}
+
+/// Unix 秒 → `yyyy-MM-dd HH:mm`
+String formatDateTime(int unixSeconds) {
+  if (unixSeconds <= 0) return '—';
+  final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${d.year}-${two(d.month)}-${two(d.day)} '
+      '${two(d.hour)}:${two(d.minute)}';
+}
+
+/// 流量占比（0~1），总流量未知时返回 null。
+double? trafficRatio(int used, int total) {
+  if (total <= 0) return null;
+  return (used / total).clamp(0.0, 1.0);
 }

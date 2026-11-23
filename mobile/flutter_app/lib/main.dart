@@ -4,106 +4,77 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'services/log_store.dart';
 import 'services/vpn_service.dart';
+import 'theme/app_theme.dart';
 
 /// 应用入口
-///
-/// 启动流程：
-/// 1. 初始化 SharedPreferences，检查本地是否保存有 token 和服务器地址
-/// 2. 若 token 存在，则尝试用 token 恢复会话（登录成功跳首页，失败跳登录页）
-/// 3. 若 token 不存在，直接跳转登录页
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const AlduxProxyApp());
+
+  final settings = AppSettings();
+  await settings.load();
+
+  runApp(AlduxProxyApp(settings: settings, logStore: LogStore()));
 }
 
 class AlduxProxyApp extends StatelessWidget {
-  const AlduxProxyApp({super.key});
+  const AlduxProxyApp({
+    super.key,
+    required this.settings,
+    required this.logStore,
+  });
+
+  final AppSettings settings;
+  final LogStore logStore;
 
   @override
   Widget build(BuildContext context) {
-    // 使用 Provider 在全局共享 VpnService
-    return ChangeNotifierProvider<VpnService>(
-      create: (_) => VpnService(),
-      child: MaterialApp(
-        title: 'AlduxProxy',
-        debugShowCheckedModeBanner: false,
-        theme: _buildDarkTheme(),
-        initialRoute: '/',
-        onGenerateRoute: (settings) {
-          switch (settings.name) {
-            case '/':
-              return MaterialPageRoute(
-                builder: (_) => const _SplashGate(),
-              );
-            case '/login':
-              return MaterialPageRoute(
-                builder: (_) => const LoginScreen(),
-              );
-            case '/home':
-              return MaterialPageRoute(
-                builder: (_) => const HomeScreen(),
-              );
-            default:
-              return MaterialPageRoute(
-                builder: (_) => const _SplashGate(),
-              );
-          }
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider<AppSettings>.value(value: settings),
+        ChangeNotifierProvider<LogStore>.value(value: logStore),
+        ChangeNotifierProvider<VpnService>(
+          create: (_) => VpnService(logStore),
+        ),
+      ],
+      child: Consumer<AppSettings>(
+        builder: (_, appSettings, __) {
+          return MaterialApp(
+            title: 'AlduxProxy',
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.light,
+            darkTheme: AppTheme.dark,
+            themeMode: appSettings.themeMode.themeMode,
+            initialRoute: '/',
+            onGenerateRoute: (routeSettings) {
+              switch (routeSettings.name) {
+                case '/':
+                  return MaterialPageRoute(
+                    builder: (_) => const _SplashGate(),
+                  );
+                case '/login':
+                  return MaterialPageRoute(
+                    builder: (_) => const LoginScreen(),
+                  );
+                case '/home':
+                  return MaterialPageRoute(
+                    builder: (_) => const HomeScreen(),
+                  );
+                default:
+                  return MaterialPageRoute(
+                    builder: (_) => const _SplashGate(),
+                  );
+              }
+            },
+          );
         },
       ),
     );
   }
-
-  /// 深色主题：ColorScheme.dark，主色 indigo
-  ThemeData _buildDarkTheme() {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: Colors.indigo,
-      brightness: Brightness.dark,
-    );
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: scheme,
-      scaffoldBackgroundColor: const Color(0xFF1A1A2E),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: Color(0xFF1A1A2E),
-        elevation: 0,
-        centerTitle: true,
-        titleTextStyle: TextStyle(
-          color: Colors.white,
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-        ),
-        iconTheme: IconThemeData(color: Colors.white),
-      ),
-      cardTheme: CardThemeData(
-        color: const Color(0xFF22223B),
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-        ),
-      ),
-      bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-        backgroundColor: Color(0xFF22223B),
-        selectedItemColor: Colors.indigoAccent,
-        unselectedItemColor: Colors.white54,
-        type: BottomNavigationBarType.fixed,
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        hintStyle: const TextStyle(color: Colors.white38),
-        filled: true,
-        fillColor: const Color(0xFF1A1A2E),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-      ),
-    );
-  }
 }
 
-/// 启动闸门
-///
-/// 在此读取 token 并决定首屏路由。
+/// 启动闸门：读取本地 token，尝试恢复会话。
 class _SplashGate extends StatefulWidget {
   const _SplashGate();
 
@@ -121,24 +92,22 @@ class _SplashGateState extends State<_SplashGate> {
   Future<void> _bootstrap() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('token');
-    final managerAddr =
-        prefs.getString('manager_addr') ?? 'http://your-server:8080';
+    final managerAddr = prefs.getString('manager_addr') ?? '';
 
     final vpn = context.read<VpnService>();
+    await vpn.getAppVersion();
 
-    if (token == null || token.isEmpty) {
+    if (token == null || token.isEmpty || managerAddr.isEmpty) {
       if (!mounted) return;
       Navigator.of(context).pushReplacementNamed('/login');
       return;
     }
 
-    // 尝试使用 token 恢复会话
     try {
       await vpn.loginWithToken(managerAddr, token);
       if (!mounted) return;
       Navigator.of(context).pushReplacementNamed('/home');
     } catch (e) {
-      // token 失效，清除并跳转登录页
       await prefs.remove('token');
       if (!mounted) return;
       Navigator.of(context).pushReplacementNamed('/login');
@@ -147,19 +116,45 @@ class _SplashGateState extends State<_SplashGate> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: Color(0xFF1A1A2E),
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.shield_outlined, size: 72, color: Colors.indigoAccent),
-            SizedBox(height: 16),
-            CircularProgressIndicator(color: Colors.indigoAccent),
-            SizedBox(height: 12),
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: Icon(Icons.shield_outlined, size: 44, color: scheme.primary),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'Aldux Proxy',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.4,
+                color: scheme.primary,
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
               '正在初始化...',
-              style: TextStyle(color: Colors.white54),
+              style: TextStyle(
+                color: scheme.onSurface.withValues(alpha: 0.5),
+              ),
             ),
           ],
         ),

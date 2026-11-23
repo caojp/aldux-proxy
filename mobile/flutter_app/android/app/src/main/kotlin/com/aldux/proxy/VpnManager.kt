@@ -2,6 +2,7 @@ package com.aldux.proxy
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 
 /**
@@ -61,7 +62,12 @@ object VpnManager {
         Log.i(TAG, "启动 VPN 服务...")
         val intent = Intent(context, AlduxVpnService::class.java)
         intent.action = AlduxVpnService.ACTION_START
-        context.startService(intent)
+        // 8.0+ 必须走 startForegroundService，否则服务在后台会被直接拒绝
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
     }
 
     /**
@@ -110,6 +116,19 @@ object VpnManager {
      */
     fun setService(service: AlduxVpnService?) {
         vpnService = service
+    }
+
+    /**
+     * 重置 VPN 状态
+     *
+     * 用于「网络检查 → 一键修复」：确保停止后 fd / 运行标记 / 服务引用
+     * 全部回到初始值，不会残留一个指向已关闭 TUN 的 fd。
+     */
+    fun reset() {
+        tunFd = -1
+        isRunning = false
+        vpnService = null
+        Log.i(TAG, "VPN 状态已重置")
     }
 
     /**

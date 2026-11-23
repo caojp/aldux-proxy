@@ -2,24 +2,25 @@ package mobile_core
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
-	"gvisor.dev/gvisor/pkg/tcpip/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 const (
@@ -41,7 +42,7 @@ const (
 	vpnRelayBufSize = 32 * 1024
 )
 
-// vpnAddr 是 vpnVirtualIP（10.0.0.2）的字节形式——netstack 的 AddAddress 需要定长数组。
+// vpnAddr 是 vpnVirtualIP（10.0.0.2）的字节形式——netstack 的地址配置需要定长数组。
 var vpnAddr = [4]byte{10, 0, 0, 2}
 
 // vpnAdapter VPN 适配器
@@ -54,31 +55,40 @@ type vpnAdapter struct {
 	wg         sync.WaitGroup
 	localProxy net.Listener
 
-	// cancel 用于在停止 VPN 时回收 context：keepAlive 依赖它退出。
+	// cancel 用于在停止 VPN 时回收 context：keepAlive 与 TUN 读循环依赖它退出。
 	cancel context.CancelFunc
 
-	// 累计流量。旧实现直接对 core.vpnStats 的字段做 `+=`，而多个并发连接
-	// 会同时自增同一字段——既是数据竞争，这些字段也从未被读取过。
+	// 累计流量。多个并发连接会同时自增，因此使用原子计数器。
 	upload   atomic.Int64
 	download atomic.Int64
 }
 
 // StartVPN 启动 VPN（fd 来自 Android VpnService 的 TUN）
+//
+// 一旦调用，fd 的所有权即转移给 Go：无论成功与否都由这里负责关闭，
+// 避免 Kotlin 侧再关闭同一个 fd 造成误关其他描述符。
 func (c *CoreClient) StartVPN(fd int32) error {
+	tunFile := os.NewFile(uintptr(fd), "tun")
+	if tunFile == nil {
+		return fmt.Errorf("failed to create TUN file from fd")
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.vpnActive {
+		_ = tunFile.Close()
 		return fmt.Errorf("VPN is already active")
 	}
 
-	if c.connManager == nil || c.wsConn == nil {
+	if c.muxSession == nil || c.muxSession.IsClosed() {
+		_ = tunFile.Close()
 		return fmt.Errorf("not connected to node")
 	}
 
 	c.log("INFO", "正在启动 VPN ...")
 
-	adapter, err := c.buildVPNAdapter(fd)
+	adapter, err := c.buildVPNAdapter(tunFile)
 	if err != nil {
 		return err
 	}
@@ -96,16 +106,9 @@ func (c *CoreClient) StartVPN(fd int32) error {
 
 // buildVPNAdapter 组装 TUN 文件、本地代理、netstack 与转发器，并启动读写循环。
 //
-// 旧实现把这套构造逻辑和 5 处重复的清理代码混在 StartVPN 里，共 110 行。
-// 现在构造失败一律经由 closeVPNResources 回滚，不再有漏关文件描述符的路径。
-func (c *CoreClient) buildVPNAdapter(fd int32) (*vpnAdapter, error) {
-	// 创建 TUN 文件
-	tunFile := os.NewFile(uintptr(fd), "tun")
-	if tunFile == nil {
-		return nil, fmt.Errorf("failed to create TUN file from fd")
-	}
-
-	// 启动本地 SOCKS5 代理
+// 构造失败一律经由 closeVPNResources 回滚，不会漏关文件描述符。
+func (c *CoreClient) buildVPNAdapter(tunFile *os.File) (*vpnAdapter, error) {
+	// 启动本地 SOCKS5/HTTP 混合代理（供需要显式配置代理的应用使用）
 	proxyListener, err := c.startLocalProxy()
 	if err != nil {
 		_ = tunFile.Close()
@@ -160,27 +163,38 @@ func newVPNNetstack() (s *stack.Stack, ep *channel.Endpoint, err error) {
 
 	// 创建 TUN link endpoint
 	ep = channel.New(tunEndpointSize, vpnMTU, "")
-	ep.LinkEPCapabilities |= stack.CapabilityHardwareGSO
 
-	if err = s.CreateNIC(vpnNICID, ep); err != nil {
-		return nil, nil, fmt.Errorf("failed to create NIC: %v", err)
+	if tcpipErr := s.CreateNIC(vpnNICID, ep); tcpipErr != nil {
+		return nil, nil, fmt.Errorf("failed to create NIC: %v", tcpipErr)
 	}
-	if err = s.EnableNIC(vpnNICID); err != nil {
-		return nil, nil, fmt.Errorf("failed to enable NIC: %v", err)
+	if tcpipErr := s.EnableNIC(vpnNICID); tcpipErr != nil {
+		return nil, nil, fmt.Errorf("failed to enable NIC: %v", tcpipErr)
+	}
+
+	// 透明转发必须开启 promiscuous 与 spoofing：
+	//  - 入站包的目的地址是公网 IP（非本网卡的 10.0.0.2），promiscuous 模式下
+	//    AcquireAssignedAddress 才会返回临时地址端点，ipv4 才会走
+	//    deliverPacketLocally → 触发 TCP/UDP 转发器；否则包被 InvalidDestinationAddressesReceived 丢弃。
+	//  - 出站回包的源地址是对端公网 IP，spoofing 允许 netstack 使用未分配的源地址发出。
+	if tcpipErr := s.SetPromiscuousMode(vpnNICID, true); tcpipErr != nil {
+		return nil, nil, fmt.Errorf("failed to enable promiscuous mode: %v", tcpipErr)
+	}
+	if tcpipErr := s.SetSpoofing(vpnNICID, true); tcpipErr != nil {
+		return nil, nil, fmt.Errorf("failed to enable spoofing: %v", tcpipErr)
 	}
 
 	// 添加路由（捕获所有流量）
-	subnet, err := tcpip.ParseCIDR("0.0.0.0/0")
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse CIDR: %v", err)
-	}
-	if err = s.SetRouteTable([]tcpip.Route{{Destination: subnet, NIC: vpnNICID}}); err != nil {
-		return nil, nil, fmt.Errorf("failed to set route: %v", err)
-	}
+	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: vpnNICID}})
 
 	// 添加协议地址
-	if err = s.AddAddress(vpnNICID, header.IPv4ProtocolNumber, tcpip.AddrFrom4(vpnAddr)); err != nil {
-		return nil, nil, fmt.Errorf("failed to add address: %v", err)
+	if tcpipErr := s.AddProtocolAddress(vpnNICID, tcpip.ProtocolAddress{
+		Protocol: header.IPv4ProtocolNumber,
+		AddressWithPrefix: tcpip.AddressWithPrefix{
+			Address:   tcpip.AddrFrom4(vpnAddr),
+			PrefixLen: 24,
+		},
+	}, stack.AddressProperties{}); tcpipErr != nil {
+		return nil, nil, fmt.Errorf("failed to add address: %v", tcpipErr)
 	}
 
 	return s, ep, nil
@@ -211,19 +225,22 @@ func (a *vpnAdapter) startLoops() {
 func (c *CoreClient) StopVPN() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.stopVPNLocked()
+}
 
+// stopVPNLocked 停止 VPN，调用方必须已持有 c.mu 写锁。
+func (c *CoreClient) stopVPNLocked() {
 	if !c.vpnActive {
 		return
 	}
 
 	c.log("INFO", "正在停止 VPN ...")
 
-	// 关闭 VPN adapter
 	if c.vpnAdapter != nil {
 		if c.vpnAdapter.stopChan != nil {
 			close(c.vpnAdapter.stopChan)
 		}
-		// 回收 context：否则 keepAlive 会一直挂到多路复用会话断开为止。
+		// 回收 context：否则 keepAlive / TUN 循环会一直挂着。
 		if c.vpnAdapter.cancel != nil {
 			c.vpnAdapter.cancel()
 		}
@@ -242,55 +259,83 @@ func (c *CoreClient) StopVPN() {
 	c.log("INFO", "VPN 已停止")
 }
 
-// handleTCP 处理 TCP 连接
+// handleTCP 处理 TUN 中的 TCP 连接：完成握手后通过隧道转发。
 func (a *vpnAdapter) handleTCP(r *tcp.ForwarderRequest) {
-	localAddr := r.ID().LocalAddress
-	localPort := r.ID().LocalPort
-	remoteAddr := r.ID().RemoteAddress
-	remotePort := r.ID().RemotePort
+	id := r.ID()
+	// LocalAddress/LocalPort 是应用要访问的目标地址（Remote 才是应用自身）。
+	dst := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
+	a.core.log("DEBUG", "TCP 转发 %s -> 隧道", dst)
 
-	a.core.log("DEBUG", "TCP 连接: %s:%d -> %s:%d",
-		remoteAddr, remotePort, localAddr, localPort)
-
-	// 通过隧道建立连接
-	dst := fmt.Sprintf("%s:%d", localAddr, localPort)
-
-	// 尝试通过 mux stream 转发
-	targetConn, err := a.core.forward("tcp", dst)
-	if err != nil {
-		a.core.log("ERROR", "转发失败 %s: %v", dst, err)
+	var wq waiter.Queue
+	ep, tcpipErr := r.CreateEndpoint(&wq)
+	if tcpipErr != nil {
+		a.core.log("ERROR", "创建 TCP endpoint 失败 %s: %v", dst, tcpipErr)
 		r.Complete(true)
 		return
 	}
 
-	// 接受 TCP 连接
-	if err := r.Complete(false); err != nil {
-		targetConn.Close()
+	// 先向应用完成三次握手，再连接目标：目标连接失败时应用能立刻感知。
+	r.Complete(false)
+	clientConn := gonet.NewTCPConn(&wq, ep)
+
+	remoteConn, err := a.core.dialTunnel(dst)
+	if err != nil {
+		a.core.log("DEBUG", "TCP 转发失败 %s: %v", dst, err)
+		_ = clientConn.Close()
 		return
 	}
 
-	// 获取 gonet 连接
-	conn := gonet.NewConn(r)
-	if conn == nil {
-		targetConn.Close()
-		return
-	}
-
-	// 启动双向转发
-	go a.relay(conn, targetConn)
+	go a.relay(clientConn, remoteConn)
 }
 
-// handleUDP 处理 UDP 数据包（主要是 DNS）
-func (a *vpnAdapter) handleUDP(r *udp.ForwarderRequest) {
-	localAddr := r.ID().LocalAddress
-	localPort := r.ID().LocalPort
+// handleUDP 处理 TUN 中的 UDP 数据包。
+//
+// 目前只实现 DNS（UDP/53）：节点侧尚未实现 SOCKS5 UDP ASSOCIATE，
+// 因此把 DNS 查询改用 TCP DNS 走隧道，其余 UDP 流量直接丢弃
+// （QUIC 等协议会自动回退到 TCP）。
+func (a *vpnAdapter) handleUDP(r *udp.ForwarderRequest) bool {
+	id := r.ID()
+	dst := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
 
-	a.core.log("DEBUG", "UDP 包: -> %s:%d", localAddr, localPort)
+	var wq waiter.Queue
+	ep, tcpipErr := r.CreateEndpoint(&wq)
+	if tcpipErr != nil {
+		a.core.log("DEBUG", "创建 UDP endpoint 失败 %s: %v", dst, tcpipErr)
+		return true
+	}
 
-	// 创建 UDP 连接
-	_ = r
-	_ = localAddr
-	_ = localPort
+	go a.serveUDP(gonet.NewUDPConn(&wq, ep), dst)
+	return true
+}
+
+// serveUDP 处理单条 UDP 会话。
+func (a *vpnAdapter) serveUDP(conn *gonet.UDPConn, dst string) {
+	defer conn.Close()
+
+	_, port, err := net.SplitHostPort(dst)
+	if err != nil || port != "53" {
+		return
+	}
+
+	buf := make([]byte, 4096)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+
+		resp, err := a.core.dnsQueryOverTCP(dst, buf[:n])
+		if err != nil {
+			a.core.log("DEBUG", "DNS 解析失败 %s: %v", dst, err)
+			return
+		}
+
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := conn.Write(resp); err != nil {
+			return
+		}
+	}
 }
 
 // relay 双向转发数据
@@ -316,10 +361,6 @@ func (a *vpnAdapter) relay(client net.Conn, remote net.Conn) {
 }
 
 // copyStream 把 src 的数据搬运到 dst，并把字节数累加到 counter。
-//
-// 旧实现在两个方向各抄了一遍同样的循环，且直接对共享的
-// core.vpnStats.TotalUpload / TotalDownload 做 `+=`——多个并发连接会同时
-// 自增同一字段，是实打实的数据竞争。改用适配器私有的原子计数器。
 func (a *vpnAdapter) copyStream(dst, src net.Conn, counter *atomic.Int64) {
 	buf := make([]byte, vpnRelayBufSize)
 	for {
@@ -377,14 +418,11 @@ func (a *vpnAdapter) readFromTUN(ctx context.Context) {
 		}
 
 		// 创建 packet buffer 并注入 netstack
-		data := buffer.NewViewWithData(append([]byte{}, buf[:n]...))
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-			ReserveHeaderBytes: 0,
+			Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...)),
 		})
-		pkt.Data = data.ToVectorisedView()
-
 		a.endpoint.InjectInbound(header.IPv4ProtocolNumber, pkt)
-		pkt.DecrementReference()
+		pkt.DecRef()
 	}
 }
 
@@ -406,79 +444,15 @@ func (a *vpnAdapter) writeToTUN(ctx context.Context) {
 			return
 		}
 
-		// 获取 IP 数据包
-		data := pkt.AsRange()
-		buf := make([]byte, data.Size())
-		if _, err := data.Read(buf); err != nil {
-			pkt.DecrementReference()
-			continue
-		}
+		view := pkt.ToView()
+		data := view.AsSlice()
+		_, err := a.tunFile.Write(data)
+		view.Release()
+		pkt.DecRef()
 
-		// 写入 TUN
-		if _, err := a.tunFile.Write(buf); err != nil {
+		if err != nil {
 			a.core.log("ERROR", "TUN 写入错误: %v", err)
-			pkt.DecrementReference()
 			return
 		}
-		pkt.DecrementReference()
 	}
-}
-
-// parseIPHeader 解析 IP 头获取目标地址
-func parseIPHeader(data []byte) (proto uint8, srcIP, dstIP net.IP, srcPort, dstPort uint16, err error) {
-	if len(data) < header.IPv4MinimumSize {
-		err = fmt.Errorf("packet too short")
-		return
-	}
-
-	ipHdr := header.IPv4(data)
-	if ipHdr.Version() != 4 {
-		err = fmt.Errorf("not IPv4")
-		return
-	}
-
-	proto = ipHdr.Protocol()
-	srcIP = net.IP(ipHdr.SourceAddress().AsSlice())
-	dstIP = net.IP(ipHdr.DestinationAddress().AsSlice())
-
-	hdrLen := int(ipHdr.HeaderLength())
-	if len(data) < hdrLen {
-		err = fmt.Errorf("packet shorter than header")
-		return
-	}
-
-	transportData := data[hdrLen:]
-
-	switch proto {
-	case header.TCPProtocolNumber:
-		if len(transportData) < header.TCPMinimumSize {
-			err = fmt.Errorf("TCP header too short")
-			return
-		}
-		tcpHdr := header.TCP(transportData)
-		srcPort = tcpHdr.SourcePort()
-		dstPort = tcpHdr.DestinationPort()
-
-	case header.UDPProtocolNumber:
-		if len(transportData) < header.UDPMinimumSize {
-			err = fmt.Errorf("UDP header too short")
-			return
-		}
-		udpHdr := header.UDP(transportData)
-		srcPort = udpHdr.SourcePort()
-		dstPort = udpHdr.DestinationPort()
-
-	default:
-		err = fmt.Errorf("unsupported protocol: %d", proto)
-		return
-	}
-
-	return
-}
-
-// htons 将 uint16 转为网络字节序
-func htons(val uint16) uint16 {
-	b := make([]byte, 2)
-	binary.BigEndian.PutUint16(b, val)
-	return binary.LittleEndian.Uint16(b)
 }

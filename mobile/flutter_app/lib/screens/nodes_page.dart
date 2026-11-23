@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 
 import '../models/node.dart';
 import '../services/vpn_service.dart';
+import '../utils/vpn_display.dart';
+import '../widgets/app_dialogs.dart';
 
-/// 节点页：VPN 总开关 + 节点列表 + 断开按钮。
+/// 节点页：节点列表、默认节点标记与连接切换。
 class NodesPage extends StatefulWidget {
   const NodesPage({super.key});
 
@@ -16,7 +18,6 @@ class _NodesPageState extends State<NodesPage> {
   @override
   void initState() {
     super.initState();
-    // 进入页面后异步拉取节点
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshNodes());
   }
 
@@ -26,48 +27,43 @@ class _NodesPageState extends State<NodesPage> {
       await vpn.getNodes();
     } catch (e) {
       if (!mounted) return;
-      _toast('获取节点失败：$e');
+      await showErrorDialog(context, e, title: '获取节点失败');
     }
   }
 
   void _toast(String msg) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+      SnackBar(content: Text(msg)),
     );
   }
 
-  Future<void> _onConnect(Node node) async {
+  Future<void> _onSelect(Node node) async {
     final vpn = context.read<VpnService>();
+    if (vpn.busy) return;
+    final wasActive = vpn.status == VpnStatus.vpnActive;
     try {
+      if (wasActive) await vpn.stopVPN();
+      await vpn.selectNode(node.id);
       await vpn.connectNode(node.id);
-      _toast('已选择节点：${node.name}');
-    } catch (e) {
-      _toast('连接节点失败：$e');
-    }
-  }
-
-  Future<void> _onToggleVpn(bool value) async {
-    final vpn = context.read<VpnService>();
-    try {
-      if (value) {
-        // 启动 VPN 需要一个 TUN fd，由原生层（Android VpnService）提供。
-        // 这里通过 MethodChannel 传递 -1 作为占位符，由原生侧处理申请流程。
+      if (wasActive) {
         await vpn.startVPN(-1);
-      } else {
-        await vpn.stopVPN();
       }
+      _toast(wasActive ? '已切换到 ${node.name}' : '已选择 ${node.name}');
     } catch (e) {
-      _toast('VPN 切换失败：$e');
+      if (!mounted) return;
+      await showErrorDialog(context, e, title: '连接节点失败');
     }
   }
 
-  Future<void> _onDisconnect() async {
+  Future<void> _disconnect() async {
     final vpn = context.read<VpnService>();
     try {
       await vpn.disconnect();
       _toast('已断开连接');
     } catch (e) {
-      _toast('断开失败：$e');
+      if (!mounted) return;
+      await showErrorDialog(context, e, title: '断开失败');
     }
   }
 
@@ -75,65 +71,111 @@ class _NodesPageState extends State<NodesPage> {
   Widget build(BuildContext context) {
     return Consumer<VpnService>(
       builder: (_, vpn, __) {
+        final scheme = Theme.of(context).colorScheme;
         final nodes = vpn.nodes;
-        final selectedId = vpn.selectedNodeId;
+        final defaultNode = vpn.defaultNode;
         final status = vpn.status;
 
         return RefreshIndicator(
           onRefresh: _refreshNodes,
           child: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              // VPN 总开关
-              _VpnSwitchCard(
-                status: status,
-                busy: vpn.busy,
-                onChanged: vpn.selectedNodeId == null ? null : _onToggleVpn,
+              // 当前连接状态
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                  child: Row(
+                    children: [
+                      Icon(
+                        status == VpnStatus.vpnActive
+                            ? Icons.shield_rounded
+                            : Icons.shield_outlined,
+                        size: 34,
+                        color: vpnStatusColor(status),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              vpnStatusLabel(status),
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              vpn.currentNode?.name ??
+                                  (defaultNode == null
+                                      ? '暂无可用节点'
+                                      : '默认节点：${defaultNode.name}'),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurface.withValues(alpha: 0.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (status != VpnStatus.disconnected)
+                        TextButton(
+                          onPressed: vpn.busy ? null : _disconnect,
+                          style: TextButton.styleFrom(
+                            foregroundColor: scheme.error,
+                            minimumSize: const Size(0, 34),
+                          ),
+                          child: const Text('断开', style: TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
 
-              // 节点列表头部
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    '节点列表',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    '${nodes.length} 个节点',
-                    style: const TextStyle(color: Colors.white54),
-                  ),
+                  const Text('节点列表',
+                      style: TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  Text('${nodes.length} 个节点',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurface.withValues(alpha: 0.45),
+                      )),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
 
               if (nodes.isEmpty)
-                const _EmptyHint(text: '暂无节点，下拉刷新')
-              else
-                ...nodes.map(
-                  (n) => _NodeTile(
-                    node: n,
-                    selected: n.id == selectedId,
-                    onTap: () => _onConnect(n),
-                  ),
-                ),
-
-              const SizedBox(height: 16),
-              // 断开按钮
-              if (status != VpnStatus.disconnected)
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: vpn.busy ? null : _onDisconnect,
-                    icon: const Icon(Icons.power_settings_new),
-                    label: const Text('断开连接'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.redAccent,
-                      side: const BorderSide(color: Colors.redAccent),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 48),
+                  child: Center(
+                    child: Text(
+                      '暂无节点，下拉刷新试试',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurface.withValues(alpha: 0.4),
+                      ),
                     ),
                   ),
-                ),
+                )
+              else
+                for (final node in nodes)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _NodeTile(
+                      node: node,
+                      selected: node.id == vpn.selectedNodeId,
+                      isDefault: node.id == defaultNode?.id,
+                      onTap: node.isOnline && !vpn.busy
+                          ? () => _onSelect(node)
+                          : null,
+                    ),
+                  ),
             ],
           ),
         );
@@ -142,132 +184,134 @@ class _NodesPageState extends State<NodesPage> {
   }
 }
 
-/// VPN 开关卡片
-class _VpnSwitchCard extends StatelessWidget {
-  const _VpnSwitchCard({
-    required this.status,
-    required this.busy,
-    required this.onChanged,
-  });
-
-  final VpnStatus status;
-  final bool busy;
-  final ValueChanged<bool>? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = status == VpnStatus.vpnActive;
-    return Card(
-      color: const Color(0xFF22223B),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-        child: Row(
-          children: [
-            Icon(
-              active ? Icons.shield : Icons.shield_outlined,
-              size: 40,
-              color: active ? Colors.greenAccent : Colors.white54,
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'VPN 开关',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    active ? '已启用' : '未启用',
-                    style: const TextStyle(color: Colors.white54, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            Switch.adaptive(
-              value: active,
-              onChanged: busy ? null : onChanged,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 节点条目
 class _NodeTile extends StatelessWidget {
   const _NodeTile({
     required this.node,
     required this.selected,
+    required this.isDefault,
     required this.onTap,
   });
 
   final Node node;
   final bool selected;
-  final VoidCallback onTap;
+  final bool isDefault;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final online = node.isOnline;
+
     return Card(
-      color: selected ? const Color(0xFF2A2A4E) : const Color(0xFF22223B),
+      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: selected
-            ? const BorderSide(color: Colors.indigoAccent, width: 1.5)
-            : BorderSide.none,
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: selected
+              ? scheme.primary.withValues(alpha: 0.6)
+              : scheme.onSurface.withValues(alpha: 0.06),
+          width: selected ? 1.4 : 1,
+        ),
       ),
-      child: ListTile(
-        onTap: online ? onTap : null,
-        leading: Icon(
-          Icons.public,
-          color: online ? Colors.indigoAccent : Colors.white30,
-        ),
-        title: Text(node.name),
-        subtitle: Text(
-          '${node.location} · ${node.address}:${node.port}',
-          style: const TextStyle(color: Colors.white54, fontSize: 12),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.circle,
-              size: 8,
-              color: online ? Colors.greenAccent : Colors.white30,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              online ? '在线' : '离线',
-              style: TextStyle(
-                color: online ? Colors.greenAccent : Colors.white30,
-                fontSize: 12,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: online
+                      ? scheme.primary.withValues(alpha: 0.10)
+                      : scheme.onSurface.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  Icons.public,
+                  size: 19,
+                  color: online
+                      ? scheme.primary
+                      : scheme.onSurface.withValues(alpha: 0.3),
+                ),
               ),
-            ),
-            if (selected) ...[
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            node.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (isDefault) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: scheme.primary.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text('默认',
+                                style: TextStyle(
+                                    fontSize: 9, color: scheme.primary)),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${node.location} · ${node.address}:${node.port}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurface.withValues(alpha: 0.45),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(width: 8),
-              const Icon(Icons.check_circle, color: Colors.indigoAccent),
+              if (selected)
+                Icon(Icons.check_circle, size: 19, color: scheme.primary)
+              else
+                Row(
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 7,
+                      color: online
+                          ? const Color(0xFF10B981)
+                          : scheme.onSurface.withValues(alpha: 0.3),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      online ? '在线' : '离线',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: online
+                            ? const Color(0xFF10B981)
+                            : scheme.onSurface.withValues(alpha: 0.35),
+                      ),
+                    ),
+                  ],
+                ),
             ],
-          ],
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _EmptyHint extends StatelessWidget {
-  const _EmptyHint({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 40),
-      child: Center(
-        child: Text(text, style: const TextStyle(color: Colors.white38)),
       ),
     );
   }

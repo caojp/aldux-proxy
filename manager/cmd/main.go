@@ -347,6 +347,7 @@ type repositories struct {
 	systemConfig   *repository.SystemConfigRepository
 	session        *repository.SessionRepository
 	userPreference *repository.UserPreferenceRepository
+	feedback       *repository.FeedbackRepository
 }
 
 func newRepositories(db *gorm.DB) repositories {
@@ -360,6 +361,7 @@ func newRepositories(db *gorm.DB) repositories {
 		systemConfig:   repository.NewSystemConfigRepository(db),
 		session:        repository.NewSessionRepository(db),
 		userPreference: repository.NewUserPreferenceRepository(db),
+		feedback:       repository.NewFeedbackRepository(db),
 	}
 }
 
@@ -462,6 +464,7 @@ func buildApp(cfg *config.ManagerConfig, cfgPath string, db *gorm.DB) (*app, err
 		LoginLogRepo:       repos.loginLog,
 		RateLimiter:        utils.NewAPIRateLimiter(nil),
 		UserPreferenceRepo: repos.userPreference,
+		FeedbackRepo:       repos.feedback,
 	})
 	// 配置热加载（管理员端点 /api/v1/admin/config/reload）
 	apiHandler.SetConfigReloader(buildConfigReloader(cfgPath, authService))

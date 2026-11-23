@@ -52,7 +52,8 @@ const (
 	shutdownTimeout = 30 * time.Second
 
 	// Manager 的 HTTP API 超时（handleManagerProxy 使用）
-	managerProxyTimeout = 30 * time.Second
+	// Manager 反代超时：反馈附件上传可达 20MB，移动网络下需要更长等待时间。
+	managerProxyTimeout = 5 * time.Minute
 
 	sessionCleanupInterval = 5 * time.Minute
 	sessionIdleTimeout     = 30 * time.Minute
@@ -79,7 +80,7 @@ const (
 )
 
 // managerProxyPrefixes 需要透传到 Manager HTTP API 的路径前缀。
-var managerProxyPrefixes = []string{"/api/v1/auth/", "/api/v1/user/", "/api/v1/captcha/"}
+var managerProxyPrefixes = []string{"/api/v1/auth/", "/api/v1/user/", "/api/v1/captcha/", "/api/v1/app/", "/api/v1/feedback"}
 
 // NodeServer 节点服务器
 type NodeServer struct {
@@ -653,8 +654,12 @@ func (ns *NodeServer) handleManagerProxy(w http.ResponseWriter, r *http.Request)
 
 	log := ns.log.Module(moduleProxy)
 
-	// 创建新请求
-	proxyReq, err := http.NewRequest(r.Method, ns.managerAPIURL(r.URL.Path), r.Body)
+	// 创建新请求（保留查询参数，例如反馈列表的分页参数）
+	targetURL := ns.managerAPIURL(r.URL.Path)
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+	proxyReq, err := http.NewRequest(r.Method, targetURL, r.Body)
 	if err != nil {
 		log.Error("Failed to create proxy request", err)
 		http.Error(w, "Proxy error", http.StatusInternalServerError)

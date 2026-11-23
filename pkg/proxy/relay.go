@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -67,6 +68,25 @@ func Relay(client, target net.Conn, clientReader io.Reader, onCopyErr func(direc
 
 	_, err := io.Copy(client, target)
 	report("download", err)
+}
+
+// Tunnel 在一条已建立的隧道流上完成 SOCKS5 CONNECT 握手。
+//
+// 节点端（node/internal/proxy.handleStream）把每一条多路复用流都当作一个
+// SOCKS5 会话：先读请求、再连目标。因此移动端把 TUN 里的 TCP 连接转发到节点时，
+// 必须先写入请求并读回应答，之后这条流才能当普通 net.Conn 使用。
+func Tunnel(conn net.Conn, host string, port uint16) (net.Conn, error) {
+	if _, err := conn.Write(buildConnectRequest(host, port)); err != nil {
+		return nil, err
+	}
+	resp, err := ReadResponse(conn)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Reply != Succeeded {
+		return nil, fmt.Errorf("socks5 connect to %s:%d failed: reply=%d", host, port, resp.Reply)
+	}
+	return conn, nil
 }
 
 // buildConnectRequest 构造 SOCKS5 CONNECT 请求报文（版本 + 命令 + 地址 + 端口）。

@@ -45,6 +45,9 @@ func NewDatabase(driver, dsn string) (*Database, error) {
 		&model.AuditLog{},
 		&model.UserSession{},
 		&model.UserPreference{},
+		&model.Feedback{},
+		&model.FeedbackMessage{},
+		&model.FeedbackAttachment{},
 	)
 	if err != nil {
 		return nil, err
@@ -708,4 +711,116 @@ func (r *UserPreferenceRepository) Update(userID uint, updates map[string]interf
 	pref.CreatedAt = now
 	pref.UpdatedAt = now
 	return r.db.Create(pref).Error
+}
+
+// FeedbackRepository 用户反馈仓库
+type FeedbackRepository struct {
+	db *gorm.DB
+}
+
+// NewFeedbackRepository 创建反馈仓库
+func NewFeedbackRepository(db *gorm.DB) *FeedbackRepository {
+	return &FeedbackRepository{db: db}
+}
+
+// attachmentMetaColumns 只取附件元信息，避免列表/详情把 BLOB 内容读进内存。
+const attachmentMetaColumns = "id, feedback_id, message_id, file_name, content_type, file_size, created_at"
+
+// Create 创建反馈
+func (r *FeedbackRepository) Create(feedback *model.Feedback) error {
+	now := time.Now()
+	feedback.CreatedAt = now
+	feedback.UpdatedAt = now
+	if feedback.Status == "" {
+		feedback.Status = model.FeedbackStatusOpen
+	}
+	return r.db.Create(feedback).Error
+}
+
+// GetByID 根据 ID 获取反馈
+func (r *FeedbackRepository) GetByID(id uint) (*model.Feedback, error) {
+	return findOne[model.Feedback](r.db.Where("id = ?", id))
+}
+
+// ListByUser 获取某个用户自己的反馈
+func (r *FeedbackRepository) ListByUser(userID uint, page, pageSize int) ([]*model.Feedback, int64, error) {
+	return Paginate[*model.Feedback](r.db, &model.Feedback{}, ListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    "updated_at DESC",
+		Filter: func(q *gorm.DB) *gorm.DB {
+			return q.Where("user_id = ?", userID)
+		},
+	})
+}
+
+// ListAll 管理员获取全部反馈，支持状态与关键词过滤。
+func (r *FeedbackRepository) ListAll(page, pageSize int, status, keyword string) ([]*model.Feedback, int64, error) {
+	return Paginate[*model.Feedback](r.db, &model.Feedback{}, ListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    "updated_at DESC",
+		Filter: func(q *gorm.DB) *gorm.DB {
+			if status != "" {
+				q = q.Where("status = ?", status)
+			}
+			if keyword != "" {
+				like := "%" + keyword + "%"
+				q = q.Where("username LIKE ? OR title LIKE ? OR description LIKE ?", like, like, like)
+			}
+			return q
+		},
+	})
+}
+
+// AddMessage 追加一条反馈消息
+func (r *FeedbackRepository) AddMessage(message *model.FeedbackMessage) error {
+	message.CreatedAt = time.Now()
+	return r.db.Create(message).Error
+}
+
+// ListMessages 获取反馈的全部消息（按时间正序）
+func (r *FeedbackRepository) ListMessages(feedbackID uint) ([]*model.FeedbackMessage, error) {
+	var messages []*model.FeedbackMessage
+	err := r.db.Where("feedback_id = ?", feedbackID).Order("created_at ASC, id ASC").Find(&messages).Error
+	return messages, err
+}
+
+// AddAttachment 保存一个附件
+func (r *FeedbackRepository) AddAttachment(att *model.FeedbackAttachment) error {
+	att.CreatedAt = time.Now()
+	return r.db.Create(att).Error
+}
+
+// ListAttachmentMeta 获取反馈的附件元信息（不含内容）
+func (r *FeedbackRepository) ListAttachmentMeta(feedbackID uint) ([]*model.FeedbackAttachment, error) {
+	var attachments []*model.FeedbackAttachment
+	err := r.db.Select(attachmentMetaColumns).
+		Where("feedback_id = ?", feedbackID).
+		Order("id ASC").
+		Find(&attachments).Error
+	return attachments, err
+}
+
+// GetAttachment 获取附件（含内容），用于下载
+func (r *FeedbackRepository) GetAttachment(id uint) (*model.FeedbackAttachment, error) {
+	return findOne[model.FeedbackAttachment](r.db.Where("id = ?", id))
+}
+
+// UpdateStatus 更新反馈状态
+func (r *FeedbackRepository) UpdateStatus(id uint, status string) error {
+	return r.db.Model(&model.Feedback{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"status":     status,
+		"updated_at": time.Now(),
+	}).Error
+}
+
+// Touch 更新最近回复时间与状态（回复后调用）
+func (r *FeedbackRepository) Touch(id uint, status string) error {
+	now := time.Now()
+	return r.db.Model(&model.Feedback{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"status":        status,
+		"last_reply_at": now,
+		"updated_at":    now,
+	}).Error
 }

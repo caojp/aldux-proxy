@@ -1,4 +1,4 @@
-import type { ApiResponse, User, Node, AuditLog, ErrorLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse, Notification } from '@/types';
+import type { ApiResponse, User, Node, AuditLog, ErrorLog, DashboardStats, LoginResponse, LoginRequest, RateLimitConfig, SliderCaptcha, VerifyCaptchaRequest, UserSession, TOTPStatus, TOTPSecret, TOTPVerifyResponse, Notification, FeedbackSummary, FeedbackDetail, FeedbackStatus } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -94,6 +94,64 @@ export function put<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>
 // DELETE 请求
 export function del<T>(endpoint: string): Promise<ApiResponse<T>> {
   return request<T>(endpoint, { method: 'DELETE' });
+}
+
+// 上传 multipart 请求（不手动设置 Content-Type，交给浏览器补 boundary）
+export async function upload<T>(
+  endpoint: string,
+  formData: FormData,
+): Promise<ApiResponse<T>> {
+  const headers: Record<string, string> = {};
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+
+    if (response.status === 401) {
+      setAuthToken(null);
+      window.dispatchEvent(new CustomEvent('auth:logout'));
+    }
+
+    const data = await response.json();
+    return data as ApiResponse<T>;
+  } catch (error) {
+    console.error('API Upload Error:', error);
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : 'Network error',
+    };
+  }
+}
+
+// 带鉴权拉取二进制（用于图片/视频预览与附件下载）
+export async function fetchBlob(endpoint: string): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, { headers });
+  if (!response.ok) {
+    if (response.status === 401) {
+      setAuthToken(null);
+      window.dispatchEvent(new CustomEvent('auth:logout'));
+    }
+    let message = `下载失败（HTTP ${response.status}）`;
+    try {
+      const data = await response.json();
+      if (data?.message) message = data.message;
+    } catch {
+      // 非 JSON 错误体，保留默认提示
+    }
+    throw new Error(message);
+  }
+  return response.blob();
 }
 
 // ==================== 认证 API ====================
@@ -248,4 +306,22 @@ export const totpAPI = {
 
 export const notificationAPI = {
   getNotifications: () => get<Notification[]>('/api/v1/user/notifications'),
+};
+
+// ==================== 反馈管理 API ====================
+
+export const feedbackAPI = {
+  list: (params?: { status?: string; keyword?: string; page?: number; page_size?: number }) =>
+    get<ListResponse<FeedbackSummary>>('/api/v1/admin/feedback', params),
+  get: (id: number) => get<FeedbackDetail>(`/api/v1/admin/feedback/${id}`),
+  reply: (id: number, content: string, files: File[]) => {
+    const form = new FormData();
+    form.append('content', content);
+    files.forEach((file) => form.append('attachments', file));
+    return upload<FeedbackDetail>(`/api/v1/admin/feedback/${id}/reply`, form);
+  },
+  updateStatus: (id: number, status: FeedbackStatus) =>
+    put<{ status: FeedbackStatus }>(`/api/v1/admin/feedback/${id}/status`, { status }),
+  attachmentBlob: (attachmentId: number) =>
+    fetchBlob(`/api/v1/feedback/attachments/${attachmentId}`),
 };

@@ -12,6 +12,7 @@ import {
   Key,
   User,
   Bell,
+  MessageSquare,
   ChevronLeft,
   ChevronRight,
   type LucideIcon,
@@ -31,6 +32,7 @@ const iconMap: Record<string, LucideIcon> = {
   key: Key,
   user: User,
   bell: Bell,
+  'message-square': MessageSquare,
 };
 
 interface SidebarProps {

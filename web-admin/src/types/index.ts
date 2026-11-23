@@ -168,6 +168,49 @@ export interface ApiResponse<T> {
   size?: number;
 }
 
+// ==================== 反馈 ====================
+
+export type FeedbackStatus = 'open' | 'replied' | 'closed';
+
+export interface FeedbackSummary {
+  id: number;
+  user_id: number;
+  username: string;
+  title: string;
+  description: string;
+  status: FeedbackStatus;
+  last_reply_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FeedbackAttachment {
+  id: number;
+  feedback_id: number;
+  message_id: number;
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  url: string;
+  created_at: string;
+}
+
+export interface FeedbackMessage {
+  id: number;
+  feedback_id: number;
+  sender_role: 'user' | 'admin';
+  sender_id: number;
+  sender_name: string;
+  content: string;
+  created_at: string;
+  attachments: FeedbackAttachment[];
+}
+
+export interface FeedbackDetail extends FeedbackSummary {
+  attachments: FeedbackAttachment[];
+  messages: FeedbackMessage[];
+}
+
 // Login Request
 export interface LoginRequest {
   username: string;

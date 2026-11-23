@@ -13,14 +13,15 @@ const (
 
 // 权限常量
 const (
-	PermUserManage   = "user:manage"   // 用户管理
-	PermNodeManage   = "node:manage"   // 节点管理
-	PermConfigManage = "config:manage" // 配置管理
-	PermSystemConfig = "system:config" // 系统配置管理
-	PermAuditView    = "audit:view"    // 审计日志查看
-	PermLogView      = "log:view"      // 日志查看
-	PermProxyUse     = "proxy:use"     // 使用代理
-	PermStatsView    = "stats:view"    // 查看统计
+	PermUserManage     = "user:manage"     // 用户管理
+	PermNodeManage     = "node:manage"     // 节点管理
+	PermConfigManage   = "config:manage"   // 配置管理
+	PermSystemConfig   = "system:config"   // 系统配置管理
+	PermAuditView      = "audit:view"      // 审计日志查看
+	PermLogView        = "log:view"        // 日志查看
+	PermProxyUse       = "proxy:use"       // 使用代理
+	PermStatsView      = "stats:view"      // 查看统计
+	PermFeedbackManage = "feedback:manage" // 反馈管理
 )
 
 // 角色权限映射
@@ -34,6 +35,7 @@ var rolePermissions = map[string][]string{
 		PermLogView,
 		PermProxyUse,
 		PermStatsView,
+		PermFeedbackManage,
 	},
 	RoleUser: {
 		PermProxyUse,
@@ -344,4 +346,68 @@ type UserPreference struct {
 // TableName 指定表名
 func (UserPreference) TableName() string {
 	return "user_preferences"
+}
+
+// 反馈状态常量
+const (
+	FeedbackStatusOpen    = "open"    // 待处理（用户最新发言）
+	FeedbackStatusReplied = "replied" // 已回复（管理员最新发言）
+	FeedbackStatusClosed  = "closed"  // 已关闭
+)
+
+// 反馈消息发送方角色
+const (
+	FeedbackSenderUser  = "user"
+	FeedbackSenderAdmin = "admin"
+)
+
+// Feedback - 用户反馈（工单）主体
+type Feedback struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	UserID      uint      `gorm:"index;not null" json:"user_id"`
+	Username    string    `gorm:"index;size:64;not null" json:"username"`
+	Title       string    `gorm:"size:128" json:"title"`
+	Description string    `gorm:"type:text" json:"description"`
+	Status      string    `gorm:"index;size:16;default:'open'" json:"status"`
+	LastReplyAt time.Time `json:"last_reply_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// TableName 指定表名
+func (Feedback) TableName() string {
+	return "feedbacks"
+}
+
+// FeedbackMessage - 反馈消息（用户提问 / 管理员回复）
+type FeedbackMessage struct {
+	ID         uint      `gorm:"primaryKey" json:"id"`
+	FeedbackID uint      `gorm:"index;not null" json:"feedback_id"`
+	SenderRole string    `gorm:"size:16;not null" json:"sender_role"` // user / admin
+	SenderID   uint      `json:"sender_id"`
+	SenderName string    `gorm:"size:64" json:"sender_name"`
+	Content    string    `gorm:"type:text" json:"content"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// TableName 指定表名
+func (FeedbackMessage) TableName() string {
+	return "feedback_messages"
+}
+
+// FeedbackAttachment - 反馈附件（图片/视频/文件，内容直接存数据库）
+type FeedbackAttachment struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	FeedbackID  uint      `gorm:"index;not null" json:"feedback_id"`
+	MessageID   uint      `gorm:"index;not null" json:"message_id"`
+	FileName    string    `gorm:"size:255;not null" json:"file_name"`
+	ContentType string    `gorm:"size:128" json:"content_type"`
+	FileSize    int64     `json:"file_size"`
+	Data        []byte    `gorm:"type:longblob" json:"-"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// TableName 指定表名
+func (FeedbackAttachment) TableName() string {
+	return "feedback_attachments"
 }

@@ -14,6 +14,7 @@ import { Sessions } from './pages/Sessions';
 import { TOTPSettings } from './pages/TOTPSettings';
 import { Profile } from './pages/Profile';
 import { Notifications } from './pages/Notifications';
+import { Feedback } from './pages/Feedback';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastContainer } from './components/Toast';
 
@@ -125,6 +126,14 @@ function App() {
           element={
             <ProtectedRoute>
               <Notifications />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/feedback"
+          element={
+            <ProtectedRoute>
+              <Feedback />
             </ProtectedRoute>
           }
         />

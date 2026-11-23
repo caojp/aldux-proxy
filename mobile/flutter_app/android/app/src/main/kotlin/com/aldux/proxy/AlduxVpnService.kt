@@ -45,7 +45,9 @@ class AlduxVpnService : VpnService() {
             }
             else -> startVpn()
         }
-        return START_STICKY
+        // 进程被系统杀掉后不重启：Go 侧连接与转发状态已随进程消失，
+        // 重启服务只会留下一个没有转发器的 TUN。
+        return START_NOT_STICKY
     }
 
     /**
@@ -73,6 +75,15 @@ class AlduxVpnService : VpnService() {
             builder.addRoute("0.0.0.0", 0)            // 接管所有流量
             builder.addDnsServer("8.8.8.8")           // DNS 服务器
             builder.setMtu(1500)                      // MTU
+
+            // 关键：把本应用排除在 VPN 之外。
+            // 否则 Go 核心到 manager / 节点的 TCP 连接也会被路由回自己的 TUN，
+            // 形成回环，导致节点连不上、流量全部黑洞。
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (e: Exception) {
+                Log.w(TAG, "排除本应用失败: ${e.message}")
+            }
 
             tunInterface = builder.establish()
 
@@ -140,12 +151,19 @@ class AlduxVpnService : VpnService() {
      */
     private fun buildNotification(text: String): Notification {
         val intent = Intent(this, MainActivity::class.java)
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val pendingIntent = PendingIntent.getActivity(this, 0, intent, flags)
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+
+        return builder
             .setContentTitle("Aldux Proxy")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_lock_lock)

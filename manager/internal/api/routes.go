@@ -106,6 +106,8 @@ func (h *APIHandler) routes() []route {
 		{pattern: "/api/health", handler: h.HealthCheck, methods: []string{get}},
 		{pattern: "/api/v1/captcha/slider", handler: h.GetSliderCaptcha, methods: []string{get}},
 		{pattern: "/api/v1/captcha/slider/verify", handler: h.VerifySliderCaptcha, methods: []string{post}},
+		// 移动端版本检查（公开）：返回最新 Android 版本号/下载地址/更新说明。
+		{pattern: "/api/v1/app/version", handler: h.GetAppVersion, methods: []string{get}},
 
 		// ---- 认证接口（按来源限流） ----
 		{pattern: "/api/v1/auth/login", handler: h.Login, methods: []string{post}, rateLimit: authRateLimit},
@@ -140,6 +142,25 @@ func (h *APIHandler) routes() []route {
 		},
 		{pattern: "/api/v1/nodes/online", handler: h.GetOnlineNodes, methods: []string{get}, auth: true, rateLimit: userRateLimit},
 		{pattern: "/api/v1/user/nodes", handler: h.GetUserNodes, methods: []string{get}, auth: true, rateLimit: userRateLimit},
+
+		// ---- 用户反馈 ----
+		{
+			pattern: "/api/v1/feedback", handler: h.HandleFeedbackRoot,
+			methods: []string{get, post}, auth: true, rateLimit: userRateLimit,
+		},
+		{
+			// 详情 / 回复 / 附件下载，由 handler 按子路径与 method 分发。
+			pattern: "/api/v1/feedback/", handler: h.HandleMyFeedback,
+			auth: true, rateLimit: userRateLimit,
+		},
+		{
+			pattern: "/api/v1/admin/feedback", handler: h.AdminListFeedbacks,
+			methods: []string{get}, auth: true, perm: model.PermFeedbackManage, rateLimit: userRateLimit,
+		},
+		{
+			pattern: "/api/v1/admin/feedback/", handler: h.HandleAdminFeedback,
+			auth: true, perm: model.PermFeedbackManage, rateLimit: userRateLimit,
+		},
 
 		// ---- 日志 ----
 		{

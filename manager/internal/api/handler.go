@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type APIHandler struct {
 	loginLogRepo       repository.LoginLogRepositoryInterface
 	rateLimiter        *utils.APIRateLimiter
 	userPreferenceRepo repository.UserPreferenceRepositoryInterface
+	feedbackRepo       *repository.FeedbackRepository
 
 	// configReloader 配置热加载函数，由 main 包注入（nil 时 /config/reload 返回 501）。
 	// 返回体为 { reloaded: [], restartRequired: [], errors: [] } 结构。
@@ -76,6 +78,7 @@ type HandlerDeps struct {
 	LoginLogRepo       repository.LoginLogRepositoryInterface
 	RateLimiter        *utils.APIRateLimiter
 	UserPreferenceRepo repository.UserPreferenceRepositoryInterface
+	FeedbackRepo       *repository.FeedbackRepository
 }
 
 // NewAPIHandler 创建API处理器
@@ -94,6 +97,7 @@ func NewAPIHandler(deps HandlerDeps) *APIHandler {
 		loginLogRepo:       deps.LoginLogRepo,
 		rateLimiter:        deps.RateLimiter,
 		userPreferenceRepo: deps.UserPreferenceRepo,
+		feedbackRepo:       deps.FeedbackRepo,
 	}
 }
 
@@ -145,6 +149,7 @@ var allMenus = []MenuGroup{
 			{Path: "/dashboard", Label: "仪表盘", Icon: "dashboard", Permission: model.PermStatsView},
 			{Path: "/users", Label: "用户管理", Icon: "users", Permission: model.PermUserManage},
 			{Path: "/nodes", Label: "节点管理", Icon: "server", Permission: model.PermNodeManage},
+			{Path: "/feedback", Label: "反馈管理", Icon: "message-square", Permission: model.PermFeedbackManage},
 		},
 	},
 	{
@@ -1482,4 +1487,22 @@ func (h *APIHandler) updateUserPreferences(w http.ResponseWriter, r *http.Reques
 	h.logSystemConfig(r, "user_preferences_update", updates)
 
 	h.writeSuccess(w, map[string]string{"message": "Preferences updated successfully"})
+}
+
+// GetAppVersion 返回移动端最新版本信息（公开接口，无需认证）。
+//
+// 版本号、下载地址与更新说明均可用环境变量覆盖，便于运维发版时无需改代码：
+// ANDROID_APP_VERSION / ANDROID_APP_DOWNLOAD_URL / ANDROID_APP_NOTES。
+func (h *APIHandler) GetAppVersion(w http.ResponseWriter, r *http.Request) {
+	version := strings.TrimSpace(os.Getenv("ANDROID_APP_VERSION"))
+	if version == "" {
+		version = "1.0.0"
+	}
+	h.writeSuccess(w, map[string]string{
+		"platform":     "android",
+		"version":      version,
+		"download_url": strings.TrimSpace(os.Getenv("ANDROID_APP_DOWNLOAD_URL")),
+		"notes":        strings.TrimSpace(os.Getenv("ANDROID_APP_NOTES")),
+		"released_at":  strings.TrimSpace(os.Getenv("ANDROID_APP_RELEASED_AT")),
+	})
 }
