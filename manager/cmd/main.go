@@ -296,6 +296,10 @@ var modelsToMigrate = []any{
 	&model.AuditLog{},
 	&model.SystemConfig{},
 	&model.UserSession{},
+	&model.UserPreference{},
+	&model.Feedback{},
+	&model.FeedbackMessage{},
+	&model.FeedbackAttachment{},
 }
 
 // dbPoolMaxOpenConns 等为数据库连接池参数，按架构评审建议配置：

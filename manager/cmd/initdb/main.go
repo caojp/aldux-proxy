@@ -35,6 +35,9 @@ func main() {
 		&model.ErrorLog{},
 		&model.SystemConfig{},
 		&model.LoginLog{},
+		&model.Feedback{},
+		&model.FeedbackMessage{},
+		&model.FeedbackAttachment{},
 	)
 	if err != nil {
 		fmt.Printf("Failed to migrate tables: %v\n", err)
