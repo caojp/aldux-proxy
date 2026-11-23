@@ -80,7 +80,7 @@ const (
 )
 
 // managerProxyPrefixes 需要透传到 Manager HTTP API 的路径前缀。
-var managerProxyPrefixes = []string{"/api/v1/auth/", "/api/v1/user/", "/api/v1/captcha/", "/api/v1/app/", "/api/v1/feedback"}
+var managerProxyPrefixes = []string{"/api/v1/auth/", "/api/v1/user/", "/api/v1/captcha/", "/api/v1/app/", "/api/v1/feedback", "/api/v1/feedback/"}
 
 // NodeServer 节点服务器
 type NodeServer struct {

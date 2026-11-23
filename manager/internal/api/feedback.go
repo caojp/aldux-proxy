@@ -340,7 +340,16 @@ func (h *APIHandler) saveFeedbackMessage(
 	if senderRole == model.FeedbackSenderAdmin {
 		status = model.FeedbackStatusReplied
 	}
-	return h.feedbackRepo.Touch(feedback.ID, status)
+	if err := h.feedbackRepo.Touch(feedback.ID, status); err != nil {
+		return err
+	}
+
+	// 同步内存中的主体，保证本次响应返回最新状态与最近回复时间。
+	now := time.Now()
+	feedback.Status = status
+	feedback.LastReplyAt = now
+	feedback.UpdatedAt = now
+	return nil
 }
 
 // replyFeedback 用户或管理员回复反馈。
