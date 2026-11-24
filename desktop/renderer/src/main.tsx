@@ -6,6 +6,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import About from './pages/About';
+import Feedback from './pages/Feedback';
 import { useAppStore } from './store';
 import { setOnTokenExpired, disconnectBeforeLogout } from './utils/api';
 import { applyTheme, watchSystemTheme, type ThemeMode } from './utils/theme';
@@ -111,6 +112,7 @@ function AppInner() {
         <Route path="/dashboard" element={isLoggedIn ? <Dashboard /> : <Navigate to="/login" />} />
         <Route path="/settings" element={isLoggedIn ? <Settings /> : <Navigate to="/login" />} />
         <Route path="/about" element={isLoggedIn ? <About /> : <Navigate to="/login" />} />
+        <Route path="/feedback" element={isLoggedIn ? <Feedback /> : <Navigate to="/login" />} />
         <Route path="*" element={<Navigate to={isLoggedIn ? '/dashboard' : '/login'} />} />
       </Routes>
 

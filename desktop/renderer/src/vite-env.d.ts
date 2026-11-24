@@ -83,6 +83,23 @@ export interface ElectronAPI {
   ) => Promise<void>;
   setSystemProxy?: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
   getSystemProxyStatus?: () => Promise<{ enabled: boolean; supported: boolean; detail?: string }>;
+  /** 启用/停用 TUN 模式（与系统代理互斥，启用时可能弹出管理员授权） */
+  setTunMode?: (enabled: boolean) => Promise<{
+    supported: boolean;
+    platform: string;
+    enabled: boolean;
+    starting: boolean;
+    interfaceName: string;
+    error: string;
+  }>;
+  getTunStatus?: () => Promise<{
+    supported: boolean;
+    platform: string;
+    enabled: boolean;
+    starting: boolean;
+    interfaceName: string;
+    error: string;
+  }>;
   setCloseToTray?: (enabled: boolean) => Promise<void>;
   // ---- 窗口置顶 / 开机自启 ----
   setAlwaysOnTop?: (enabled: boolean) => Promise<{ success: boolean; message: string }>;

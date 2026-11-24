@@ -173,6 +173,11 @@ func handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 只有用户主动断开才停止 TUN；意外断线后的自动重连继续复用已提权 helper。
+	if err := defaultTunManager.stop(); err != nil {
+		addLog("ERROR", fmt.Sprintf("Failed to stop TUN during disconnect: %v", err))
+	}
+
 	// 用户主动断开 → 立即取消可能正在进行的自动重连（即使下面 TryLock 失败也要生效，
 	// 否则自动重连协程返回后会把"自动重连失败"误写成断开原因）。
 	// 顺带在同一临界区取出进程句柄快照：currentProc/clientCmd 由 prepareAndLaunch 与

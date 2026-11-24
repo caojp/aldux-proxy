@@ -78,6 +78,7 @@ const defaultConfig: AppConfig = {
   notifyOnConnect: true,
   notifyOnDisconnect: true,
   notifyOnTraffic: true,
+  tunMode: false,
 };
 
 export const useAppStore = create<AppState>((set, get) => ({

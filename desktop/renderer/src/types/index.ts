@@ -60,6 +60,18 @@ export interface AppConfig {
   notifyOnDisconnect: boolean;
   /** 流量用量达到阈值时提醒 */
   notifyOnTraffic: boolean;
+  /** 连接后使用 TUN 模式（全局流量接管，与系统代理互斥） */
+  tunMode: boolean;
+}
+
+/** TUN 运行时状态（来自本机 Go 后端 /api/tun） */
+export interface TunRuntimeStatus {
+  supported: boolean;
+  platform: string;
+  enabled: boolean;
+  starting: boolean;
+  interfaceName: string;
+  error: string;
 }
 
 export interface TrafficStats {
@@ -119,4 +131,67 @@ export interface LoginRequest {
   captcha_id?: string;
   captcha_slider_x?: number;
   totp_code?: string;
+}
+
+// ── 意见反馈 ──────────────────────────────────────────────
+
+/** 反馈状态：open=待处理 / replied=已回复 / closed=已关闭 */
+export type FeedbackStatus = 'open' | 'replied' | 'closed';
+
+export interface FeedbackAttachment {
+  id: number;
+  feedback_id: number;
+  message_id: number;
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  url: string;
+  created_at: string;
+}
+
+export interface FeedbackMessage {
+  id: number;
+  feedback_id: number;
+  sender_role: 'user' | 'admin';
+  sender_id: number;
+  sender_name: string;
+  content: string;
+  created_at: string;
+  attachments: FeedbackAttachment[];
+}
+
+/** 列表项（不含 messages/attachments 详情） */
+export interface FeedbackSummary {
+  id: number;
+  user_id: number;
+  username: string;
+  title: string;
+  description: string;
+  status: FeedbackStatus;
+  last_reply_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 详情：在 Summary 基础上附带消息时间线与附件 */
+export interface FeedbackDetail extends FeedbackSummary {
+  messages: FeedbackMessage[];
+  attachments: FeedbackAttachment[];
+}
+
+export interface FeedbackListResponse {
+  success: boolean;
+  data?: {
+    items: FeedbackSummary[];
+    total: number;
+    page: number;
+    size: number;
+  };
+  message?: string;
+}
+
+export interface FeedbackDetailResponse {
+  success: boolean;
+  data?: FeedbackDetail;
+  message?: string;
 }

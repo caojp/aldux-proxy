@@ -308,6 +308,7 @@ export function callLocalBackend(
   apiPath: string,
   method: 'GET' | 'POST' = 'POST',
   timeoutMs = 4000,
+  body?: unknown,
 ): Promise<any | null> {
   return new Promise((resolve) => {
     let settled = false;
@@ -318,6 +319,7 @@ export function callLocalBackend(
     };
 
     try {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
       const req = http.request(
         {
           host: '127.0.0.1',
@@ -325,17 +327,20 @@ export function callLocalBackend(
           path: apiPath,
           method,
           timeout: timeoutMs,
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
+          },
         },
         (res) => {
-          let body = '';
+          let text = '';
           res.setEncoding('utf8');
           res.on('data', (chunk) => {
-            body += chunk;
+            text += chunk;
           });
           res.on('end', () => {
             try {
-              done(body ? JSON.parse(body) : null);
+              done(text ? JSON.parse(text) : null);
             } catch {
               done(null);
             }
@@ -347,7 +352,7 @@ export function callLocalBackend(
         req.destroy();
         done(null);
       });
-      req.end();
+      req.end(payload);
     } catch {
       done(null);
     }

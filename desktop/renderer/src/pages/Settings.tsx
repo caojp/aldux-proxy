@@ -20,9 +20,11 @@ import {
   Power,
   Download,
   Rocket,
+  Router,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { changePassword, getUserPreferences, updateUserPreferences } from '../utils/api';
+import type { TunRuntimeStatus } from '../types';
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -103,7 +105,7 @@ function SwitchRow({
 
 export default function Settings() {
   const navigate = useNavigate();
-  const { config, updateConfig, addLog, token } = useAppStore();
+  const { config, updateConfig, addLog, token, connection } = useAppStore();
 
   const [socksPort, setSocksPort] = useState(config.socksPort);
   const [httpPort, setHttpPort] = useState(config.httpPort);
@@ -139,6 +141,17 @@ export default function Settings() {
   const [systemProxySupported, setSystemProxySupported] = useState(true);
   const [systemProxyEnabled, setSystemProxyEnabled] = useState(false);
   const [systemProxyLoading, setSystemProxyLoading] = useState(false);
+
+  const [tunStatus, setTunStatus] = useState<TunRuntimeStatus>({
+    supported: false,
+    platform: '',
+    enabled: false,
+    starting: false,
+    interfaceName: '',
+    error: '',
+  });
+  const [tunLoading, setTunLoading] = useState(false);
+  const [tunNotice, setTunNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
   const [rememberPassword, setRememberPassword] = useState(config.rememberPassword);
   const [autoLogin, setAutoLogin] = useState(config.autoLogin);
@@ -223,6 +236,16 @@ export default function Settings() {
       return off;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // TUN 运行时状态（用于展示接口名与错误，避免开关与真实状态不一致）
+  useEffect(() => {
+    const loadTunStatus = async () => {
+      if (!window.electronAPI?.getTunStatus) return;
+      const st = await window.electronAPI.getTunStatus();
+      if (st) setTunStatus(st);
+    };
+    loadTunStatus();
   }, []);
 
   // P1 改造：窗口置顶 / 开机自启 即时生效
@@ -371,6 +394,11 @@ export default function Settings() {
 
   const handleToggleSystemProxy = async (enabled: boolean) => {
     if (!window.electronAPI?.setSystemProxy) return;
+    if (enabled && tunStatus.enabled) {
+      setSystemProxyEnabled(false);
+      addLog('warn', 'TUN 模式已启用，系统代理与 TUN 互斥，请先关闭 TUN');
+      return;
+    }
     try {
       setSystemProxyLoading(true);
       const port: number = proxyType === 'http' ? httpPort : socksPort;
@@ -385,6 +413,76 @@ export default function Settings() {
       addLog('error', '设置系统代理失败');
     } finally {
       setSystemProxyLoading(false);
+    }
+  };
+
+  // TUN 开关：未连接时只保存偏好；已连接时立即启停（启用需管理员授权）
+  const handleToggleTun = async (enabled: boolean) => {
+    updateConfig({ tunMode: enabled });
+    setTunNotice(null);
+
+    if (!window.electronAPI?.setTunMode) {
+      setTunNotice({ type: 'error', message: '当前环境不支持 TUN 模式' });
+      return;
+    }
+    if (!connection.connected) {
+      setTunNotice({
+        type: 'info',
+        message: enabled ? '已开启：下次连接成功后自动启用 TUN 模式' : '已关闭 TUN 模式',
+      });
+      return;
+    }
+
+    const port: number = proxyType === 'http' ? httpPort : socksPort;
+    setTunLoading(true);
+    setTunNotice({ type: 'info', message: enabled ? '正在请求管理员权限并启动 TUN…' : '正在停用 TUN…' });
+    try {
+      if (enabled) {
+        // TUN 与系统代理互斥：启用前先关掉系统代理
+        try {
+          await window.electronAPI.setSystemProxy?.(false, port, proxyType);
+          setSystemProxyEnabled(false);
+        } catch {
+          /* 清理失败不阻断，主进程启用 TUN 时还会再清理一次 */
+        }
+      }
+
+      const st = await window.electronAPI.setTunMode(enabled);
+      if (st) setTunStatus(st);
+
+      if (enabled && st?.enabled) {
+        const detail = st.interfaceName ? `（${st.interfaceName}）` : '';
+        setTunNotice({ type: 'success', message: `TUN 模式已启用${detail}` });
+        addLog('info', `TUN 模式已启用${detail}`);
+      } else if (enabled) {
+        const msg = st?.error || '启用失败（可能取消了管理员授权）';
+        setTunNotice({ type: 'error', message: msg });
+        addLog('error', `TUN 启用失败: ${msg}`);
+        // 未能启用 TUN 时恢复系统代理，避免完全断网
+        try {
+          const ok = await window.electronAPI.setSystemProxy?.(true, port, proxyType);
+          if (ok) setSystemProxyEnabled(true);
+        } catch {
+          /* 忽略 */
+        }
+      } else if (st?.error) {
+        setTunNotice({ type: 'error', message: st.error });
+        addLog('error', `TUN 停用失败: ${st.error}`);
+      } else {
+        setTunNotice({ type: 'success', message: 'TUN 模式已停用' });
+        addLog('info', 'TUN 模式已停用');
+        // 停用后仍保持连接 → 恢复系统代理
+        try {
+          const ok = await window.electronAPI.setSystemProxy?.(true, port, proxyType);
+          if (ok) setSystemProxyEnabled(true);
+        } catch {
+          /* 忽略 */
+        }
+      }
+    } catch (e: any) {
+      setTunNotice({ type: 'error', message: String(e?.message || e) });
+    } finally {
+      setTunLoading(false);
     }
   };
 
@@ -620,6 +718,46 @@ export default function Settings() {
               />
             </SectionCard>
           )}
+
+          {/* TUN 模式 */}
+          <SectionCard icon={<Router size={17} />} title="TUN 模式" desc="接管系统全部流量（与系统代理互斥）">
+            <SwitchRow
+              title={tunStatus.enabled ? 'TUN 模式已启用' : '连接后启用 TUN 模式'}
+              desc={
+                tunStatus.enabled && tunStatus.interfaceName
+                  ? `虚拟网卡：${tunStatus.interfaceName}`
+                  : '开启后所有应用流量经虚拟网卡进入代理；启用时需要管理员授权'
+              }
+              checked={connection.connected ? tunStatus.enabled : config.tunMode}
+              onChange={handleToggleTun}
+              disabled={tunLoading}
+            />
+            <p className="text-xs text-fg-tertiary">
+              启用后会自动关闭系统代理；停用时会按当前连接恢复系统代理。需要先连接代理节点。
+            </p>
+            {!tunStatus.supported && tunStatus.error && (
+              <p className="text-xs" style={{ color: 'rgb(var(--warn))' }}>
+                TUN 当前不可用：{tunStatus.error}
+              </p>
+            )}
+            {tunLoading && (
+              <p className="text-xs text-fg-tertiary">正在配置系统路由与网卡，请在弹出的授权框中确认…</p>
+            )}
+            {tunNotice && !tunLoading && (
+              <p
+                className="text-xs"
+                style={
+                  tunNotice.type === 'success'
+                    ? { color: 'rgb(var(--ok))' }
+                    : tunNotice.type === 'error'
+                    ? { color: 'rgb(var(--error))' }
+                    : undefined
+                }
+              >
+                {tunNotice.message}
+              </p>
+            )}
+          </SectionCard>
 
           {/* 行为 */}
           <SectionCard icon={<Power size={17} />} title="行为" desc="窗口与电源相关">

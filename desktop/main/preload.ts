@@ -71,6 +71,16 @@ export interface CloseConfirmRequestPayload {
 /** 用户在关闭确认弹窗中的选择 */
 export type CloseConfirmChoice = 'quit' | 'minimize' | 'cancel';
 
+/** TUN 运行时状态（由 Go 后端 /api/tun 返回） */
+export interface TunStatusPayload {
+  supported: boolean;
+  platform: string;
+  enabled: boolean;
+  starting: boolean;
+  interfaceName: string;
+  error: string;
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getPlatform: () => ipcRenderer.invoke('get-platform') as Promise<string>,
@@ -106,6 +116,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') =>
     ipcRenderer.invoke('set-system-proxy', enabled, port, proxyType),
   getSystemProxyStatus: () => ipcRenderer.invoke('get-system-proxy-status'),
+  /** 启用/停用 TUN 模式（与系统代理互斥，启用时可能弹出管理员授权） */
+  setTunMode: (enabled: boolean) => ipcRenderer.invoke('set-tun-mode', enabled) as Promise<TunStatusPayload>,
+  getTunStatus: () => ipcRenderer.invoke('get-tun-status') as Promise<TunStatusPayload>,
   setCloseToTray: (enabled: boolean) => ipcRenderer.invoke('set-close-to-tray', enabled),
   // ---- 窗口置顶 / 开机自启（P1 改造）----
   setAlwaysOnTop: (enabled: boolean): Promise<{ success: boolean; message: string }> =>
@@ -174,6 +187,8 @@ declare global {
       ) => Promise<void>;
       setSystemProxy: (enabled: boolean, port: number, proxyType: 'http' | 'socks5') => Promise<boolean>;
       getSystemProxyStatus: () => Promise<{ enabled: boolean; supported: boolean; detail?: string }>;
+      setTunMode: (enabled: boolean) => Promise<TunStatusPayload>;
+      getTunStatus: () => Promise<TunStatusPayload>;
       setCloseToTray: (enabled: boolean) => Promise<void>;
       setAlwaysOnTop: (enabled: boolean) => Promise<{ success: boolean; message: string }>;
       setAutoLaunch: (enabled: boolean) => Promise<{ success: boolean; message: string }>;

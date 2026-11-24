@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { LoginResponse, ConnectRequest, ConnectResponse, UserInfo, ServerInfo, SliderCaptcha } from '../types';
+import { LoginResponse, ConnectRequest, ConnectResponse, UserInfo, ServerInfo, SliderCaptcha, FeedbackListResponse, FeedbackDetailResponse } from '../types';
 import { useAppStore } from '../store';
 
 // Token 过期回调（由应用入口设置）
@@ -537,6 +537,25 @@ export async function disconnectProxy(): Promise<ConnectResponse> {
 // 获取连接状态（通过本地 API）
 // ok=false 表示本地后端不可达（区别于"后端可达但未连接"），
 // 调用方必须据此避免把"后端没响应"误判成"连接已断开"。
+export async function getTunTraffic(): Promise<{
+  active: boolean;
+  uploadTotal: number;
+  downloadTotal: number;
+  uploadRate: number;
+  downloadRate: number;
+} | null> {
+  const url = `${getLocalApiUrlSync()}/tun/traffic`;
+  const data = await localApiGet<any>(url, 3000);
+  if (!data) return null;
+  return {
+    active: data.active === true,
+    uploadTotal: Number(data.uploadTotal) || 0,
+    downloadTotal: Number(data.downloadTotal) || 0,
+    uploadRate: Number(data.uploadRate) || 0,
+    downloadRate: Number(data.downloadRate) || 0,
+  };
+}
+
 export async function getConnectionStatus(): Promise<{
   connected: boolean;
   serverName: string;
@@ -674,5 +693,137 @@ export async function checkTokenValid(nodeApiUrl: string): Promise<{ valid: bool
       expired,
       message: expired ? 'Token 已过期' : (error.message || 'Token 验证失败'),
     };
+  }
+}
+
+// ── 意见反馈 API（经节点代理 → manager /api/v1/feedback）──────────────
+//
+// 与移动端一致：创建/回复均为 multipart/form-data，正文+附件一起提交；
+// 单文件 ≤20MB、每条消息 ≤6 个附件。axios 在 data 为 FormData 时会自动带上
+// boundary，但必须清掉实例默认的 application/json，否则后端 ParseMultipartForm 失败。
+
+const FEEDBACK_MAX_FILES = 6;
+const FEEDBACK_MAX_FILE_SIZE = 20 * 1024 * 1024;
+
+function extractApiError(error: any, fallback: string): string {
+  return (
+    error?.response?.data?.message ||
+    error?.response?.data?.error ||
+    error?.message ||
+    fallback
+  );
+}
+
+/** 校验待上传附件（数量与单文件大小），返回错误信息或 null。 */
+export function validateFeedbackFiles(files: File[]): string | null {
+  if (files.length > FEEDBACK_MAX_FILES) {
+    return `附件数量超出限制（最多 ${FEEDBACK_MAX_FILES} 个）`;
+  }
+  for (const f of files) {
+    if (f.size > FEEDBACK_MAX_FILE_SIZE) {
+      return `附件「${f.name}」超过 20MB 限制`;
+    }
+  }
+  return null;
+}
+
+/** 我的反馈列表 */
+export async function listMyFeedbacks(
+  nodeApiUrl: string,
+  page = 1,
+  size = 20
+): Promise<FeedbackListResponse> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/feedback`, {
+      params: { page, size },
+    });
+    return response.data;
+  } catch (error: any) {
+    return { success: false, message: extractApiError(error, '获取反馈列表失败') };
+  }
+}
+
+/** 反馈详情（含消息时间线与附件） */
+export async function getFeedback(
+  nodeApiUrl: string,
+  id: number
+): Promise<FeedbackDetailResponse> {
+  try {
+    const response = await api.get(`${nodeApiUrl}/api/v1/feedback/${id}`);
+    return response.data;
+  } catch (error: any) {
+    return { success: false, message: extractApiError(error, '获取反馈详情失败') };
+  }
+}
+
+/** 创建反馈（multipart：title + description + attachments[]） */
+export async function createFeedback(
+  nodeApiUrl: string,
+  payload: { title: string; description: string; files: File[] }
+): Promise<FeedbackDetailResponse> {
+  const fileError = validateFeedbackFiles(payload.files);
+  if (fileError) return { success: false, message: fileError };
+  try {
+    const form = new FormData();
+    form.append('title', payload.title);
+    form.append('description', payload.description);
+    for (const f of payload.files) form.append('attachments', f, f.name);
+    const response = await api.post(`${nodeApiUrl}/api/v1/feedback`, form, {
+      headers: { 'Content-Type': undefined },
+      timeout: 120000,
+    });
+    return response.data;
+  } catch (error: any) {
+    return { success: false, message: extractApiError(error, '提交反馈失败') };
+  }
+}
+
+/** 回复反馈（multipart：content + attachments[]） */
+export async function replyFeedback(
+  nodeApiUrl: string,
+  id: number,
+  payload: { content: string; files: File[] }
+): Promise<FeedbackDetailResponse> {
+  const fileError = validateFeedbackFiles(payload.files);
+  if (fileError) return { success: false, message: fileError };
+  try {
+    const form = new FormData();
+    form.append('content', payload.content);
+    for (const f of payload.files) form.append('attachments', f, f.name);
+    const response = await api.post(`${nodeApiUrl}/api/v1/feedback/${id}`, form, {
+      headers: { 'Content-Type': undefined },
+      timeout: 120000,
+    });
+    return response.data;
+  } catch (error: any) {
+    return { success: false, message: extractApiError(error, '回复失败') };
+  }
+}
+
+/**
+ * 下载反馈附件。经鉴权 GET 拉取 blob 后触发浏览器保存，
+ * 避免直接打开链接时丢失 Authorization 头导致 401。
+ */
+export async function downloadFeedbackAttachment(
+  nodeApiUrl: string,
+  attachment: { id: number; file_name: string }
+): Promise<{ success: boolean; message?: string }> {
+  try {
+    const response = await api.get(
+      `${nodeApiUrl}/api/v1/feedback/attachments/${attachment.id}`,
+      { responseType: 'blob', timeout: 120000 }
+    );
+    const blob = new Blob([response.data]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = attachment.file_name || `attachment-${attachment.id}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, message: extractApiError(error, '下载附件失败') };
   }
 }

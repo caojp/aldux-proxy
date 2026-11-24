@@ -471,6 +471,31 @@ select.input option {
   color: rgb(var(--danger));
 }
 
+/* 胶囊形小按钮：用于标题行的主题切换等轻量操作 */
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: rgb(var(--bg-inset));
+  border: 1px solid rgb(var(--border-subtle));
+  color: rgb(var(--fg-secondary));
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.chip-btn:hover {
+  background: rgb(var(--bg-hover));
+  border-color: rgb(var(--border-default));
+  color: rgb(var(--fg-primary));
+}
+
 /* 兼容旧类名 */
 .glass {
   background: rgb(var(--bg-surface));

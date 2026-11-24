@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -101,7 +102,46 @@ func main() {
 	// Allow customizable listen port via -port flag. Default ":18080".
 	// Examples: -port :18081  /  -port 18081
 	portFlag := flag.String("port", ":18080", "Listen address for the backend API server (e.g. :18080 or 18081)")
+	tunHelper := flag.Bool("tun-helper", false, "Run the elevated TUN helper")
+	tunControl := flag.String("tun-control", "", "TUN helper control address")
+	tunControlToken := flag.String("tun-control-token", "", "TUN helper control token")
+	tunSocks := flag.String("tun-socks", "", "Local SOCKS5 address for TUN")
+	tunServerHost := flag.String("tun-server-host", "", "Proxy server address for TUN")
+	tunServerPort := flag.Int("tun-server-port", 0, "Proxy server port for TUN")
+	tunServerIPs := flag.String("tun-server-ips", "", "Resolved proxy server IPv4 addresses")
 	flag.Parse()
+
+	if *tunHelper {
+		// helper 运行在隐藏的控制台里，任何 panic 都必须落盘，否则只能看到“未连接就退出”。
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				writeTunHelperLog("TUN helper panic: %v\n%s", recovered, debug.Stack())
+				os.Exit(1)
+			}
+		}()
+		// 提权后系统会为 helper 新建一个控制台窗口，这里第一时间隐藏它。
+		hideConsoleWindow()
+		var serverIPs []string
+		for _, ip := range strings.Split(*tunServerIPs, ",") {
+			if ip = strings.TrimSpace(ip); ip != "" {
+				serverIPs = append(serverIPs, ip)
+			}
+		}
+		err := runTunHelper(tunConfig{
+			ControlAddress: *tunControl,
+			ControlToken:   *tunControlToken,
+			SocksAddress:   *tunSocks,
+			ServerHost:     *tunServerHost,
+			ServerPort:     *tunServerPort,
+			ServerIPs:      serverIPs,
+		})
+		if err != nil {
+			writeTunHelperLog("TUN helper failed: %v", err)
+			fmt.Fprintf(os.Stderr, "TUN helper failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	addr := *portFlag
 	if !strings.HasPrefix(addr, ":") {
@@ -123,6 +163,7 @@ func main() {
 	go handleShutdown()
 
 	if err := http.ListenAndServe(addr, nil); err != nil {
+		_ = defaultTunManager.stop()
 		addLog("ERROR", fmt.Sprintf("Backend listen failed: %v", err))
 		fmt.Printf("Backend listen failed: %v\n", err)
 		os.Exit(1)
@@ -138,6 +179,8 @@ func registerRoutes() {
 	http.HandleFunc("/api/logs/clear", handleClearLogs)
 	http.HandleFunc("/api/token", handleToken)
 	http.HandleFunc("/api/events", handleSSE)
+	http.HandleFunc("/api/tun", handleTun)
+	http.HandleFunc("/api/tun/traffic", handleTunTraffic)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		setCORSHeaders(w)
@@ -153,6 +196,10 @@ func handleShutdown() {
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
 	<-shutdown
+
+	if err := defaultTunManager.stop(); err != nil {
+		addLog("ERROR", fmt.Sprintf("Failed to stop TUN during backend shutdown: %v", err))
+	}
 
 	clientMutex.Lock()
 	cmd := clientCmd

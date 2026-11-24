@@ -926,6 +926,61 @@ ipcMain.handle('get-system-proxy-status', async () => {
   return await getSystemProxyStatus();
 });
 
+// ---- TUN 模式：数据面由 Go 后端（wintun/utun + 本地 SOCKS5）承担 ----
+// TUN 与系统代理互斥：启用 TUN 前先清掉本应用设置的系统代理，
+// 避免同一条流量被系统代理和 TUN 重复接管。
+interface TunStatusPayload {
+  supported: boolean;
+  platform: string;
+  enabled: boolean;
+  starting: boolean;
+  interfaceName: string;
+  error: string;
+}
+
+function tunStatusFallback(message = '本地后端未运行'): TunStatusPayload {
+  return {
+    supported: false,
+    platform: process.platform,
+    enabled: false,
+    starting: false,
+    interfaceName: '',
+    error: message,
+  };
+}
+
+function normalizeTunStatus(raw: any): TunStatusPayload {
+  if (!raw || typeof raw !== 'object') return tunStatusFallback();
+  const fallback = tunStatusFallback('');
+  return {
+    supported: raw.supported === true,
+    platform: typeof raw.platform === 'string' && raw.platform ? raw.platform : fallback.platform,
+    enabled: raw.enabled === true,
+    starting: raw.starting === true,
+    interfaceName: typeof raw.interfaceName === 'string' ? raw.interfaceName : '',
+    error: typeof raw.error === 'string' ? raw.error : '',
+  };
+}
+
+ipcMain.handle('get-tun-status', async (): Promise<TunStatusPayload> => {
+  return normalizeTunStatus(await callLocalBackend('/api/tun', 'GET', 3000));
+});
+
+ipcMain.handle('set-tun-mode', async (_event, enabled: unknown): Promise<TunStatusPayload> => {
+  const want = enabled === true;
+  if (want) {
+    try {
+      await cleanupSystemProxy();
+      setAppSetSystemProxy(false);
+    } catch (e) {
+      console.warn('[TUN] Failed to clear system proxy before enabling TUN:', e);
+    }
+  }
+  // 启用会弹管理员授权框，超时必须覆盖用户操作时间；停用只需等系统回滚。
+  const timeoutMs = want ? 150000 : 30000;
+  return normalizeTunStatus(await callLocalBackend('/api/tun', 'POST', timeoutMs, { enabled: want }));
+});
+
 // 网络诊断 / 修复（实现见 network-diagnose.ts）
 registerNetworkDiagnoseIpc();
 

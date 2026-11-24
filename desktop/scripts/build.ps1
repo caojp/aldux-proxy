@@ -44,6 +44,26 @@ $scriptDir = $PSScriptRoot
 $desktopDir = (Get-Item (Join-Path $scriptDir "..")).FullName
 Set-Location $desktopDir
 
+# --- Platform ownership ---
+# electron-builder can only build DMG / AppImage on the target OS:
+#   - Non-Windows: delegate everything to build.sh (macOS produces arm64 + x64 DMGs)
+#   - Windows: only the win installer
+if ($env:OS -ne "Windows_NT") {
+    Write-Host "Delegating to build.sh ($Target)..." -ForegroundColor Yellow
+    & bash (Join-Path $scriptDir "build.sh") $Target
+    exit $LASTEXITCODE
+}
+if ($Target -ne "win") {
+    if ($Target -eq "all") {
+        Write-Host "[WARN] Windows only builds the win installer. Run ./scripts/build.sh on macOS / Linux for those targets." -ForegroundColor Yellow
+    } else {
+        Write-Host "[ERROR] Windows can only package the win installer." -ForegroundColor Red
+        Write-Host "        macOS DMG      : run ./scripts/build.sh mac on macOS" -ForegroundColor Yellow
+        Write-Host "        Linux AppImage : run ./scripts/build.sh linux on Linux" -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 # --- Dependency check ---
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "   Aldux Proxy Desktop Build ($Target)" -ForegroundColor Cyan
@@ -93,14 +113,8 @@ if ($LASTEXITCODE -ne 0) { Write-Host "   Renderer build failed!" -ForegroundCol
 if ($LASTEXITCODE -ne 0) { Write-Host "   Main process build failed!" -ForegroundColor Red; exit 1 }
 Write-Host "   Done" -ForegroundColor Green
 
-# --- Determine target platforms ---
-$platforms = @()
-switch ($Target) {
-    "win"   { $platforms = @("win") }
-    "mac"   { $platforms = @("mac") }
-    "linux" { $platforms = @("linux") }
-    "all"   { $platforms = @("win","mac","linux") }
-}
+# --- Target platforms ---
+$platforms = @("win")
 
 $total = $platforms.Count
 $step = 0
@@ -128,50 +142,52 @@ foreach ($platform in $platforms) {
     switch ($platform) {
         "win" {
             Write-Host "  -> Cross-compiling Go binaries (windows/amd64)..." -ForegroundColor Gray
+            # Console subsystem is kept: the elevated helper hides its own console
+            # window at startup (see console_windows.go), so no black window lingers.
             & go build -ldflags="-s -w" -o "desktop\aldux-proxy-backend.exe" ".\desktop\go-backend"
             if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "  Go backend build failed!" -ForegroundColor Red; exit 1 }
             & go build -ldflags="-s -w" -o "desktop\aldux-proxy-client.exe" ".\client\cmd\cli"
             if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Host "  Go client build failed!" -ForegroundColor Red; exit 1 }
             Pop-Location
             $ebFlag = "--win"
-        }
-        "mac" {
-            Write-Host "  -> Cross-compiling Go binaries (darwin/arm64)..." -ForegroundColor Gray
-            $env:GOOS = "darwin"; $env:GOARCH = "arm64"
-            & go build -ldflags="-s -w" -o "desktop\aldux-proxy-backend" ".\desktop\go-backend"
-            if ($LASTEXITCODE -ne 0) { $env:GOOS=""; $env:GOARCH=""; Pop-Location; Write-Host "  Go backend build failed!" -ForegroundColor Red; exit 1 }
-            & go build -ldflags="-s -w" -o "desktop\aldux-proxy-client" ".\client\cmd\cli"
-            if ($LASTEXITCODE -ne 0) { $env:GOOS=""; $env:GOARCH=""; Pop-Location; Write-Host "  Go client build failed!" -ForegroundColor Red; exit 1 }
-            $env:GOOS = ""; $env:GOARCH = ""
-            Pop-Location
-            $ebFlag = "--mac"
-        }
-        "linux" {
-            Write-Host "  -> Cross-compiling Go binaries (linux/amd64)..." -ForegroundColor Gray
-            $env:GOOS = "linux"; $env:GOARCH = "amd64"
-            & go build -ldflags="-s -w" -o "desktop\aldux-proxy-backend" ".\desktop\go-backend"
-            if ($LASTEXITCODE -ne 0) { $env:GOOS=""; $env:GOARCH=""; Pop-Location; Write-Host "  Go backend build failed!" -ForegroundColor Red; exit 1 }
-            & go build -ldflags="-s -w" -o "desktop\aldux-proxy-client" ".\client\cmd\cli"
-            if ($LASTEXITCODE -ne 0) { $env:GOOS=""; $env:GOARCH=""; Pop-Location; Write-Host "  Go client build failed!" -ForegroundColor Red; exit 1 }
-            $env:GOOS = ""; $env:GOARCH = ""
-            Pop-Location
-            $ebFlag = "--linux"
+
+            # --- wintun.dll (Windows TUN driver): not tracked in git, fetched and verified on demand ---
+            # Must sit next to aldux-proxy-backend.exe so the helper can load it via LoadLibraryEx.
+            $wintunDll = Join-Path $desktopDir "assets\wintun\wintun.dll"
+            if (-not (Test-Path $wintunDll)) {
+                Write-Host "  -> Fetching wintun 0.14.1 (TUN driver)..." -ForegroundColor Gray
+                $wintunTmp = Join-Path $env:TEMP "aldux-wintun-0.14.1"
+                $wintunZip = Join-Path $wintunTmp "wintun.zip"
+                New-Item -ItemType Directory -Force -Path $wintunTmp | Out-Null
+                try {
+                    Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $wintunZip -UseBasicParsing
+                    $hash = (Get-FileHash $wintunZip -Algorithm SHA256).Hash.ToLower()
+                    if ($hash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+                        Write-Host "  [ERROR] wintun.zip SHA256 mismatch: $hash" -ForegroundColor Red
+                        exit 1
+                    }
+                    Expand-Archive -Path $wintunZip -DestinationPath $wintunTmp -Force
+                    New-Item -ItemType Directory -Force -Path (Split-Path $wintunDll) | Out-Null
+                    Copy-Item (Join-Path $wintunTmp "wintun\bin\amd64\wintun.dll") $wintunDll -Force
+                } catch {
+                    Write-Host "  [ERROR] Failed to fetch wintun.dll: $_" -ForegroundColor Red
+                    Write-Host "          Manually place wintun 0.14.1 amd64 DLL at: $wintunDll" -ForegroundColor Red
+                    exit 1
+                }
+            }
+            if (-not (Test-Path $wintunDll)) {
+                Write-Host "  [ERROR] Missing wintun.dll: $wintunDll" -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "  wintun.dll ready" -ForegroundColor Green
         }
     }
 
     # Verify build artifacts
-    $artifacts = @()
-    if ($platform -eq "win") {
-        $artifacts = @(
-            @{ p = "aldux-proxy-backend.exe"; what = "Go backend" },
-            @{ p = "aldux-proxy-client.exe"; what = "Go client" }
-        )
-    } else {
-        $artifacts = @(
-            @{ p = "aldux-proxy-backend"; what = "Go backend" },
-            @{ p = "aldux-proxy-client"; what = "Go client" }
-        )
-    }
+    $artifacts = @(
+        @{ p = "aldux-proxy-backend.exe"; what = "Go backend" },
+        @{ p = "aldux-proxy-client.exe"; what = "Go client" }
+    )
     foreach ($a in $artifacts) {
         if (-not (Test-Path $a.p)) {
             Write-Host "  [ERROR] Missing artifact: $($a.what) ($($a.p))" -ForegroundColor Red

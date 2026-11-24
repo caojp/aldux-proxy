@@ -92,6 +92,10 @@
         {
           "from": "aldux-proxy-client.exe",
           "to": "go-backend/aldux-proxy-client.exe"
+        },
+        {
+          "from": "assets/wintun/wintun.dll",
+          "to": "go-backend/wintun.dll"
         }
       ]
     },
@@ -106,6 +110,7 @@
     "mac": {
       "target": "dmg",
       "category": "public.app-category.utilities",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "aldux-proxy-backend",

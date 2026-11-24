@@ -435,66 +435,112 @@ export default function Login() {
   const captchaReady = !captchaLoading && !!captcha;
 
   return (
-    <div className="h-full w-full overflow-y-auto app-bg">
-      {/* 主题切换 */}
-      <button
-        onClick={cycleTheme}
-        className="btn btn-ghost fixed right-4 top-4 z-20 !px-3 !py-2 text-xs"
-        title={`主题：${THEME_LABEL[config.themeMode as ThemeMode]}（点击切换）`}
-      >
-        <ThemeIcon size={15} />
-        {THEME_LABEL[config.themeMode as ThemeMode]}
-      </button>
+    <div className="relative h-full w-full overflow-y-auto app-bg">
+      {/* 背景光斑 */}
+      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div
+          className="absolute -left-40 -top-40 w-[560px] h-[560px] rounded-full blur-3xl"
+          style={{ background: 'radial-gradient(circle, rgb(var(--brand) / 0.16), transparent 68%)' }}
+        />
+        <div
+          className="absolute -right-28 top-1/3 w-[440px] h-[440px] rounded-full blur-3xl"
+          style={{ background: 'radial-gradient(circle, rgb(139 92 246 / 0.14), transparent 70%)' }}
+        />
+      </div>
 
-      <div className="min-h-full flex flex-col items-center justify-center px-6 py-10">
-        <div className="w-full max-w-5xl fade-in-up">
-          <div className="card-raised overflow-hidden grid md:grid-cols-[1.05fr_minmax(0,430px)]">
+      <div className="relative min-h-full flex flex-col items-center justify-center px-6 py-10">
+        <div className="w-full max-w-[1000px] fade-in-up">
+          <div
+            className="overflow-hidden grid md:grid-cols-[1.1fr_minmax(0,432px)] rounded-[20px]"
+            style={{
+              background: 'rgb(var(--bg-surface))',
+              border: '1px solid rgb(var(--border-subtle))',
+              boxShadow:
+                'inset 0 1px 0 var(--card-top-highlight), 0 1px 2px rgb(var(--shadow) / 0.06), 0 28px 64px -28px rgb(var(--shadow) / 0.5)',
+            }}
+          >
             {/* ── 左：品牌面板 ── */}
             <aside
-              className="hidden md:flex flex-col justify-between p-9"
+              className="hidden md:flex relative flex-col justify-between p-10 overflow-hidden"
               style={{ background: 'var(--brand-panel)' }}
             >
-              <div>
-                <div className="flex items-center gap-3">
-                  <div
-                    className="w-11 h-11 rounded-xl flex items-center justify-center"
-                    style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
-                  >
-                    <Shield size={22} />
+              {/* 点阵纹理 */}
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  backgroundImage: 'radial-gradient(rgb(var(--brand) / 0.18) 1px, transparent 1px)',
+                  backgroundSize: '22px 22px',
+                  WebkitMaskImage: 'linear-gradient(160deg, #000 0%, transparent 70%)',
+                  maskImage: 'linear-gradient(160deg, #000 0%, transparent 70%)',
+                }}
+              />
+              {/* 品牌光晕 */}
+              <div
+                aria-hidden
+                className="pointer-events-none absolute -right-28 -top-28 w-[340px] h-[340px] rounded-full blur-3xl"
+                style={{ background: 'radial-gradient(circle, rgb(var(--brand) / 0.26), transparent 70%)' }}
+              />
+
+              <div className="relative">
+                <div className="flex items-center gap-3.5">
+                  <div className="relative">
+                    <div
+                      className="w-12 h-12 rounded-2xl flex items-center justify-center"
+                      style={{
+                        background: 'linear-gradient(145deg, rgb(var(--brand)) 0%, rgb(var(--brand-hover)) 100%)',
+                        color: 'rgb(var(--brand-fg))',
+                        boxShadow: '0 12px 26px -12px rgb(var(--brand) / 0.95)',
+                      }}
+                    >
+                      <Shield size={23} />
+                    </div>
+                    <span
+                      aria-hidden
+                      className="absolute -bottom-1 -right-1 w-[15px] h-[15px] rounded-full"
+                      style={{ background: 'rgb(var(--ok))', border: '2px solid rgb(var(--bg-surface))' }}
+                    />
                   </div>
                   <div>
-                    <h1 className="text-lg font-semibold" style={{ color: 'rgb(var(--fg-primary))' }}>
+                    <h1 className="text-[17px] font-semibold tracking-tight" style={{ color: 'rgb(var(--fg-primary))' }}>
                       Aldux Proxy
                     </h1>
-                    <p className="text-xs" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                    <p className="text-xs mt-0.5" style={{ color: 'rgb(var(--fg-secondary))' }}>
                       安全代理客户端
                     </p>
                   </div>
                 </div>
 
-                <p className="mt-7 text-sm leading-relaxed" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                <p className="mt-8 text-[13.5px] leading-relaxed" style={{ color: 'rgb(var(--fg-secondary))' }}>
                   加密隧道传输、多节点智能调度，一键接管系统代理，
                   让所有应用的流量都走安全通道。
                 </p>
 
-                <ul className="mt-7 space-y-4">
+                <ul className="mt-8 space-y-2.5">
                   {[
                     { Icon: ShieldCheck, title: 'TLS 1.3 加密', desc: 'X25519 密钥交换，流量全程加密' },
                     { Icon: Zap, title: '多路复用', desc: '单连接承载多流，延迟更低' },
                     { Icon: Globe2, title: '系统代理接管', desc: '连接后自动配置，无需手动设置' },
                   ].map(({ Icon, title, desc }) => (
-                    <li key={title} className="flex items-start gap-3">
+                    <li
+                      key={title}
+                      className="flex items-start gap-3 rounded-xl px-3 py-2.5"
+                      style={{
+                        background: 'rgb(var(--bg-surface) / 0.55)',
+                        border: '1px solid rgb(var(--border-subtle) / 0.7)',
+                      }}
+                    >
                       <div
-                        className="mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                        style={{ background: 'rgb(var(--brand) / 0.16)', color: 'rgb(var(--brand))' }}
+                        className="mt-0.5 w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: 'rgb(var(--brand) / 0.14)', color: 'rgb(var(--brand))' }}
                       >
                         <Icon size={15} />
                       </div>
                       <div>
-                        <p className="text-sm font-medium" style={{ color: 'rgb(var(--fg-primary))' }}>
+                        <p className="text-[13px] font-medium" style={{ color: 'rgb(var(--fg-primary))' }}>
                           {title}
                         </p>
-                        <p className="text-xs mt-0.5" style={{ color: 'rgb(var(--fg-secondary))' }}>
+                        <p className="text-[11.5px] mt-0.5" style={{ color: 'rgb(var(--fg-secondary))' }}>
                           {desc}
                         </p>
                       </div>
@@ -503,30 +549,53 @@ export default function Login() {
                 </ul>
               </div>
 
-              <p className="text-xs" style={{ color: 'rgb(var(--fg-tertiary))' }}>
-                © 2024 Aldux Proxy · v{appVersion}
-              </p>
+              <div className="relative mt-9 flex items-center justify-between gap-3">
+                <p className="text-xs" style={{ color: 'rgb(var(--fg-tertiary))' }}>
+                  © 2024 Aldux Proxy · v{appVersion}
+                </p>
+                <span className="chip chip-ok !text-[11px] !px-2.5 !py-1">
+                  <ShieldCheck size={12} />
+                  本地加密存储
+                </span>
+              </div>
             </aside>
 
             {/* ── 右：登录表单 ── */}
-            <section className="p-7 sm:p-9 bg-surface">
-              <div className="md:hidden flex items-center gap-3 mb-6">
+            <section className="p-8 sm:p-10 bg-surface">
+              <div className="md:hidden flex items-center gap-3 mb-7">
                 <div
                   className="w-10 h-10 rounded-xl flex items-center justify-center"
-                  style={{ background: 'rgb(var(--brand))', color: 'rgb(var(--brand-fg))' }}
+                  style={{
+                    background: 'linear-gradient(145deg, rgb(var(--brand)) 0%, rgb(var(--brand-hover)) 100%)',
+                    color: 'rgb(var(--brand-fg))',
+                    boxShadow: '0 10px 22px -12px rgb(var(--brand) / 0.95)',
+                  }}
                 >
                   <Shield size={20} />
                 </div>
                 <div>
-                  <h1 className="text-base font-semibold text-fg-primary">Aldux Proxy</h1>
+                  <h1 className="text-base font-semibold text-fg-primary tracking-tight">Aldux Proxy</h1>
                   <p className="text-xs text-fg-secondary">安全代理客户端</p>
                 </div>
               </div>
 
-              <h2 className="text-xl font-semibold text-fg-primary">欢迎回来</h2>
-              <p className="text-sm text-fg-secondary mt-1">请登录以继续使用代理服务</p>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-[22px] font-semibold text-fg-primary tracking-tight">欢迎回来</h2>
+                  <p className="text-[13px] text-fg-secondary mt-1.5">请登录以继续使用代理服务</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={cycleTheme}
+                  className="chip-btn"
+                  title={`主题：${THEME_LABEL[config.themeMode as ThemeMode]}（点击切换）`}
+                >
+                  <ThemeIcon size={14} />
+                  {THEME_LABEL[config.themeMode as ThemeMode]}
+                </button>
+              </div>
 
-              <form onSubmit={handleLogin} className="mt-6 space-y-4">
+              <form onSubmit={handleLogin} className="mt-7 space-y-4">
                 <div>
                   <label className="label">用户名</label>
                   <div className="relative">
@@ -673,7 +742,16 @@ export default function Login() {
                   </div>
                 )}
 
-                <button type="submit" disabled={loading} className="btn btn-primary w-full !py-3 text-[15px]">
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="btn w-full !py-3 text-[15px] font-semibold tracking-[0.02em] mt-1"
+                  style={{
+                    background: 'linear-gradient(135deg, rgb(var(--brand)) 0%, rgb(var(--brand-hover)) 100%)',
+                    color: 'rgb(var(--brand-fg))',
+                    boxShadow: '0 14px 30px -16px rgb(var(--brand) / 0.9)',
+                  }}
+                >
                   {loading ? (
                     <>
                       <span
@@ -690,8 +768,13 @@ export default function Login() {
                   )}
                 </button>
 
-                <button type="button" onClick={() => setShowDiagnose(true)} className="btn btn-ghost w-full">
-                  <Activity size={16} />
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnose(true)}
+                  className="btn btn-quiet w-full text-[13px]"
+                  style={{ color: 'rgb(var(--fg-secondary))' }}
+                >
+                  <Activity size={15} />
                   网络环境检查
                 </button>
               </form>

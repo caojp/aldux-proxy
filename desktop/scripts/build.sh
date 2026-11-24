@@ -115,21 +115,46 @@ for PLATFORM in "${PLATFORMS[@]}"; do
   echo "=========================================="
 
   # Clean Go binaries from the previous round
+  SKIP_EB=0
   rm -f aldux-proxy-backend aldux-proxy-client
   rm -f aldux-proxy-backend.exe aldux-proxy-client.exe
 
   case "$PLATFORM" in
     mac)
-      echo "  -> Cross-compiling Go binaries (darwin/arm64)..."
-      GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o aldux-proxy-backend "$ROOT_DIR/desktop/go-backend"
-      GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o aldux-proxy-client "$ROOT_DIR/client/cmd/cli"
-      chmod 755 aldux-proxy-backend aldux-proxy-client
-      EB_FLAG="--mac"
+      # Apple Silicon 与 Intel 各产出一个 DMG，保证下载到任意 Mac 都能直接安装使用
+      SKIP_EB=1
+      for ARCH in arm64 amd64; do
+        if [[ "$ARCH" == "amd64" ]]; then EB_ARCH="--x64"; else EB_ARCH="--arm64"; fi
+        echo "  -> Cross-compiling Go binaries (darwin/$ARCH)..."
+        GOOS=darwin GOARCH="$ARCH" go build -ldflags="-s -w" -o aldux-proxy-backend "$ROOT_DIR/desktop/go-backend"
+        GOOS=darwin GOARCH="$ARCH" go build -ldflags="-s -w" -o aldux-proxy-client "$ROOT_DIR/client/cmd/cli"
+        chmod 755 aldux-proxy-backend aldux-proxy-client
+        echo "  -> Running electron-builder --mac $EB_ARCH..."
+        npx electron-builder --mac "$EB_ARCH" --publish never
+        rm -f aldux-proxy-backend aldux-proxy-client
+      done
       ;;
     win)
       echo "  -> Cross-compiling Go binaries (windows/amd64)..."
       GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o aldux-proxy-backend.exe "$ROOT_DIR/desktop/go-backend"
       GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o aldux-proxy-client.exe "$ROOT_DIR/client/cmd/cli"
+      # wintun.dll（Windows TUN 驱动）：未随仓库提交，构建时按需下载并校验
+      WINTUN_DLL="$DESKTOP_DIR/assets/wintun/wintun.dll"
+      if [[ ! -f "$WINTUN_DLL" ]]; then
+        echo "  -> Fetching wintun 0.14.1 (TUN driver)..."
+        WINTUN_TMP="$(mktemp -d)"
+        curl -fsSL -o "$WINTUN_TMP/wintun.zip" "https://www.wintun.net/builds/wintun-0.14.1.zip"
+        WINTUN_SHA="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+        if command -v sha256sum >/dev/null 2>&1; then
+          echo "$WINTUN_SHA  $WINTUN_TMP/wintun.zip" | sha256sum -c - >/dev/null
+        elif command -v shasum >/dev/null 2>&1; then
+          [[ "$(shasum -a 256 "$WINTUN_TMP/wintun.zip" | awk '{print $1}')" == "$WINTUN_SHA" ]]
+        fi
+        mkdir -p "$(dirname "$WINTUN_DLL")"
+        unzip -q "$WINTUN_TMP/wintun.zip" -d "$WINTUN_TMP"
+        cp "$WINTUN_TMP/wintun/bin/amd64/wintun.dll" "$WINTUN_DLL"
+        rm -rf "$WINTUN_TMP"
+      fi
       EB_FLAG="--win"
       ;;
     linux)
@@ -141,8 +166,10 @@ for PLATFORM in "${PLATFORMS[@]}"; do
       ;;
   esac
 
-  echo "  -> Running electron-builder $EB_FLAG..."
-  npx electron-builder $EB_FLAG --publish never
+  if [[ "$SKIP_EB" -eq 0 ]]; then
+    echo "  -> Running electron-builder $EB_FLAG..."
+    npx electron-builder $EB_FLAG --publish never
+  fi
 
   echo "  [OK] $PLATFORM build complete"
 done

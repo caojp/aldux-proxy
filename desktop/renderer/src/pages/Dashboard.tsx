@@ -29,6 +29,8 @@ import {
   X,
   CheckCircle2,
   CalendarClock,
+  MessageSquare,
+  Router,
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import {
@@ -44,9 +46,10 @@ import {
   getEventsUrl,
   getUserPreferences,
   getConnectionStatus,
+  getTunTraffic,
 } from '../utils/api';
 import { formatBytes, formatDuration, formatDate, calculatePercentage } from '../utils';
-import { ServerInfo, LogEntry } from '../types';
+import { ServerInfo, LogEntry, TunRuntimeStatus } from '../types';
 import NetworkDiagnoseModal from '../components/NetworkDiagnoseModal';
 
 /** 剩余天数（返回 null 表示无到期时间或解析失败） */
@@ -107,6 +110,24 @@ export default function Dashboard() {
   const [latencyMap, setLatencyMap] = useState<Record<string, number | null>>({});
   const [speedTestRunning, setSpeedTestRunning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // TUN 模式（首页快捷开关）
+  const [tunStatus, setTunStatus] = useState<TunRuntimeStatus>({
+    supported: false,
+    platform: '',
+    enabled: false,
+    starting: false,
+    interfaceName: '',
+    error: '',
+  });
+  const [tunLoading, setTunLoading] = useState(false);
+  const [tunNotice, setTunNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  // TUN 会话实时流量（字节）
+  const [tunTraffic, setTunTraffic] = useState({
+    uploadTotal: 0,
+    downloadTotal: 0,
+    uploadRate: 0,
+    downloadRate: 0,
+  });
   const [loggingOut, setLoggingOut] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [toast, setToast] = useState<{ kind: 'error' | 'success' | 'info'; title: string; message: string } | null>(null);
@@ -189,6 +210,121 @@ export default function Dashboard() {
     setToast({ kind, title, message });
     if (autoCloseMs > 0) {
       toastAutoTimerRef.current = setTimeout(() => dismissToast(), autoCloseMs);
+    }
+  };
+
+  // ── TUN 模式（首页快捷开关）──
+  const refreshTunStatus = useCallback(async () => {
+    if (!window.electronAPI?.getTunStatus) return;
+    const st = await window.electronAPI.getTunStatus();
+    if (st) setTunStatus(st);
+  }, []);
+
+  useEffect(() => {
+    refreshTunStatus();
+  }, [refreshTunStatus]);
+
+  // 断开后后端会清理 TUN，同步一次界面状态
+  useEffect(() => {
+    if (!connection.connected) {
+      refreshTunStatus();
+      setTunNotice(null);
+    }
+  }, [connection.connected, refreshTunStatus]);
+
+  // TUN 启用时每 2 秒拉一次上下行流量
+  useEffect(() => {
+    if (!tunStatus.enabled) {
+      setTunTraffic({ uploadTotal: 0, downloadTotal: 0, uploadRate: 0, downloadRate: 0 });
+      return;
+    }
+    let cancelled = false;
+    const tick = async () => {
+      const traffic = await getTunTraffic();
+      if (!cancelled && traffic) {
+        setTunTraffic({
+          uploadTotal: traffic.uploadTotal,
+          downloadTotal: traffic.downloadTotal,
+          uploadRate: traffic.uploadRate,
+          downloadRate: traffic.downloadRate,
+        });
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tunStatus.enabled]);
+
+  /**
+   * 首页 TUN 开关：
+   *   - 未连接：只记住偏好，连接成功后自动启用
+   *   - 已连接：立即启用/停用；启用会弹管理员授权，且会先关闭系统代理
+   */
+  const handleToggleTun = async (enabled: boolean) => {
+    updateConfig({ tunMode: enabled });
+    setTunNotice(null);
+
+    if (!window.electronAPI?.setTunMode) {
+      setTunNotice({ type: 'error', message: '当前环境不支持 TUN 模式' });
+      return;
+    }
+    if (!connection.connected) {
+      setTunNotice({
+        type: 'info',
+        message: enabled ? '已开启：连接成功后自动启用 TUN' : '已关闭 TUN 模式',
+      });
+      return;
+    }
+
+    const port: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+    setTunLoading(true);
+    setTunNotice({ type: 'info', message: enabled ? '正在请求管理员权限…' : '正在停用 TUN…' });
+    try {
+      if (enabled) {
+        try {
+          await window.electronAPI.setSystemProxy?.(false, port, config.proxyType);
+        } catch {
+          /* 主进程启用 TUN 时还会再清理一次 */
+        }
+      }
+
+      const st = await window.electronAPI.setTunMode(enabled);
+      if (st) setTunStatus(st);
+
+      if (enabled && st?.enabled) {
+        const detail = st.interfaceName ? ` (${st.interfaceName})` : '';
+        setTunNotice({ type: 'success', message: `TUN 模式已启用${detail}` });
+        addLog('info', `TUN 模式已启用${detail}`);
+      } else if (enabled) {
+        const msg = st?.error || '启用失败（可能取消了管理员授权）';
+        setTunNotice({ type: 'error', message: msg });
+        addLog('error', `TUN 启用失败: ${msg}`);
+        // 回退到系统代理，避免完全断网
+        try {
+          await window.electronAPI.setSystemProxy?.(true, port, config.proxyType);
+        } catch {
+          /* 忽略 */
+        }
+      } else if (st?.error) {
+        setTunNotice({ type: 'error', message: st.error });
+        addLog('error', `TUN 停用失败: ${st.error}`);
+      } else {
+        setTunNotice({ type: 'success', message: 'TUN 模式已停用' });
+        addLog('info', 'TUN 模式已停用');
+        // 停用后仍保持连接 → 恢复系统代理
+        try {
+          await window.electronAPI.setSystemProxy?.(true, port, config.proxyType);
+        } catch {
+          /* 忽略 */
+        }
+      }
+    } catch (e: any) {
+      setTunNotice({ type: 'error', message: String(e?.message || e) });
+    } finally {
+      setTunLoading(false);
     }
   };
 
@@ -922,21 +1058,43 @@ export default function Dashboard() {
           console.warn('Failed to check refreshed token:', err);
         }
 
-        try {
-          if (window.electronAPI?.setSystemProxy) {
-            const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
-            const proxyType: 'http' | 'socks5' = config.proxyType;
-            const proxyResult = await window.electronAPI.setSystemProxy(true, proxyPort, proxyType);
-            if (proxyResult) {
-              addLog('info', `系统代理已启用 (${config.proxyType.toUpperCase()} 127.0.0.1:${proxyPort})`);
+        // 连接成功后按用户选择接管流量：TUN 模式与系统代理互斥
+        const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
+        const proxyType: 'http' | 'socks5' = config.proxyType;
+        if (config.tunMode && window.electronAPI?.setTunMode) {
+          addLog('info', '正在启用 TUN 模式（需要管理员授权）…');
+          try {
+            const tunResult = await window.electronAPI.setTunMode(true);
+            if (tunResult) setTunStatus(tunResult);
+            if (tunResult?.enabled) {
+              const detail = tunResult.interfaceName ? ` (${tunResult.interfaceName})` : '';
+              addLog('info', `TUN 模式已启用${detail}`);
             } else {
-              addLog('warn', '系统代理配置失败，请手动配置代理');
+              const msg = tunResult?.error || '未知错误';
+              addLog('warn', `TUN 启用失败: ${msg}，回退到系统代理`);
+              const fallback = await window.electronAPI.setSystemProxy?.(true, proxyPort, proxyType);
+              if (fallback) {
+                addLog('info', `系统代理已启用 (${config.proxyType.toUpperCase()} 127.0.0.1:${proxyPort})`);
+              }
             }
-          } else {
-            addLog('warn', '系统代理配置不可用');
+          } catch (err) {
+            addLog('warn', 'TUN 启用异常: ' + (err as Error).message);
           }
-        } catch (err) {
-          addLog('warn', '系统代理配置失败: ' + (err as Error).message);
+        } else {
+          try {
+            if (window.electronAPI?.setSystemProxy) {
+              const proxyResult = await window.electronAPI.setSystemProxy(true, proxyPort, proxyType);
+              if (proxyResult) {
+                addLog('info', `系统代理已启用 (${config.proxyType.toUpperCase()} 127.0.0.1:${proxyPort})`);
+              } else {
+                addLog('warn', '系统代理配置失败，请手动配置代理');
+              }
+            } else {
+              addLog('warn', '系统代理配置不可用');
+            }
+          } catch (err) {
+            addLog('warn', '系统代理配置失败: ' + (err as Error).message);
+          }
         }
 
         // 连接成功后立即刷新一次数据
@@ -989,6 +1147,21 @@ export default function Dashboard() {
     addLog('info', '正在断开连接...');
 
     try {
+      // 先停用 TUN（若有），再关闭系统代理，最后断开隧道
+      try {
+        if (window.electronAPI?.setTunMode) {
+          const tunResult = await window.electronAPI.setTunMode(false);
+          if (tunResult) setTunStatus(tunResult);
+          if (tunResult?.error) {
+            addLog('warn', `TUN 停用失败: ${tunResult.error}`);
+          } else if (tunResult && !tunResult.enabled) {
+            addLog('info', 'TUN 模式已停用');
+          }
+        }
+      } catch (err) {
+        addLog('warn', 'TUN 停用异常: ' + (err as Error).message);
+      }
+
       try {
         if (window.electronAPI?.setSystemProxy) {
           const proxyPort: number = config.proxyType === 'http' ? config.httpPort : config.socksPort;
@@ -1254,6 +1427,9 @@ export default function Dashboard() {
             <button onClick={() => setShowDiagnose(true)} className="icon-btn" title="网络诊断">
               <Activity size={19} />
             </button>
+            <button onClick={() => navigate('/feedback')} className="icon-btn" title="意见反馈">
+              <MessageSquare size={19} />
+            </button>
             <button onClick={() => navigate('/settings')} className="icon-btn" title="设置">
               <Settings size={19} />
             </button>
@@ -1495,6 +1671,66 @@ export default function Dashboard() {
                 </div>
               </div>
 
+              {/* TUN 模式快捷开关：与系统代理互斥 */}
+              <div
+                className="rounded-xl px-4 py-3 flex items-center justify-between gap-3"
+                style={{ background: 'rgb(var(--bg-inset))', border: '1px solid rgb(var(--border-subtle))' }}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-fg-primary flex items-center gap-2">
+                    <Router size={15} style={{ color: 'rgb(var(--brand))' }} />
+                    TUN 模式
+                    {(connection.connected ? tunStatus.enabled : config.tunMode) && (
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded"
+                        style={
+                          connection.connected && tunStatus.enabled
+                            ? { background: 'rgb(var(--ok) / 0.15)', color: 'rgb(var(--ok))' }
+                            : { background: 'rgb(var(--brand) / 0.15)', color: 'rgb(var(--brand))' }
+                        }
+                      >
+                        {connection.connected && tunStatus.enabled ? '已启用' : '连接后启用'}
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-xs text-fg-tertiary mt-0.5">
+                    {connection.connected
+                      ? tunStatus.enabled
+                        ? `全局接管流量${tunStatus.interfaceName ? ` · ${tunStatus.interfaceName}` : ''}`
+                        : '当前使用系统代理'
+                      : config.tunMode
+                      ? '连接后自动启用，需要管理员授权'
+                      : '关闭时使用系统代理'}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={connection.connected ? tunStatus.enabled : config.tunMode}
+                  disabled={tunLoading || connection.connecting || connection.disconnecting}
+                  onChange={(e) => handleToggleTun(e.target.checked)}
+                  className="w-[18px] h-[18px] shrink-0 rounded"
+                  style={{ accentColor: 'rgb(var(--brand))' }}
+                  title="TUN 模式（全局流量接管，与系统代理互斥）"
+                />
+              </div>
+              {tunLoading && (
+                <p className="text-xs text-fg-tertiary">正在配置 TUN，请在弹出的授权框中确认…</p>
+              )}
+              {tunNotice && !tunLoading && (
+                <p
+                  className="text-xs"
+                  style={
+                    tunNotice.type === 'success'
+                      ? { color: 'rgb(var(--ok))' }
+                      : tunNotice.type === 'error'
+                      ? { color: 'rgb(var(--error))' }
+                      : { color: 'rgb(var(--fg-tertiary))' }
+                  }
+                >
+                  {tunNotice.message}
+                </p>
+              )}
+
               {connection.errorMessage && (
                 <div
                   className="rounded-xl px-4 py-3 flex items-start gap-3"
@@ -1642,6 +1878,36 @@ export default function Dashboard() {
                         </span>
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* 实时上传/下载流量（TUN 会话统计） */}
+                <div className="card p-5">
+                  <div className="flex items-center gap-2.5 mb-4">
+                    <div className="w-9 h-9 rounded-lg flex items-center justify-center"
+                      style={{ background: 'rgb(var(--ok) / 0.14)', color: 'rgb(var(--ok))' }}>
+                      <Activity size={18} />
+                    </div>
+                    <h3 className="text-sm font-medium text-fg-primary">实时流量</h3>
+                    <span className="ml-auto text-xs text-fg-tertiary">
+                      {tunStatus.enabled ? 'TUN 会话' : '启用 TUN 后统计'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {[
+                      { Icon: ArrowUp, label: '上传', total: tunTraffic.uploadTotal, rate: tunTraffic.uploadRate, color: 'var(--brand)' },
+                      { Icon: ArrowDown, label: '下载', total: tunTraffic.downloadTotal, rate: tunTraffic.downloadRate, color: 'var(--ok)' },
+                    ].map(({ Icon, label, total, rate, color }) => (
+                      <div key={label} className="rounded-lg p-3.5"
+                        style={{ background: 'rgb(var(--bg-inset))', border: '1px solid rgb(var(--border-subtle))' }}>
+                        <p className="text-xs text-fg-secondary flex items-center gap-1.5 mb-1.5">
+                          <Icon size={13} style={{ color: `rgb(${color})` }} />
+                          {label}
+                        </p>
+                        <p className="text-lg font-semibold text-fg-primary">{formatBytes(total)}</p>
+                        <p className="text-xs text-fg-tertiary mt-0.5">{formatBytes(rate)}/s</p>
+                      </div>
+                    ))}
                   </div>
                 </div>
 
