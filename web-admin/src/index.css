@@ -78,8 +78,8 @@
 
 /* ===== 主题（dark-* 色板双态变量） =====
    :root 为浅色模式值，.dark 为深色模式值。
-   tailwind.config 的 dark 色板引用这些变量，页面原有 bg-dark-*/text-dark-*
-   类自动随主题切换，无需改动组件类名。 */
+   tailwind.config 的 dark 色板引用这些变量，页面原有的深色工具类
+   自动随主题切换，无需改动组件类名。 */
 :root {
   --c-dark-50: #0f172a;
   --c-dark-100: #1e293b;

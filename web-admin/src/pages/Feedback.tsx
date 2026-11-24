@@ -100,9 +100,9 @@ function AttachmentPreview({ attachment }: { attachment: FeedbackAttachment }) {
   );
 
   return (
-    <div className="rounded-lg border border-dark-700 bg-dark-900/60 p-2 space-y-2">
+    <div className="rounded-lg border border-dark-700 bg-dark-950 p-2 space-y-2">
       {loading && <div className="text-xs text-dark-400">加载预览中...</div>}
-      {failed && <div className="text-xs text-amber-400">预览加载失败，请下载查看</div>}
+      {failed && <div className="text-xs text-amber-600 dark:text-amber-400">预览加载失败，请下载查看</div>}
       {url && isImage && (
         <img
           src={url}
@@ -118,7 +118,7 @@ function AttachmentPreview({ attachment }: { attachment: FeedbackAttachment }) {
         <span className="truncate flex-1" title={attachment.file_name}>
           {attachment.file_name}
         </span>
-        <span className="text-dark-500">{formatSize(attachment.file_size)}</span>
+        <span className="text-dark-400">{formatSize(attachment.file_size)}</span>
         <button
           type="button"
           onClick={download}
@@ -306,8 +306,8 @@ export function Feedback() {
 
       {(detail || detailLoading) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-xl bg-dark-800 border border-dark-700">
-            <div className="sticky top-0 flex items-center justify-between px-5 py-3 bg-dark-800 border-b border-dark-700">
+          <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-xl bg-dark-800 border border-dark-700 shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-dark-800 border-b border-dark-700">
               <div>
                 <h2 className="text-white font-semibold">
                   {detail ? detail.title || `反馈 #${detail.id}` : '加载中...'}
@@ -350,22 +350,40 @@ export function Feedback() {
                   <div className="space-y-3">
                     {detail.messages.map((message) => {
                       const isAdmin = message.sender_role === 'admin';
+                      const senderName = isAdmin ? '管理员' : message.sender_name || '用户';
                       return (
                         <div
                           key={message.id}
                           className={`rounded-xl p-4 border ${
                             isAdmin
-                              ? 'bg-primary-500/5 border-primary-500/20'
-                              : 'bg-dark-900/60 border-dark-700'
+                              ? 'bg-cyan-50 border-cyan-200 dark:bg-primary-500/5 dark:border-primary-500/20'
+                              : 'bg-dark-950 border-dark-700'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className={isAdmin ? 'text-primary-400' : 'text-dark-300'}>
-                              {isAdmin ? '管理员' : message.sender_name || '用户'}
+                            <span className="flex items-center gap-2">
+                              <span
+                                className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-semibold ${
+                                  isAdmin
+                                    ? 'bg-cyan-600 text-white dark:bg-primary-500/20 dark:text-primary-300'
+                                    : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {senderName.slice(0, 1)}
+                              </span>
+                              <span
+                                className={
+                                  isAdmin
+                                    ? 'text-cyan-700 font-medium dark:text-primary-400'
+                                    : 'text-dark-300 font-medium'
+                                }
+                              >
+                                {senderName}
+                              </span>
                             </span>
-                            <span className="text-dark-500">{formatTime(message.created_at)}</span>
+                            <span className="text-dark-400">{formatTime(message.created_at)}</span>
                           </div>
-                          <p className="text-sm text-dark-100 mt-2 whitespace-pre-wrap break-words">
+                          <p className="text-sm text-slate-700 dark:text-slate-200 mt-2 whitespace-pre-wrap break-words">
                             {message.content}
                           </p>
                           {message.attachments.length > 0 && (
@@ -389,7 +407,7 @@ export function Feedback() {
                       onChange={(e) => setReplyText(e.target.value)}
                       rows={3}
                       placeholder="输入回复内容..."
-                      className="w-full px-3 py-2 bg-dark-900 border border-dark-700 rounded-lg text-white placeholder-dark-500 focus:outline-none focus:border-primary-500"
+                      className="w-full px-3 py-2 bg-dark-900 border border-dark-700 rounded-lg text-white placeholder-dark-400 focus:outline-none focus:border-primary-500"
                     />
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="inline-flex items-center gap-2 text-sm text-dark-300 cursor-pointer">
