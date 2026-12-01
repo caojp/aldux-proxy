@@ -4,12 +4,15 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
-  flutter: '>=3.27.0'
+  sdk: '>=3.13.0 <4.0.0'
+  flutter: '>=3.47.0'
 
 dependencies:
   flutter:
     sdk: flutter
+  # Flutter 官方已将 Material 库从 flutter 包中独立发布（flutter/packages → material_ui）。
+  # 源码统一按 package:material_ui/material_ui.dart 引用，故显式声明该依赖。
+  material_ui: ^1.12.0
   cupertino_icons: ^1.0.6
   provider: ^6.1.1
   shared_preferences: ^2.2.2
