@@ -87,7 +87,14 @@ jobs:
             cd /opt/aldux-proxy/aldux-proxy
             # 服务器只保留 compose 配置、证书与 .env，不保存任何源码；
             # 镜像全部来自 GHCR，由上面的 build-and-push 产出。
-            # 若仓库为私有、GHCR 包不可匿名拉取，服务器需提前 docker login ghcr.io。
+            #
+            # 仓库为私有 → GHCR 包默认也是私有，匿名 pull 会报 denied: denied。
+            # 这里用本次 workflow 自带的 GITHUB_TOKEN 登录（含 packages 读取权限、
+            # 随本次运行结束失效），无需在服务器长期保存 PAT。
+            # 兜底：若仍 denied，说明包未关联到本仓库，需在包设置里 Link repository，
+            # 或改用个人 PAT（read:packages）存为 SERVER 端 docker login。
+            echo "=== login to GHCR ==="
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
             echo "=== pulling images ==="
             docker-compose pull manager node
             echo "=== recreating containers ==="
@@ -95,3 +102,5 @@ jobs:
             docker image prune -f
             echo "=== current state ==="
             docker-compose ps
+            # 登录凭据随本次运行失效，留在服务器上只会让后续手动 pull 报"凭据过期"，拉完即登出
+            docker logout ghcr.io || true
