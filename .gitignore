@@ -133,3 +133,13 @@ mobile/.aar_inspect/
 mobile/.scaffold_tmp/
 # SDK 安装 / 命令执行报错日志
 *.err
+
+# 本机一次性环境搭建 / 排障脚本与产物（2026-11 搭 Android 工具链时留下）
+# 路径写死（D:\Android、D:\Flutter 等），不属于构建链路；需要的脚本见 mobile/env.ps1、build-aar.ps1、build-android.ps1
+mobile/setup-env.ps1
+mobile/install-sdk*.ps1
+mobile/install-clean.ps1
+mobile/yes.txt
+mobile/dart_lock_test.dart
+/mobile/_probe_*.tmp
+/aldux_screen.png
