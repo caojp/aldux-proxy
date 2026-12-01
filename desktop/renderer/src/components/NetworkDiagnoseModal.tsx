@@ -48,7 +48,7 @@ const STATUS_META: Record<NetworkDiagnoseItem['status'], {
 };
 
 /** 兜底：主进程未返回 fixable 时，仍按 id 判断 */
-const FALLBACK_FIXABLE_IDS = new Set(['registry', 'system-proxy', 'local-proxy-port']);
+const FALLBACK_FIXABLE_IDS = new Set(['registry', 'system-proxy', 'local-proxy-port', 'winhttp']);
 
 function isFixable(item: NetworkDiagnoseItem): boolean {
   const supported = typeof item.fixable === 'boolean' ? item.fixable : FALLBACK_FIXABLE_IDS.has(item.id);

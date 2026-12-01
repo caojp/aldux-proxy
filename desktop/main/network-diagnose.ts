@@ -5,9 +5,11 @@ import net from 'net';
 import { execAsync } from './shell';
 import {
   detectResidualLocalProxy,
+  detectWinHttpLocalProxy,
   getSystemProxyStatus,
   readProxyRegistryInfo,
   resetSystemProxyForPlatform,
+  resetWinHttpProxy,
 } from './system-proxy';
 import type { DiagnoseResult, FixResult, NetworkCheckItem, NetworkCheckRequest } from './types';
 
@@ -418,8 +420,8 @@ async function buildProxyFixResult(localProxyPort?: number): Promise<DiagnoseRes
   return { items, checkedAt: new Date().toISOString() };
 }
 
-/** 系统代理相关的问题项 id —— 修复动作都是"关闭系统代理"。 */
-const PROXY_ISSUE_IDS = new Set(['registry', 'system-proxy', 'local-proxy-port']);
+/** 系统代理相关的问题项 id —— 修复动作都是"关闭系统代理 / 重置 WinHTTP 代理"。 */
+const PROXY_ISSUE_IDS = new Set(['registry', 'system-proxy', 'local-proxy-port', 'winhttp']);
 
 /**
  * 修复指定的诊断问题项（按 id），或修复全部（'*'）。
@@ -433,22 +435,42 @@ async function fixNetworkIssue(arg: { id: string; request?: NetworkCheckRequest 
   const touchProxy = targetId === '*' || PROXY_ISSUE_IDS.has(targetId);
 
   if (touchProxy) {
-    // 先确认是否真的有"指向本机"的系统代理残留。
+    // 先确认是否真的有"指向本机"的代理残留（WinINet 注册表 + WinHTTP 两套配置）。
     // 没有残留就不做任何改动，也不谎报"已修复"。
     const residualBefore = await detectResidualLocalProxy();
+    const winhttpBefore = await detectWinHttpLocalProxy();
 
-    if (!residualBefore.found) {
-      notes.push('未检测到指向本机的系统代理残留，无需修复');
-    } else {
+    if (!residualBefore.found && !winhttpBefore.found) {
+      notes.push('未检测到指向本机的系统代理 / WinHTTP 代理残留，无需修复');
+    } else if (residualBefore.found) {
+      // 注册表残留：reset 内部会一并清理指向本机的 WinHTTP 残留
       const r = await resetSystemProxyForPlatform();
       if (r.ok) {
         fixed.push('registry', 'system-proxy');
+        if (winhttpBefore.found) {
+          const verified = await detectWinHttpLocalProxy();
+          if (verified.found) {
+            notes.push('WinHTTP 代理仍指向本机，可能需要在管理员权限下执行 netsh winhttp reset proxy');
+          } else {
+            fixed.push('winhttp');
+          }
+        }
         notes.push(
           `已关闭残留的系统代理${residualBefore.detail ? `（${residualBefore.detail}）` : ''}，网络已恢复直连`,
         );
         console.log('[Fix] system proxy reset ok:', r.detail);
       } else {
         notes.push(`系统代理修复失败: ${r.detail}`);
+      }
+    } else {
+      // 只有 WinHTTP 残留
+      const w = await resetWinHttpProxy();
+      if (w.ok) {
+        fixed.push('winhttp');
+        notes.push('已执行 netsh winhttp reset proxy，WinHTTP 代理已恢复为直接访问');
+        console.log('[Fix] winhttp proxy reset ok:', w.detail);
+      } else {
+        notes.push(`WinHTTP 代理修复失败: ${w.detail}`);
       }
     }
   }

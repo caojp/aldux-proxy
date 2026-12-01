@@ -1,7 +1,7 @@
 import os from 'os';
 import { execSync } from 'child_process';
 
-import { execAsync, execQuiet, shellQuote } from './shell';
+import { execAsync, execQuiet, execWindowsConsole, shellQuote } from './shell';
 import type { NetworkCheckItem, ProxyStatus, ProxyType, ResetResult } from './types';
 
 /**
@@ -95,6 +95,111 @@ async function deleteRegValues(keys: string[]): Promise<string[]> {
   return removed;
 }
 
+// ---------------------------------------------------------------------------
+// Windows WinHTTP 代理（netsh winhttp show proxy / reset proxy）
+// 与 WinINet（注册表）是两套独立配置：系统服务、部分命令行程序只认 WinHTTP。
+// ---------------------------------------------------------------------------
+
+/** WinHTTP 代理配置信息。 */
+export interface WinHttpProxyInfo {
+  /** 是否配置了代理服务器 */
+  configured: boolean;
+  /** 代理服务器（host:port） */
+  server: string;
+  /** 绕过列表 */
+  bypass: string;
+  /** 是否指向本机（= 本应用或同类工具留下的残留） */
+  local: boolean;
+  /** 原始输出（已按控制台代码页解码） */
+  raw: string;
+  /** 读取失败信息 */
+  error?: string;
+}
+
+/** 解析 `netsh winhttp show proxy` 的输出。 */
+function parseWinHttpProxyOutput(raw: string): WinHttpProxyInfo {
+  const text = String(raw || '');
+  const direct = /直接访问|Direct access|no proxy server/i.test(text);
+
+  // 优先取 host:port 形式的代理地址；个别情况下只有主机名（默认 80 端口），再按标签行兜底
+  let server = '';
+  const addr = text.match(/([A-Za-z0-9._-]+|\d{1,3}(?:\.\d{1,3}){3})\s*:\s*(\d{1,5})/);
+  if (addr) {
+    server = `${addr[1]}:${addr[2]}`;
+  } else if (!direct) {
+    const labelled = text.match(/(?:代理服务器|Proxy\s*Server(?:\(s\))?)\s*[:：]\s*([^\s]+)/i);
+    if (labelled) server = labelled[1].trim();
+  }
+
+  const bypassMatch = text.match(/(?:绕过列表|Bypass\s*List)\s*[:：]\s*(.+)/i);
+  const configured = !direct && !!server;
+
+  return {
+    configured,
+    server,
+    bypass: bypassMatch ? bypassMatch[1].trim() : '',
+    local: configured && isLocalProxyAddress(server),
+    raw: text.trim(),
+  };
+}
+
+/** 读取 WinHTTP 代理配置。 */
+export async function readWinHttpProxy(): Promise<WinHttpProxyInfo> {
+  try {
+    const raw = await execWindowsConsole('netsh winhttp show proxy', 8000);
+    return parseWinHttpProxyOutput(raw);
+  } catch (e: any) {
+    const err = Buffer.isBuffer(e?.stderr) ? e.stderr.toString('utf8') : String(e?.stderr || e?.message || e);
+    return { configured: false, server: '', bypass: '', local: false, raw: '', error: err };
+  }
+}
+
+/** 检测 WinHTTP 代理是否指向本机（本应用残留）。 */
+export async function detectWinHttpLocalProxy(): Promise<{ found: boolean; detail: string }> {
+  const info = await readWinHttpProxy();
+  const found = !info.error && info.configured && info.local;
+  return { found, detail: found ? info.server : '' };
+}
+
+/**
+ * 执行 `netsh winhttp reset proxy`（恢复为直接访问）。
+ * 该命令需要管理员权限：普通权限失败时再尝试一次提权执行（会弹 UAC）。
+ * 仅在确认存在 WinHTTP 代理残留时调用，避免无谓的授权弹窗。
+ */
+export async function resetWinHttpProxy(): Promise<ResetResult> {
+  let firstError = '';
+  try {
+    await execAsync('netsh winhttp reset proxy', { timeout: 10000 });
+  } catch (e: any) {
+    firstError = String(e?.stderr || e?.message || e);
+  }
+
+  const afterDirect = await readWinHttpProxy();
+  if (!afterDirect.error && !afterDirect.configured) {
+    return { ok: true, detail: 'netsh winhttp reset proxy' };
+  }
+
+  try {
+    const ps = "Start-Process -FilePath 'netsh.exe' -ArgumentList 'winhttp reset proxy' -Verb RunAs -WindowStyle Hidden -Wait";
+    await execAsync(`powershell -NoProfile -NonInteractive -Command "${ps}"`, { timeout: 60000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const verified = await readWinHttpProxy();
+    if (!verified.error && !verified.configured) {
+      return { ok: true, detail: 'netsh winhttp reset proxy (elevated)' };
+    }
+    return {
+      ok: false,
+      detail: `提权重置后仍保留代理配置: ${verified.server || verified.raw || '未知'}${firstError ? ` | 首次失败: ${firstError}` : ''}`,
+    };
+  } catch (e: any) {
+    const msg = String(e?.stderr || e?.message || e);
+    return {
+      ok: false,
+      detail: `${firstError ? `首次失败: ${firstError} | ` : ''}提权重置失败（可能取消了管理员授权）: ${msg}`,
+    };
+  }
+}
+
 const windowsController: SystemProxyController = {
   platform: 'win32',
   supported: true,
@@ -132,6 +237,7 @@ const windowsController: SystemProxyController = {
   async inspect() {
     const started = Date.now();
     const name = '注册表: ProxyEnable / ProxyServer';
+    const items: NetworkCheckItem[] = [];
     try {
       const [proxyEnable, proxyServer, proxyOverride] = await Promise.all([
         readWindowsProxyEnable(),
@@ -139,33 +245,60 @@ const windowsController: SystemProxyController = {
         readRegValue('ProxyOverride'),
       ]);
       const isLocal = isLocalProxyAddress(proxyServer);
-      return [
-        {
-          id: 'registry',
-          name,
-          status: !proxyEnable ? 'success' : isLocal ? 'warning' : 'info',
-          value: `ProxyEnable=${proxyEnable ? 1 : 0}; ProxyServer="${proxyServer}"; Override="${proxyOverride}"`,
-          message: !proxyEnable
-            ? '系统代理已关闭 ✅'
-            : isLocal
-              ? `系统代理指向本机 ${proxyServer}，若未连接代理则可能导致无法上网 ⚠️`
-              : `系统代理已启用: ${proxyServer}`,
-          durationMs: Date.now() - started,
-          fixable: true,
-        },
-      ];
+      items.push({
+        id: 'registry',
+        name,
+        status: !proxyEnable ? 'success' : isLocal ? 'warning' : 'info',
+        value: `ProxyEnable=${proxyEnable ? 1 : 0}; ProxyServer="${proxyServer}"; Override="${proxyOverride}"`,
+        message: !proxyEnable
+          ? '系统代理已关闭 ✅'
+          : isLocal
+            ? `系统代理指向本机 ${proxyServer}，若未连接代理则可能导致无法上网 ⚠️`
+            : `系统代理已启用: ${proxyServer}`,
+        durationMs: Date.now() - started,
+        fixable: true,
+      });
     } catch (e: any) {
-      return [
-        {
-          id: 'registry',
-          name,
-          status: 'error',
-          message: `读取失败: ${e?.message || e}`,
-          durationMs: Date.now() - started,
-          fixable: true,
-        },
-      ];
+      items.push({
+        id: 'registry',
+        name,
+        status: 'error',
+        message: `读取失败: ${e?.message || e}`,
+        durationMs: Date.now() - started,
+        fixable: true,
+      });
     }
+
+    // WinHTTP 代理：系统服务 / 部分命令行程序只认这套配置，需单独检查
+    const winhttpStarted = Date.now();
+    const winhttp = await readWinHttpProxy();
+    if (winhttp.error) {
+      items.push({
+        id: 'winhttp',
+        name: 'WinHTTP 代理 (netsh winhttp show proxy)',
+        status: 'info',
+        message: `读取失败: ${winhttp.error}；可在命令行执行 netsh winhttp show proxy 手动确认`,
+        durationMs: Date.now() - winhttpStarted,
+      });
+    } else {
+      items.push({
+        id: 'winhttp',
+        name: 'WinHTTP 代理 (netsh winhttp show proxy)',
+        status: !winhttp.configured ? 'success' : winhttp.local ? 'warning' : 'info',
+        value: winhttp.configured
+          ? `ProxyServer=${winhttp.server}${winhttp.bypass ? `; Bypass=${winhttp.bypass}` : ''}`
+          : '直接访问（未配置代理服务器）',
+        message: !winhttp.configured
+          ? 'WinHTTP 未使用代理，系统服务可正常直连 ✅'
+          : winhttp.local
+            ? 'WinHTTP 代理指向本机端口，若代理未连接会导致部分系统程序无法联网；点击「修复」执行 netsh winhttp reset proxy 即可恢复（可能需要管理员授权）⚠️'
+            : `WinHTTP 已启用代理 ${winhttp.server}（非本机地址），看起来是您自己配置的，不会自动修改`,
+        durationMs: Date.now() - winhttpStarted,
+        fixable: winhttp.local,
+      });
+    }
+
+    return items;
   },
 
   async detectLocal() {
@@ -189,7 +322,12 @@ const windowsController: SystemProxyController = {
       }
       steps.push(...(await deleteRegValues(['SocksEnable', 'SocksServer', 'SocksVersion', 'AutoConfigURL', 'AutoDetect'])));
       await flushWinINet();
-      if (await execQuiet('netsh winhttp reset proxy')) steps.push('WinHTTP proxy reset');
+      // WinHTTP 是独立配置：只清理指向本机的残留，避免覆盖用户自建代理（该命令需管理员权限）
+      const winhttp = await readWinHttpProxy();
+      if (winhttp.configured && winhttp.local) {
+        const w = await resetWinHttpProxy();
+        steps.push(w.ok ? 'WinHTTP proxy reset' : `WinHTTP proxy reset failed: ${w.detail}`);
+      }
       // 同步本应用的记录，避免后续"断开"逻辑又把旧值写回去
       clearProxyTarget();
       return { ok: true, detail: steps.join('; ') };
