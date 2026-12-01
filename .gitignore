@@ -118,3 +118,16 @@ client-harmony/local.properties
 .workbuddy-ai/
 docs/notes/
 client-harmony/local.properties
+
+# 本地构建/调试临时产物 —— 不进版本库
+# gomobile bind 生成的 AAR（由 mobile/build-aar.ps1 重建，勿提交 15MB+ 二进制）
+mobile/flutter_app/android/app/libs/
+mobile/flutter_app/android/build/
+mobile/flutter_app/android/app/build/
+# 压缩包/依赖探查目录、脚手架克隆等一次性调试目录
+mobile/.aar_check/
+mobile/.aar_check2/
+mobile/.aar_inspect/
+mobile/.scaffold_tmp/
+# SDK 安装 / 命令执行报错日志
+*.err
