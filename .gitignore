@@ -118,6 +118,8 @@ client-harmony/local.properties
 .workbuddy-ai/
 docs/notes/
 client-harmony/local.properties
+# Trae / 智能体工作区（规划稿、本地配置），属个人本地产物
+.trae/
 
 # 本地构建/调试临时产物 —— 不进版本库
 # gomobile bind 生成的 AAR（由 mobile/build-aar.ps1 重建，勿提交 15MB+ 二进制）
