@@ -1,0 +1,235 @@
+name: Desktop Release
+
+# 桌面端发布流程：
+# 1. 打 v* tag（或手动触发并填 tag）后，自动在 GitHub Actions 上构建
+#    Windows NSIS 安装包 + macOS DMG（Apple Silicon / Intel 各一个）
+# 2. 三个安装包直接挂到对应的 GitHub Release 上，供用户下载安装
+#
+# 说明：
+# - macOS DMG 只能在 macOS 上打包，因此使用 macos-latest runner
+# - 安装包均未做商业代码签名：
+#     * Windows 首次运行需在 SmartScreen 中选择「更多信息 → 仍要运行」
+#     * macOS 首次打开需右键 → 打开；若提示已损坏，执行 xattr -cr 清理隔离属性
+# - 应用内自动更新仍由自有更新服务负责（package.json 的 build.publish.provider = generic），
+#   本工作流只产出可下载的安装包，不改变更新源
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（如 v1.0.0，需与 desktop/package.json 的 version 一致）"
+        required: true
+
+# 同一 tag 只允许一个发布在跑，避免重复创建 Release
+concurrency:
+  group: desktop-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  # electron-builder 在打包时把该地址写入 app-update.yml（保持自有更新服务不变）
+  UPDATE_SERVER_URL: https://aldux-proxy.com/updates
+  # 没有 Apple 开发者证书，禁止 electron-builder 自动查找签名身份
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches desktop version
+        run: |
+          $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          if ("$env:RELEASE_TAG" -ne "v$version") {
+            Write-Host "::error::tag $env:RELEASE_TAG 与 desktop/package.json 的版本 v$version 不一致"
+            exit 1
+          }
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install npm dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build renderer and main process
+        working-directory: desktop
+        run: |
+          npm run build:renderer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Go binaries (windows/amd64)
+        run: |
+          go build -ldflags="-s -w" -o desktop/aldux-proxy-backend.exe ./desktop/go-backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -ldflags="-s -w" -o desktop/aldux-proxy-client.exe ./client/cmd/cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch wintun.dll (0.14.1)
+        run: |
+          $dll = "desktop/assets/wintun/wintun.dll"
+          if (Test-Path $dll) {
+            Write-Host "wintun.dll 已存在，跳过下载"
+            exit 0
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP "wintun"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $tmp "wintun.zip"
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51") {
+            Write-Host "::error::wintun.zip SHA256 校验失败：$hash"
+            exit 1
+          }
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          New-Item -ItemType Directory -Force -Path (Split-Path $dll) | Out-Null
+          Copy-Item (Join-Path $tmp "wintun/bin/amd64/wintun.dll") $dll -Force
+
+      - name: Package NSIS installer
+        working-directory: desktop
+        run: |
+          npx electron-builder --win nsis --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          if-no-files-found: error
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.exe.blockmap
+            desktop/release/latest.yml
+
+  build-macos:
+    name: Build macOS DMG
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify tag matches desktop version
+        run: |
+          VERSION="$(node -p "require('./desktop/package.json').version")"
+          if [ "$RELEASE_TAG" != "v$VERSION" ]; then
+            echo "::error::tag $RELEASE_TAG 与 desktop/package.json 的版本 v$VERSION 不一致"
+            exit 1
+          fi
+
+      - name: Install npm dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build renderer and main process
+        working-directory: desktop
+        run: |
+          npm run build:renderer
+          npm run build:main
+
+      - name: Package DMGs (arm64 + x64)
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          ROOT_DIR="$(cd .. && pwd)"
+          # Apple Silicon 与 Intel 各产出一个 DMG，保证任意 Mac 都能直接安装使用
+          for ARCH in arm64 amd64; do
+            if [ "$ARCH" = "amd64" ]; then EB_ARCH="--x64"; else EB_ARCH="--arm64"; fi
+            echo "=== building darwin/$ARCH ==="
+            GOOS=darwin GOARCH="$ARCH" go build -ldflags="-s -w" -o aldux-proxy-backend "$ROOT_DIR/desktop/go-backend"
+            GOOS=darwin GOARCH="$ARCH" go build -ldflags="-s -w" -o aldux-proxy-client "$ROOT_DIR/client/cmd/cli"
+            chmod 755 aldux-proxy-backend aldux-proxy-client
+            npx electron-builder --mac "$EB_ARCH" --publish never
+            # 每个架构的更新元数据分开保存，避免后一次构建覆盖前一次
+            mv release/latest-mac.yml "release/latest-mac-$ARCH.yml"
+            rm -f aldux-proxy-backend aldux-proxy-client
+          done
+
+      - name: Upload DMGs
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          if-no-files-found: error
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.dmg.blockmap
+            desktop/release/latest-mac-*.yml
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create release with installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > notes.md <<'EOF'
+          ## 下载 / Download
+
+          | 平台 | 安装包 |
+          | --- | --- |
+          | Windows (x64) | `Aldux Proxy Setup *.exe` |
+          | macOS (Apple Silicon) | `Aldux Proxy-*-arm64.dmg` |
+          | macOS (Intel) | `Aldux Proxy-*-x64.dmg` |
+
+          ## 安装说明 / Install
+
+          - **Windows**：运行安装包按向导安装。安装包未做商业代码签名，SmartScreen 提示时选择「更多信息 → 仍要运行」。
+          - **macOS**：打开 DMG 后把 `Aldux Proxy` 拖入「应用程序」。应用为 ad-hoc 签名、未做 Apple 公证，首次打开请右键 → 打开；若提示「已损坏，无法打开」，执行：
+
+            ```bash
+            xattr -cr "/Applications/Aldux Proxy.app"
+            ```
+
+          ## 说明 / Notes
+
+          - 应用内自动更新仍指向自有更新服务，本 Release 仅作为安装包下载渠道。
+          EOF
+          gh release create "$RELEASE_TAG" artifacts/* \
+            --repo "${{ github.repository }}" \
+            --target "$GITHUB_SHA" \
+            --title "Aldux Proxy $RELEASE_TAG" \
+            --notes-file notes.md \
+            --generate-notes
